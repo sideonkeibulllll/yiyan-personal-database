@@ -77,6 +77,36 @@ import { getActiveChatStream, setActiveChatStream, subscribeChatStream } from '.
 
 /** 上次打开的会话 id（v3.6.9：从文件页/全文页返回时用来恢复对话） */
 const LAST_CHAT_SESSION_KEY = 'yiyan_chat_last_session_v1';
+
+/**
+ * 上一次启用过的工具（v5.2.1）
+ *
+ * v3.6.0 定的是「新对话的工具永远从零开始」，理由是分组只该由人显式开启。
+ * 但实际用下来，常开的就那几组 —— 每开一个对话重走一遍「+ → 工具 → 点组」
+ * 才是真正的负担。所以改成：新对话继承"你上一次显式选过的那一组"，
+ * 不继承任何默认值。想关就在输入框上方那排 chip 上点一下。
+ */
+const LAST_MCP_TOOLS_KEY = 'yiyan_chat_last_mcp_tools_v1';
+
+function readLastMcpTools(): string[] {
+  try {
+    const raw = localStorage.getItem(LAST_MCP_TOOLS_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberMcpTools(tools: string[]): void {
+  try {
+    if (tools.length > 0) localStorage.setItem(LAST_MCP_TOOLS_KEY, JSON.stringify(tools));
+    else localStorage.removeItem(LAST_MCP_TOOLS_KEY);
+  } catch {
+    /* 存不下就算了，只是少一次便利，不影响工具本身 */
+  }
+}
 import { ChatSidebar } from './components/ChatSidebar';
 import { ChatMessageList } from './components/ChatMessageList';
 import { ChatInputArea } from './components/ChatInputArea';
@@ -502,6 +532,8 @@ export function ChatPage() {
           id: createId(),
           title: '新对话',
           messages: [],
+          // v5.2.1：和「新建对话」同语义，工具带上一次显式选过的那组
+          mcpEnabledTools: readLastMcpTools(),
           createdAt: Date.now(),
           updatedAt: Date.now(),
         };
@@ -796,6 +828,8 @@ export function ChatPage() {
     setMcpActiveTools(toolNames);
     // v2.11.0: 按钮亮灭与工具数量自洽（面板里清空全部工具 → 按钮自动熄灭）
     setMcpEnabled(toolNames.length > 0);
+    // v5.2.1: 记下这次的选择，新对话直接继承，不用重开
+    rememberMcpTools(toolNames);
     if (!currentSessionId) return;
     persistSessions(sessions.map(s => s.id === currentSessionId
       ? { ...s, mcpEnabledTools: toolNames }
@@ -811,10 +845,14 @@ export function ChatPage() {
 
   /* === 新建对话 === */
   const handleNewChat = useCallback(() => {
+    const inheritTools = readLastMcpTools();
     const emptySession = sessions.find(s => s.messages.length === 0);
     if (emptySession) {
       // 复用已有空会话时，把当前思考模式同步过去（v2.11.0：新对话继承当前开关，避免"刚开了又关"）
-      persistSessions(sessions.map(s => s.id === emptySession.id ? { ...s, thinkingEnabled, thinkingEffort } : s));
+      // v5.2.1：工具也一起带上 —— 空会话里没有对话内容，工具没有"属于那一轮"的语义
+      persistSessions(sessions.map(s => s.id === emptySession.id
+        ? { ...s, thinkingEnabled, thinkingEffort, mcpEnabledTools: inheritTools }
+        : s));
       // v3.5.0: 复用空会话 = 从空白开始，清掉它可能残留的旧草稿（否则切换 effect 会把它恢复回来）
       deleteChatDraft(emptySession.id);
       setCurrentSessionId(emptySession.id);
@@ -824,9 +862,10 @@ export function ChatPage() {
         title: '新对话',
         messages: [],
         // v2.11.0: 新建对话继承当前思考模式
-        // v3.6.0: MCP 工具永远从零开始（分组只能「启用/停用」，不做默认勾选）
+        // v5.2.1: 工具继承"上一次显式选过的那组"（原 v3.6.0 是从零开始）
         thinkingEnabled,
         thinkingEffort,
+        mcpEnabledTools: inheritTools,
         createdAt: Date.now(),
         updatedAt: Date.now(),
       };

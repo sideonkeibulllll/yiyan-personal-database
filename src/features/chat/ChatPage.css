@@ -2783,6 +2783,112 @@
   color: var(--color-text-disabled);
 }
 
+/* ══════════ 工具快捷条（v5.2.1） ══════════
+   常驻在输入条上方，一行横向可滚。
+   点一下就开/关整组，不用再走「+ → 工具 → 点组」。
+   开着哪几组、每组几个，扫一眼就知道。 */
+.chat5-tools-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 2px 8px;
+}
+
+.chat5-tools {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  /* 横向滑动交给这条自己，不要把整页聊天带着滚 */
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.chat5-tools::-webkit-scrollbar {
+  display: none;
+}
+
+/* 一排 chip 的"标题"，不占点击位 */
+.chat5-tools-lead {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  padding-right: 1px;
+  color: var(--color-text-disabled);
+}
+
+.chat5-tool-chip {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-full);
+  background: rgba(255, 255, 255, 0.045);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out),
+    transform var(--duration-fast) var(--ease-spring);
+}
+
+.chat5-tool-chip:active {
+  transform: scale(var(--press));
+}
+
+/* 数量：只在开着的时候出现，用主色的低透明度，不抢 chip 自己的字 */
+.chat5-tool-chip b {
+  font-weight: 500;
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+  opacity: 0.75;
+}
+
+/* 整组全开 */
+.chat5-tool-chip.on {
+  background: var(--color-accent-subtle);
+  color: var(--color-accent-primary);
+  box-shadow: inset 0 0 0 1px var(--color-border-accent);
+}
+
+/* 只开了一部分：描边在、底色不在 —— 和"全开"一眼分得开 */
+.chat5-tool-chip.part {
+  background: transparent;
+  color: var(--color-text-secondary);
+  box-shadow: inset 0 0 0 1px var(--color-border-strong);
+}
+
+.chat5-tool-more {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-full);
+  background: rgba(255, 255, 255, 0.045);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-md);
+  line-height: 1;
+  cursor: pointer;
+  transition: color var(--duration-fast) var(--ease-out), transform var(--duration-fast) var(--ease-spring);
+}
+
+.chat5-tool-more:active {
+  color: var(--color-text-primary);
+  transform: scale(var(--press));
+}
+
 .prompt-chip,
 .chat-pending-file {
   display: inline-flex;

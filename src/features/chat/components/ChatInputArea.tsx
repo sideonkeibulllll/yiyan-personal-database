@@ -237,6 +237,47 @@ export function ChatInputArea({
         </div>
       )}
 
+      {/* 工具快捷条：常驻，点一下直接开/关整组 ——
+          「+ → 工具 → 点组」三步压成一步。
+          不依赖 mcpEnabled：一组都没开的时候它也在，那一排就是"入口"本身。
+          组名和数量都在，开着哪几组不用打开面板也看得见。 */}
+      {mcpGroups.length > 0 && (
+        <div className="chat5-tools-wrap">
+          <div className="chat5-tools" role="group" aria-label="工具快捷开关">
+            <span className="chat5-tools-lead" aria-hidden="true">
+              <IconTool size={14} />
+            </span>
+            {mcpGroups.map(g => {
+              const selected = g.tools.filter(t => mcpActiveTools.includes(t)).length;
+              const allOn = selected === g.tools.length && g.tools.length > 0;
+              const partial = selected > 0 && !allOn;
+              return (
+                <button
+                  key={g.id}
+                  type="button"
+                  className={`chat5-tool-chip${allOn ? ' on' : partial ? ' part' : ''}`}
+                  onClick={() => toggleGroup(g.tools, !allOn)}
+                  aria-pressed={allOn}
+                  title={allOn ? `关掉「${g.label}」` : `启用「${g.label}」`}
+                >
+                  {g.label}
+                  {selected > 0 && <b>{selected}</b>}
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            className="chat5-tool-more"
+            onClick={onToggleMcp}
+            title="打开工具面板，看每个工具在做什么"
+            aria-label="管理工具"
+          >
+            ⋯
+          </button>
+        </div>
+      )}
+
       {/* 输入条：默认 46px 单行，随内容长到最多 3 行 */}
       <div className="chat5-composer">
         <button
