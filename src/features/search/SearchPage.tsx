@@ -174,6 +174,7 @@ export function SearchPage() {
   const search = useEntryStore(state => state.search);
   const markAsUsed = useEntryStore(state => state.markAsUsed);
   const entries = useEntryStore(state => state.entries);
+  const entriesFullyLoaded = useEntryStore(state => state.isFullyLoaded);
   const tags = useTagStore(state => state.tags);
   const searchTodos = useTodoStore(state => state.searchTodos);
 
@@ -185,6 +186,11 @@ export function SearchPage() {
   // 修复7：加载关联标签推荐 — 直接扫 store 里的条目，不再点一次标签查一次库
   const loadLinkedTags = useCallback((tagId: string) => {
     try {
+      // 渐进式加载中只有最近 50 条，此时算出来的共现关系不完整
+      if (!entriesFullyLoaded) {
+        setLinkedTags([]);
+        return;
+      }
       const tagById = new Map(tags.map(tag => [tag.id, tag]));
       const linkedTagCount = new Map<string, number>();
 
@@ -206,7 +212,7 @@ export function SearchPage() {
       console.error('加载关联标签失败:', err);
       setLinkedTags([]);
     }
-  }, [entries, tags]);
+  }, [entries, entriesFullyLoaded, tags]);
 
   // 修复7：标签搜索 — 关键字匹配标签
   const handleTagSearch = useCallback(async (kw: string) => {

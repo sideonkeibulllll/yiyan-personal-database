@@ -7,6 +7,8 @@ import { getDatabase } from '@/services/database';
 
 interface EntryStore {
   entries: Entry[];
+  /** 是否已经完成一次全量加载（渐进式加载的第一批 50 条不算） */
+  isFullyLoaded: boolean;
   currentEntry: Entry | null;
   isLoading: boolean;
   error: string | null;
@@ -27,6 +29,7 @@ interface EntryStore {
 
 export const useEntryStore = create<EntryStore>((set, get) => ({
   entries: [],
+  isFullyLoaded: false,
   currentEntry: null,
   isLoading: false,
   error: null,
@@ -36,7 +39,7 @@ export const useEntryStore = create<EntryStore>((set, get) => ({
     try {
       const db = await getDatabase();
       const entries = await db.getAllEntries();
-      set({ entries, isLoading: false });
+      set({ entries, isFullyLoaded: true, isLoading: false });
     } catch (error) {
       set({ error: (error as Error).message, isLoading: false });
     }
@@ -60,13 +63,15 @@ export const useEntryStore = create<EntryStore>((set, get) => ({
       // 第二段：后台补齐全量，不阻塞任何渲染
       const all = await db.getAllEntries();
       if (all.length > recent.length) {
-        set({ entries: all });
+        set({ entries: all, isFullyLoaded: true });
+      } else {
+        set({ isFullyLoaded: true });
       }
     } catch (error) {
       // 降级：任一步失败都退回全量加载
       try {
         const db = await getDatabase();
-        set({ entries: await db.getAllEntries(), isLoading: false });
+        set({ entries: await db.getAllEntries(), isFullyLoaded: true, isLoading: false });
       } catch (e) {
         set({ error: (e as Error).message, isLoading: false });
       }

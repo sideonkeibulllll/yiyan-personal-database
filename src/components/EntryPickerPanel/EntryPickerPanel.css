@@ -379,3 +379,11 @@
   flex-wrap: wrap;
   margin-bottom: var(--space-2);
 }
+
+/* 选择器结果限流提示 */
+.ep-limit-hint {
+  margin-left: 6px;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-2xs);
+  font-weight: 400;
+}

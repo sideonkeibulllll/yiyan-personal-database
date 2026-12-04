@@ -125,9 +125,9 @@ export function FileManagerWindow({
           }));
           setItems(sortItems(list, state.sortBy));
         } else {
-          // 数据模式根路径直接显示所有条目：优先用 store 已加载的，避免重复全量读库
-          const cached = useEntryStore.getState().entries;
-          const entries = cached.length > 0 ? cached : await db.getAllEntries();
+          // 数据模式根路径直接显示所有条目：store 全量加载完成后复用，避免重复全量读库
+          const store = useEntryStore.getState();
+          const entries = store.isFullyLoaded ? store.entries : await db.getAllEntries();
           setItems(entriesToItems(entries, state.sortBy));
         }
       } else {

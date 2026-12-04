@@ -15,6 +15,9 @@ import { useEntryStore } from '@/stores/entryStore';
 import type { Entry, Todo } from '@/types';
 import './EntryPickerPanel.css';
 
+/** 选择器单块最多展示多少条：20k 条全量塞进弹层会直接卡死渲染 */
+const PICKER_ENTRY_LIMIT = 300;
+
 interface EntryPickerPanelProps {
   /** 已选中的条目 ID 列表 */
   selectedIds: Set<string>;
@@ -235,11 +238,11 @@ export function EntryPickerPanel({
         let results: Entry[];
         if (searchQuery.trim()) {
           // 有关键词：保留 searchEntries 的相关度排序（不再被「最近使用」覆盖）
-          results = await db.searchEntries(searchQuery.trim());
+          results = await db.searchEntries(searchQuery.trim(), { limit: PICKER_ENTRY_LIMIT });
         } else {
-          // 优先用 store 已加载的条目，避免打开选择器又全量读一次库
-          const cached = useEntryStore.getState().entries;
-          results = (cached.length > 0 ? cached : await db.getAllEntries()).slice();
+          // store 全量加载完成后直接复用，避免打开选择器又全量读一次库
+          const store = useEntryStore.getState();
+          results = (store.isFullyLoaded ? store.entries : await db.getAllEntries()).slice();
           // === 修复 2：浏览全部时按最近复制和最近长按排序 ===
           const COPY_KEY = '__yiyan_last_copy_at__';
           const MENU_KEY = '__yiyan_last_menu_at__';
@@ -255,7 +258,8 @@ export function EntryPickerPanel({
             return bMax - aMax;
           });
         }
-        setDataEntries(results);
+        // 弹层只需要够选，按排序截断，避免一次渲染上万条
+        setDataEntries(results.slice(0, PICKER_ENTRY_LIMIT));
         setDataTodos([]);
       }
     } catch (err) {
@@ -333,9 +337,9 @@ export function EntryPickerPanel({
 
       // === 修复 1：过滤已选中的数据 ===
       const selectedToFilter = currentSelectedIds ?? selectedIds;
-      const filtered = Array.from(relatedMap.values()).filter(
-        e => !selectedToFilter.has(e.id)
-      );
+      const filtered = Array.from(relatedMap.values())
+        .filter(e => !selectedToFilter.has(e.id))
+        .slice(0, PICKER_ENTRY_LIMIT);
       setRelatedEntries(filtered);
     } catch (err) {
       console.error('加载关联失败:', err);
@@ -380,9 +384,9 @@ export function EntryPickerPanel({
       }
 
       const selectedToFilter = currentSelectedIds ?? selectedIds;
-      const filtered = Array.from(relatedMap.values()).filter(
-        e => !selectedToFilter.has(e.id)
-      );
+      const filtered = Array.from(relatedMap.values())
+        .filter(e => !selectedToFilter.has(e.id))
+        .slice(0, PICKER_ENTRY_LIMIT);
       setRelatedEntries(filtered);
     } catch (err) {
       console.error('加载待办关联失败:', err);
@@ -515,6 +519,9 @@ export function EntryPickerPanel({
           <div className="ep-section-label">
             <span>
               {pickerMode === 'todo' ? '待办' : '数据'} {(pickerMode === 'todo' ? dataTodos.length : dataEntries.length) > 0 && <span className="ep-count">({pickerMode === 'todo' ? dataTodos.length : dataEntries.length})</span>}
+              {pickerMode === 'entry' && dataEntries.length >= PICKER_ENTRY_LIMIT && (
+                <span className="ep-limit-hint"> 只显示前 {PICKER_ENTRY_LIMIT} 条</span>
+              )}
             </span>
             {/* 一键全选按钮 */}
             {(pickerMode === 'todo' ? dataTodos.length : dataEntries.length) > 0 && (
