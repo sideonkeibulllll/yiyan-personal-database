@@ -75,8 +75,10 @@ export function RandomPage() {
   const tags = useTagStore(state => state.tags);
   const settings = useSettingsStore(state => state.settings);
   const cardsPerPage = settings.random?.cardsPerPage ?? 7;
-  // 列表模式：一屏能看见好几条，一批给足量，别让人刚热身就到底
-  const listSize = Math.max(cardsPerPage * 5, 40);
+  // 一批 = 设置里的「每屏随机卡片数」。
+  // ⚠️ v5 改成可扫列表时这里曾写成 Math.max(cardsPerPage * 5, 40)，
+  // 结果 1~8 全被 40 的下限吞掉，设置形同虚设（设 5 也出 40 条）。
+  const listSize = Math.max(1, cardsPerPage);
   const attachmentMode = settings.random?.attachmentDisplayMode ?? 'inline';
   const collapseLen = settings.random?.contentCollapseLength ?? 300;
 
@@ -100,7 +102,7 @@ export function RandomPage() {
   const SNAPSHOT_KEY = '__yiyan_random_snapshot_ids__';
   const SNAPSHOT_ENTRIES_KEY = '__yiyan_random_snapshot_entries__';
 
-  // 从快照恢复
+  // 从快照恢复（按当前「每屏随机卡片数」截断：改了设置，旧批次不该再整批顶回来）
   const restoreSnapshot = useCallback((): Entry[] | null => {
     try {
       const idsJson = localStorage.getItem(SNAPSHOT_KEY);
@@ -108,14 +110,14 @@ export function RandomPage() {
       if (idsJson && entriesJson) {
         const savedEntries: Entry[] = JSON.parse(entriesJson);
         if (Array.isArray(savedEntries) && savedEntries.length > 0) {
-          const ids: string[] = JSON.parse(idsJson);
-          lastIdsRef.current = new Set(ids);
-          return savedEntries;
+          const kept = savedEntries.slice(0, listSize);
+          lastIdsRef.current = new Set(kept.map(e => e.id));
+          return kept;
         }
       }
     } catch { /* ignore */ }
     return null;
-  }, []);
+  }, [listSize]);
 
   // 保存快照
   const saveSnapshot = useCallback((entriesToSave: Entry[]) => {
