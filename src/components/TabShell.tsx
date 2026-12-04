@@ -30,8 +30,15 @@ const TABS = [
   { path: '/settings', Comp: SettingsPage },
 ];
 
-/** 落在这些元素上的横向手势，交还给它们自己处理 */
-const SWIPE_IGNORE = '.date-selector, .cards-stack, .settings-nav, textarea, input, [data-no-swipe]';
+/**
+ * 落在这些元素上的横向手势，交还给它们自己处理。
+ *
+ * 待办条目自己用 translateX 做「左滑完成 / 右滑删除」（阈值 10px），
+ * 和这里切页的 8px 方向判定几乎同时触发 —— 不排除的话两边一起走，
+ * 屏幕上是「条目滑一半、整页也滑一半」。排序模式下条目禁用了横滑，
+ * 这时把切页手势还回来（拖拽把手是 touch-action:none，不会误触）。
+ */
+const SWIPE_IGNORE = '.date-selector, .cards-stack, .todo-item:not(.sort-mode), .settings-nav, textarea, input, [data-no-swipe]';
 
 export function TabShell() {
   const location = useLocation();
