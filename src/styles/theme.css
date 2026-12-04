@@ -288,14 +288,19 @@ a {
   }
 }
 
+/* 入场：淡入 + 微缩。
+   ⚠️ 这里用 `scale` 属性而不是 `transform: scale()` ——
+   动画带 fill-mode: both 时会把 transform 整条接管掉，
+   凡是靠 transform: translate(-50%,-50%) 居中的元素都会静默错位
+   （转盘揭晓的"语文撑出页面"就是这么坏的）。scale 是独立属性，不抢 transform。 */
 @keyframes popIn {
   from {
     opacity: 0;
-    transform: scale(0.94);
+    scale: 0.94;
   }
   to {
     opacity: 1;
-    transform: scale(1);
+    scale: 1;
   }
 }
 

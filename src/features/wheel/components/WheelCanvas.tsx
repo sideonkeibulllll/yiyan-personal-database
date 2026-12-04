@@ -30,6 +30,8 @@ interface WheelCanvasProps {
   onSpin: () => void;
   /** 旋转动画时长（ms） */
   duration?: number;
+  /** 本轮已经抽中过的选项名：扇区压暗，表示这一轮不会再抽到（选项本身不动） */
+  drawnNames?: string[];
 }
 
 const SIZE = 320;
@@ -79,8 +81,10 @@ export function WheelCanvas({
   highlightIndex,
   onSpin,
   duration = 3800,
+  drawnNames,
 }: WheelCanvasProps) {
   const groupRef = useRef<SVGGElement>(null);
+  const drawnSet = new Set(drawnNames ?? []);
 
   // 用 CSS transition 实现缓动旋转（避免逐帧重渲染）
   useEffect(() => {
@@ -118,6 +122,7 @@ export function WheelCanvas({
         <g ref={groupRef} style={{ transformOrigin: `${CX}px ${CY}px` }}>
           {sectors.map(({ opt, i, start, end, span }) => {
             const isHit = highlightIndex === i;
+            const isDrawn = drawnSet.has(opt.name);
             const color = SECTOR_COLORS[i % SECTOR_COLORS.length];
             const [tx, ty] = polar(CX, CY, R_TEXT, (start + end) / 2);
             const mid = (start + end) / 2;
@@ -128,7 +133,8 @@ export function WheelCanvas({
                 <path
                   d={sectorPath(start, end)}
                   fill={color}
-                  fillOpacity={isHit ? 0.55 : 1}
+                  /* 本轮抽过的压暗：一眼看出还剩哪些，但扇区还在盘上 */
+                  fillOpacity={isHit ? 0.55 : isDrawn ? 0.26 : 1}
                   stroke={isHit ? '#2E2A26' : '#ffffff'}
                   strokeWidth={isHit ? 2.5 : 1}
                 />
@@ -137,6 +143,7 @@ export function WheelCanvas({
                   y={ty}
                   fontSize={fontSize}
                   fill="#ffffff"
+                  fillOpacity={isDrawn && !isHit ? 0.42 : 1}
                   textAnchor="middle"
                   dominantBaseline="middle"
                   style={{ pointerEvents: 'none', userSelect: 'none' }}
@@ -191,31 +198,38 @@ export function WheelCanvas({
  */
 const REPEAT_PENALTY = 0.25;
 
-export function pickWeightedIndex(options: WheelOption[], lastIndex?: number | null): number {
+export function pickWeightedIndex(
+  options: WheelOption[],
+  lastIndex?: number | null,
+  allowedIndices?: number[] | null,
+): number {
   if (options.length === 0) return -1;
-  if (options.length === 1) return 0;
+
+  // 候选池：默认全集；传了 allowedIndices 就只在里面挑（「本轮不重复」用）
+  const pool = (allowedIndices && allowedIndices.length > 0
+    ? allowedIndices
+    : options.map((_, i) => i)
+  ).filter(i => i >= 0 && i < options.length);
+
+  if (pool.length === 0) return -1;
+  if (pool.length === 1) return pool[0];
+
+  const weightOf = (i: number) => Math.max(1, options[i].weight);
 
   // 选项太少时不做连击干预
-  if (options.length >= 3 && lastIndex != null && lastIndex >= 0 && lastIndex < options.length) {
-    const weights = options.map((o, i) =>
-      i === lastIndex ? Math.max(1, o.weight) * REPEAT_PENALTY : Math.max(1, o.weight),
-    );
-    const total = weights.reduce((s, w) => s + w, 0);
-    let r = Math.random() * total;
-    for (let i = 0; i < weights.length; i++) {
-      r -= weights[i];
-      if (r <= 0) return i;
-    }
-    return weights.length - 1;
-  }
+  const penaltyApplies =
+    pool.length >= 3 && lastIndex != null && lastIndex >= 0 && pool.includes(lastIndex);
 
-  const total = options.reduce((s, o) => s + Math.max(1, o.weight), 0);
+  const weights = pool.map(i =>
+    penaltyApplies && i === lastIndex ? weightOf(i) * REPEAT_PENALTY : weightOf(i),
+  );
+  const total = weights.reduce((s, w) => s + w, 0);
   let r = Math.random() * total;
-  for (let i = 0; i < options.length; i++) {
-    r -= Math.max(1, options[i].weight);
-    if (r <= 0) return i;
+  for (let k = 0; k < pool.length; k++) {
+    r -= weights[k];
+    if (r <= 0) return pool[k];
   }
-  return options.length - 1;
+  return pool[pool.length - 1];
 }
 
 /**

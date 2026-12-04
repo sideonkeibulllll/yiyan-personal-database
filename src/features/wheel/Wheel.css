@@ -318,29 +318,40 @@
   pointer-events: none;
 }
 
-/* 揭晓文字浮在盘心 */
+/* 揭晓文字浮在盘心。
+   ⚠️ 这里不能用 left:50% + translate(-50%,-50%) 做居中：
+   入场动画 popIn 的 to 帧是 transform: scale(1)，配 animation-fill-mode: both
+   会把 transform 整个接管掉，位移静默失效 —— 结果文字就从盘心一路排到屏幕外
+   （"语文"撑出页面的那个 bug 就是这么来的）。改用 inset:0 + flex 居中，
+   动画只碰 scale，两个互不干扰。 */
 .wheel-reveal {
   position: absolute;
-  left: 50%;
-  top: calc(50% - 8px);
-  transform: translate(-50%, -50%);
-  width: min(76vw, 300px);
+  inset: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   gap: 10px;
+  padding: 0 28px;
   text-align: center;
   pointer-events: none;
   animation: popIn 320ms var(--ease-spring) both;
 }
 
 .wheel-reveal-text {
+  max-width: 100%;
   font-size: var(--text-3xl);
   font-weight: 600;
   line-height: 1.15;
   letter-spacing: -0.03em;
   color: var(--color-text-primary);
-  word-break: break-word;
+  overflow-wrap: anywhere;
+  /* 选项名可长可短，最多三行；再长就不是"揭晓"而是"读文章"了 */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
   text-shadow: 0 8px 40px rgba(0, 0, 0, 0.9);
 }
 

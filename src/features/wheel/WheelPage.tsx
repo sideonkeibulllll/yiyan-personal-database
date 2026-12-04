@@ -47,6 +47,16 @@ export function WheelPage() {
   const [showPanel, setShowPanel] = useState(false);
   const [presets, setPresets] = useState<WheelPreset[]>(() => loadPresets());
   const [allWheels, setAllWheels] = useState<Wheel[]>([]);
+  /**
+   * 本轮已经抽中过的选项名（「本轮不重复」）
+   *
+   * 这里只记"这一轮抽过谁"，**不动选项本身**。
+   * 旧实现是抽中就 options.filter 掉再落库 —— 一轮转完盘就空了，
+   * 得一个个手动加回来。现在选项永远留在盘上，只是抽过的扇区压暗。
+   */
+  const [drawnNames, setDrawnNames] = useState<string[]>([]);
+  /** 上一次抽取刚好把这一轮抽完（盘面重新装满），结果文案据此变化 */
+  const [roundRestarted, setRoundRestarted] = useState(false);
   const spinTimerRef = useRef<ReturnType<typeof setTimeout>>();
 
   // === 加载转盘 ===
@@ -64,6 +74,10 @@ export function WheelPage() {
         setLastWheelId(w.id);
       }
       setAllWheels(await getAllWheels());
+      // 换盘 = 换一轮：上一张盘抽过谁和这张盘无关
+      setDrawnNames([]);
+      setRoundRestarted(false);
+      setResult(null);
     } catch (err) {
       console.error('[WheelPage] 加载失败:', err);
     } finally {
@@ -91,7 +105,21 @@ export function WheelPage() {
     const lastText = wheel.history[0]?.text;
     const lastIndex = lastText ? options.findIndex(o => o.name === lastText) : -1;
 
-    const picked = pickWeightedIndex(options, lastIndex >= 0 ? lastIndex : null);
+    /* 「本轮不重复」：候选只从这一轮还没抽过的里挑。
+       全抽过了就自然开新一轮 —— 盘面重新装满，而不是提示"抽完了" */
+    const allIndices = options.map((_, i) => i);
+    let pool: number[] | null = null;
+    let roundOver = false;
+    if (wheel.removeAfterSpin) {
+      pool = allIndices.filter(i => !drawnNames.includes(options[i].name));
+      if (pool.length === 0) {
+        roundOver = true;
+        pool = allIndices;
+      }
+    }
+
+    const picked = pickWeightedIndex(options, lastIndex >= 0 ? lastIndex : null, pool);
+    if (picked < 0) return;
     const target = computeTargetRotation(rotation, options, picked, 5);
     const pickedName = options[picked].name;
 
@@ -104,25 +132,24 @@ export function WheelPage() {
       setSpinning(false);
       const item: WheelHistoryItem = { text: pickedName, time: Date.now(), index: picked };
       setResult(item);
+      setRoundRestarted(roundOver);
       if (wheel.soundEnabled) void playSpinEnd();
 
       // 写入历史（保留最近 N 条）
       const nextHistory = [item, ...wheel.history].slice(0, HISTORY_KEEP);
 
-      // 「移除已选中选项」：移除到只剩 1 个为止（保留极限值 1，GO 会自动禁用）
-      let nextOptions = options;
-      if (wheel.removeAfterSpin && options.length > 1) {
-        nextOptions = options.filter((_, i) => i !== picked);
-        setHighlightIndex(null);
+      // v5.2.2：「本轮不重复」只记名单，选项一个都不删
+      if (wheel.removeAfterSpin) {
+        setDrawnNames(roundOver ? [pickedName] : [...drawnNames, pickedName]);
       }
 
-      await persist({ ...wheel, options: nextOptions, history: nextHistory });
+      await persist({ ...wheel, history: nextHistory });
 
       // 「转动才算使用」：记录 MRU（插队首 + 去重 + 上限 5）→ 同步小组件盘序
       pushWheelRecent(wheel.id);
       void syncWheelWidgets();
     }, SPIN_DURATION);
-  }, [wheel, spinning, options, rotation, persist]);
+  }, [wheel, spinning, options, rotation, persist, drawnNames]);
 
   const handleOptionsChange = useCallback(async (next: WheelOption[]) => {
     if (!wheel) return;
@@ -310,6 +337,7 @@ export function WheelPage() {
               highlightIndex={highlightIndex}
               onSpin={handleSpin}
               duration={SPIN_DURATION}
+              drawnNames={wheel?.removeAfterSpin ? drawnNames : undefined}
             />
           </div>
 
@@ -317,7 +345,13 @@ export function WheelPage() {
             <div className="wheel-reveal">
               <b className="wheel-reveal-text">{result.text}</b>
               <span className="wheel-reveal-sub">
-                {wheel?.removeAfterSpin ? '这一项已经从盘上撤下' : '盘替你选了这一个'}
+                {wheel?.removeAfterSpin
+                  ? roundRestarted
+                    ? '这一轮抽完了，盘面已重新装满'
+                    : options.length - drawnNames.length > 0
+                      ? `本轮还剩 ${options.length - drawnNames.length} 个`
+                      : '这一轮抽完了，再转一次会重新装满'
+                  : '盘替你选了这一个'}
               </span>
             </div>
           )}
@@ -371,11 +405,12 @@ export function WheelPage() {
             <div className="wheel-panel-scroll">
               <OptionList options={options} disabled={spinning} onChange={handleOptionsChange} />
 
-              {/* 选项管理 与 场景预设 之间：移除已选中选项 */}
+              {/* 选项管理 与 场景预设 之间：本轮不重复 */}
               <RemoveAfterSpinToggle
                 checked={!!wheel?.removeAfterSpin}
                 disabled={spinning}
                 optionCount={options.length}
+                drawnCount={drawnNames.length}
                 onChange={handleToggleRemoveAfterSpin}
               />
 

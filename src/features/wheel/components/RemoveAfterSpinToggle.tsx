@@ -1,9 +1,9 @@
 /**
- * 「移除已选中选项」勾选框
+ * 「本轮不重复」勾选框
  *
- * 位于「场景预设」与「选项管理」之间。
- * 勾选后：转盘停下、结果卡片显示的同一时刻，把抽中的选项从列表里移除
- * （"抽一个少一个"）。移除到只剩 1 个时停止，GO 自动禁用。
+ * 位于「选项管理」与「场景预设」之间。
+ * 勾选后：这一轮里抽过的选项不再被抽中（盘上压暗），但**选项本身一直留在盘上**。
+ * 全抽过了就自然开新一轮，盘面重新装满 —— 不需要手动把选项加回来。
  * 开关状态每个转盘独立记忆。
  */
 
@@ -13,6 +13,8 @@ interface RemoveAfterSpinToggleProps {
   disabled?: boolean;
   /** 当前选项数量，用于显示提示 */
   optionCount: number;
+  /** 本轮已经抽中过几个 */
+  drawnCount: number;
   onChange: (checked: boolean) => void;
 }
 
@@ -20,9 +22,12 @@ export function RemoveAfterSpinToggle({
   checked,
   disabled,
   optionCount,
+  drawnCount,
   onChange,
 }: RemoveAfterSpinToggleProps) {
-  const exhausted = optionCount <= 1;
+  const tooFew = optionCount <= 1;
+  const remaining = Math.max(0, optionCount - drawnCount);
+  const exhausted = !tooFew && remaining === 0;
 
   return (
     <div className={`wheel-remove-toggle ${disabled ? 'disabled' : ''}`}>
@@ -39,13 +44,15 @@ export function RemoveAfterSpinToggle({
             <path d="m3.5 8.5 3 3 6-7" />
           </svg>
         </span>
-        <span className="wheel-remove-text">移除已选中选项</span>
+        <span className="wheel-remove-text">本轮不重复</span>
       </label>
       {checked && (
         <span className={`wheel-remove-hint ${exhausted ? 'warn' : ''}`}>
-          {exhausted
-            ? '已剩 1 个，无法继续抽取'
-            : `抽中后从列表中移除（剩 ${optionCount} 个）`}
+          {tooFew
+            ? '至少需要 2 个选项才能转'
+            : exhausted
+              ? '这一轮抽完了，下一转自动重新装满'
+              : `抽过的不再抽中，还剩 ${remaining} 个没抽`}
         </span>
       )}
     </div>
