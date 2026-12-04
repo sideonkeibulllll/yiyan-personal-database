@@ -618,3 +618,129 @@
     transition-duration: 1ms;
   }
 }
+
+/* ══════════════════════════════════════════════════════════════
+   列表模式（v5）
+   随机页的用途是「被一段旧记忆撞一下」，不是逐张翻阅。
+   所以牌堆换成一条可扫的列表：一屏能看见好几条，滚动即浏览。
+   ══════════════════════════════════════════════════════════════ */
+
+.rp-stage {
+  display: block;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  padding: 0 16px calc(var(--nav-space) + 92px);
+  -webkit-overflow-scrolling: touch;
+}
+
+.rp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 560px;
+  margin: 0 auto;
+}
+
+.rp-card {
+  position: relative;
+  inset: auto;
+  width: 100%;
+  height: auto;
+  padding: 15px 16px 10px;
+  border-radius: var(--radius-md);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  animation: none;
+  will-change: auto;
+}
+
+.rp-card .rp-card-mark {
+  position: static;
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 6px;
+}
+
+.rp-card .rp-card-body {
+  flex: 0 0 auto;
+}
+
+.rp-card .rp-text {
+  font-size: var(--text-md);
+  line-height: 1.72;
+}
+
+.rp-card .rp-card-foot {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.045);
+}
+
+/* 复制：列表里轻点卡片是「看」，复制要显式按一下 */
+.rp-copy {
+  flex: 0 0 auto;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--radius-full);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--color-text-secondary);
+  font-size: var(--text-2xs);
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition:
+    background var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out),
+    transform var(--duration-fast) var(--ease-spring);
+}
+
+.rp-copy:active {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--color-text-primary);
+  transform: scale(0.96);
+}
+
+/* 底部的换一批：不再悬在牌堆上，而是列表末尾的一颗按钮 */
+.rp-dock {
+  justify-content: center;
+  gap: 10px;
+  bottom: calc(var(--nav-space) + 14px);
+}
+
+.rp-dock-count {
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 页脚去噪：日期、标签、复制都不该长成"胶囊按钮"，
+   一列小字 + 一个右箭头就够了。 */
+.rp-card .rp-foot-tag {
+  padding: 0;
+  background: none;
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+}
+
+.rp-card .rp-copy {
+  background: none;
+  padding: 0 4px;
+  height: 24px;
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+}
+
+.rp-card .rp-copy:active {
+  background: none;
+  color: var(--color-accent-primary);
+  transform: none;
+}
+
+.rp-card .rp-time {
+  font-size: var(--text-xs);
+  color: var(--color-text-disabled);
+}
+
+.rp-card .rp-open {
+  width: 26px;
+  height: 26px;
+  color: var(--color-text-disabled);
+}

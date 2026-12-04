@@ -67,6 +67,8 @@ export function RandomPage() {
   const tags = useTagStore(state => state.tags);
   const settings = useSettingsStore(state => state.settings);
   const cardsPerPage = settings.random?.cardsPerPage ?? 7;
+  // 列表模式：一屏能看见好几条，一批给足量，别让人刚热身就到底
+  const listSize = Math.max(cardsPerPage * 5, 40);
   const attachmentMode = settings.random?.attachmentDisplayMode ?? 'inline';
   const collapseLen = settings.random?.contentCollapseLength ?? 300;
 
@@ -79,11 +81,6 @@ export function RandomPage() {
   const cardsStackRef = useRef<HTMLDivElement>(null);
   // 上次抽取的 id 列表，用于避免连续两屏重复
   const lastIdsRef = useRef<Set<string>>(new Set());
-
-  // 牌堆：当前摊开的是第几张（0 起），以及「正在飞出去」的中间态
-  const [cardIndex, setCardIndex] = useState(0);
-  const [leaving, setLeaving] = useState(false);
-  const drawTimerRef = useRef<ReturnType<typeof setTimeout>>();
 
   // v2.12.0: 「直达卡片」——通知点击 / 外部跳转（?focus=<id>）时置顶并短暂高亮
   const [searchParams, setSearchParams] = useSearchParams();
@@ -182,14 +179,14 @@ export function RandomPage() {
     // 排除上一屏出现过的条目（如果过滤后仍足够多）
     const lastIds = lastIdsRef.current;
     let candidates = filtered;
-    if (filtered.length > lastIds.size + cardsPerPage) {
+    if (filtered.length > lastIds.size + listSize) {
       candidates = filtered.filter(e => !lastIds.has(e.id));
     }
 
-    // Fisher-Yates 部分洗牌：只洗前 cardsPerPage 个位置
+    // 加权随机抽一批（最近少看的更容易被抽到）
     const result: Entry[] = [];
     const usedIds = new Set<string>();
-    const pickCount = Math.min(cardsPerPage, candidates.length);
+    const pickCount = Math.min(listSize, candidates.length);
 
     for (let i = 0; i < pickCount; i++) {
       const remaining = candidates.filter(e => !usedIds.has(e.id));
@@ -201,8 +198,8 @@ export function RandomPage() {
     }
 
     // 如果排除后不够，从全量里补
-    if (result.length < cardsPerPage && filtered.length > result.length) {
-      for (let i = result.length; i < Math.min(cardsPerPage, filtered.length); i++) {
+    if (result.length < listSize && filtered.length > result.length) {
+      for (let i = result.length; i < Math.min(listSize, filtered.length); i++) {
         const remaining = filtered.filter(e => !usedIds.has(e.id));
         if (remaining.length === 0) break;
         const selected = weightedRandomSelect(remaining);
@@ -220,7 +217,7 @@ export function RandomPage() {
     // a: 保存快照
     saveSnapshot(result);
     setIsLoading(false);
-  }, [entries, filter, cardsPerPage, saveSnapshot]);
+  }, [entries, filter, listSize, saveSnapshot]);
 
   // 初始加载 — a: 优先从快照恢复，避免重新进入页面时内容变换
   useEffect(() => {
@@ -477,7 +474,7 @@ export function RandomPage() {
 
     const result: Entry[] = [];
     const usedIds = new Set<string>();
-    const pickCount = Math.min(cardsPerPage, filtered.length);
+    const pickCount = Math.min(listSize, filtered.length);
 
     for (let i = 0; i < pickCount; i++) {
       const remaining = filtered.filter(e => !usedIds.has(e.id));
@@ -495,7 +492,7 @@ export function RandomPage() {
     // a: 保存快照
     saveSnapshot(result);
     setIsLoading(false);
-  }, [entries, cardsPerPage, saveSnapshot, persistFilter]);
+  }, [entries, listSize, saveSnapshot, persistFilter]);
 
   // v3.5.0: 当前是否处于筛选状态（右上角筛选按钮标橙提示；v3.5.0 起不再显示上方标签块）
   const hasActiveFilter = filter.tagIds.length > 0 || filter.starred !== undefined || !!filter.timeRange.preset;
@@ -509,48 +506,13 @@ export function RandomPage() {
   }, []);
 
   // 清理抽卡计时器
-  useEffect(() => {
-    return () => {
-      if (drawTimerRef.current) clearTimeout(drawTimerRef.current);
-    };
-  }, []);
-
-  // 牌堆换了一批（刷新 / 筛选 / 直达）→ 重新从第一张摊开。
-  // 只认 id 顺序：星标、编辑这类「同批内容变了」的更新不该让牌跳回第一张。
+  // 换了一批（刷新 / 筛选 / 直达）→ 列表回到顶部。
+  // 只认 id 顺序：星标、编辑这类「同批内容变了」的更新不该让列表跳回去。
   const deckKey = currentEntries.map(e => e.id).join('|');
   useEffect(() => {
-    if (drawTimerRef.current) {
-      clearTimeout(drawTimerRef.current);
-      drawTimerRef.current = undefined;
-    }
-    setCardIndex(0);
-    setLeaving(false);
+    cardsStackRef.current?.scrollTo?.({ top: 0 });
   }, [deckKey]);
 
-  // 安全下标：批次被替换时可能短暂越界
-  const safeIndex = currentEntries.length > 0
-    ? Math.min(cardIndex, currentEntries.length - 1)
-    : 0;
-  const currentEntry = currentEntries[safeIndex];
-  const remainingCards = Math.max(0, currentEntries.length - safeIndex - 1);
-
-  // 抽下一张：主卡飞出去，260ms 后下一张顶上来；最后一张抽完就换一批
-  const handleDraw = useCallback(() => {
-    if (drawTimerRef.current) return;
-    if (currentEntries.length === 0) return;
-    const isLast = safeIndex + 1 >= currentEntries.length;
-    setLeaving(true);
-    drawTimerRef.current = setTimeout(() => {
-      drawTimerRef.current = undefined;
-      setLeaving(false);
-      if (isLast) {
-        setCardIndex(0);
-        handleRefresh();
-      } else {
-        setCardIndex(safeIndex + 1);
-      }
-    }, 260);
-  }, [safeIndex, currentEntries.length, handleRefresh]);
 
   if (isLoading) {
     return (
@@ -562,27 +524,16 @@ export function RandomPage() {
     );
   }
 
-  // 卡面右上角的小记号：只用一个点 + 一个词说清「这张是什么」
-  const markLabel = currentEntry
-    ? (currentEntry.isStarred
-      ? '星标'
-      : currentEntry.tags && currentEntry.tags.length > 0
-        ? `#${currentEntry.tags[0].name}`
-        : currentEntry.attachments && currentEntry.attachments.length > 0
-          ? `${currentEntry.attachments.length} 张图`
-          : '记忆')
-    : '';
-
   return (
     <div className="rp-page">
-      {/* 页头：这叠牌的身份 + 唯一一颗筛选钮 */}
+      {/* 页头：这批记忆的身份 + 唯一一颗筛选钮 */}
       <header className="rp-mast">
         <div className="rp-mast-id">
           <span className="rp-mast-eyebrow">随机抽取</span>
           <span className="rp-mast-sub">
-            {currentEntries.length > 0
-              ? `抽屉里 ${currentEntries.length} 张`
-              : '抽屉'}
+            {hasActiveFilter
+              ? `筛出 ${currentEntries.length} 条`
+              : `${entries.length} 条记忆`}
           </span>
         </div>
         <button
@@ -597,14 +548,9 @@ export function RandomPage() {
       </header>
 
       <main className="rp-stage">
-        {currentEntry ? (
-          <div className="rp-deck cards-stack" ref={cardsStackRef} data-no-swipe>
-            {/* 牌堆下沿：还剩下的牌露出的薄边 */}
-            {remainingCards > 1 && <div className="rp-under rp-under-2" aria-hidden />}
-            {remainingCards > 0 && <div className="rp-under rp-under-1" aria-hidden />}
-
-            {(() => {
-              const entry = currentEntry;
+        {currentEntries.length > 0 ? (
+          <div className="rp-list" ref={cardsStackRef}>
+            {currentEntries.map((entry) => {
               const needsCollapse = collapseLen > 0 && entry.content.length > collapseLen;
               const isExpanded = expandedIds.has(entry.id);
               const isClamped = needsCollapse && !isExpanded;
@@ -614,13 +560,12 @@ export function RandomPage() {
                   key={entry.id}
                   className={[
                     'rp-card',
-                    leaving ? 'is-leaving' : '',
                     pressedId === entry.id ? 'is-pressed' : '',
                     focusHighlightId === entry.id ? 'is-focus' : '',
                     isClamped ? 'is-clamped' : '',
                     isExpanded ? 'is-expanded' : '',
                   ].filter(Boolean).join(' ')}
-                  onClick={() => handleCopy(entry)}
+                  onClick={() => navigate(`/entry/${entry.id}`)}
                   onMouseDown={(e) => handlePressStart(entry.id, e.clientX, e.clientY)}
                   onMouseUp={() => handlePressEnd(entry.id)}
                   onMouseLeave={() => handlePressEnd(entry.id)}
@@ -632,13 +577,14 @@ export function RandomPage() {
                   onTouchEnd={() => handlePressEnd(entry.id)}
                   onTouchCancel={() => handlePressEnd(entry.id)}
                 >
-                  {/* 右上角小记号：6px 点 + 一句小字 */}
-                  <div className="rp-card-mark">
-                    <span className="rp-mark">
-                      <i className={entry.isStarred ? 'is-accent' : ''} />
-                      {markLabel}
-                    </span>
-                  </div>
+                  {/* 星标：只在真的是星标时留一颗小点，其余不占位 */}
+                  {entry.isStarred && (
+                    <div className="rp-card-mark">
+                      <span className="rp-mark">
+                        <i className="is-accent" />
+                      </span>
+                    </div>
+                  )}
 
                   {/* 正文：最多 8 行，超出从底部淡出 */}
                   <div className="rp-card-body">
@@ -716,7 +662,21 @@ export function RandomPage() {
                       </button>
                     )}
 
-                    {/* v2.12.0: 直达卡片浏览页（不触发卡片复制/长按） */}
+                    {/* 复制：列表里轻点卡片是「看」，复制要显式按一下 */}
+                    <button
+                      className="rp-copy"
+                      onClick={(e) => { e.stopPropagation(); handleCopy(entry); }}
+                      onMouseDown={stopPropagation}
+                      onMouseUp={stopPropagation}
+                      onTouchStart={stopPropagation}
+                      onTouchEnd={stopPropagation}
+                      title="复制内容"
+                      aria-label="复制内容"
+                    >
+                      复制
+                    </button>
+
+                    {/* 直达卡片浏览页 */}
                     <button
                       className="rp-open"
                       onClick={(e) => {
@@ -735,7 +695,7 @@ export function RandomPage() {
                   </div>
                 </div>
               );
-            })()}
+            })}
           </div>
         ) : (
           <div className="s-empty">
@@ -755,16 +715,16 @@ export function RandomPage() {
         )}
       </main>
 
-      {/* 拇指区：左边抽卡，右边第几张 */}
+      {/* 拇指区：这一批有多少条，以及换一批 */}
       {currentEntries.length > 0 && (
         <div className="rp-dock">
-          <button className="rp-draw" onClick={handleDraw} aria-label="抽下一张">
-            <RefreshIcon />
-            <span>抽下一张</span>
-          </button>
           <span className="rp-dock-count">
-            第 {safeIndex + 1} / 共 {currentEntries.length} 张
+            本批 {currentEntries.length} 条
           </span>
+          <button className="rp-draw" onClick={handleRefresh} aria-label="换一批">
+            <RefreshIcon />
+            <span>换一批</span>
+          </button>
         </div>
       )}
 
