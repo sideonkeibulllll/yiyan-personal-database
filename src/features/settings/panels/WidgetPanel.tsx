@@ -18,6 +18,7 @@ import { WIDGET_PLAN_COUNT } from '@/utils/widgetPlan';
 import type { TodoSnapshot, WidgetPlan } from '@/utils/widgetPlan';
 import { EntryFilterPanel } from '@/components/EntryFilterPanel/EntryFilterPanel';
 import { countActiveFilters, isFilterActive, sanitizeEntryFilter } from '@/utils/entryFilterState';
+import { commitNumberInput, blurOnEnter } from '@/utils/numberInput';
 import type { EntryFilterState } from '@/utils/entryFilterState';
 import './WidgetPanel.css';
 
@@ -252,11 +253,13 @@ export function WidgetPanel({ markDirty }: WidgetPanelProps) {
           min={1}
           max={10}
           step={1}
-          value={settings.widget.dailyAutoRefresh ?? 3}
-          onChange={e => {
-            const v = parseInt(e.target.value);
-            if (!Number.isNaN(v)) updateWidgetConfig({ dailyAutoRefresh: Math.max(1, Math.min(10, v)) });
+          defaultValue={settings.widget.dailyAutoRefresh ?? 3}
+          onBlur={e => {
+            const prev = settings.widget.dailyAutoRefresh ?? 3;
+            const v = commitNumberInput(e.currentTarget, prev, 1, 10);
+            if (v !== prev) updateWidgetConfig({ dailyAutoRefresh: v });
           }}
+          onKeyDown={blurOnEnter}
         />
         <span className="form-hint">
           1 ~ 10 次；把全天均分 N 段，到点后桌面卡片自动换到下一张（系统每 30 分钟检查一次）。手动点「换一张」仍可随时翻看。

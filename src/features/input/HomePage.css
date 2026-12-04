@@ -113,13 +113,13 @@
   bottom: 12px;
   width: 2px;
   border-radius: var(--radius-full);
-  /* 标签色不再上墙：这条线只表示"正在进行"，其余一律中性 */
-  background: rgba(255, 255, 255, 0.14) !important;
+  /* 颜色由 HomePage 内联 style 给出：有标签取标签色，无标签回落暖色调色板。
+     ⚠️ 这里绝不能加 background:...!important —— 内联样式会被压掉，
+     首页待办就会丢掉标签色（v5 期间踩过这个坑，主人报回来的就是它）。 */
+  background: rgba(255, 255, 255, 0.14);
 }
 
-.peek-item.is-ongoing .peek-rail {
-  background: var(--color-accent-primary) !important;
-}
+/* 「进行中」不再用强调色盖掉标签色：颜色归标签，进度条与倒计时负责表达正在进行 */
 
 .peek-main {
   display: flex;

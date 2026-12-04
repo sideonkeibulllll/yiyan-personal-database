@@ -20,6 +20,7 @@ import {
   type TraeCheckinResult,
 } from '@/services/aiProviders/trae';
 import { updateTraeDrawPreference } from '@/services/traeImage';
+import { commitNumberInput, blurOnEnter } from '@/utils/numberInput';
 
 interface AiPanelProps {
   markDirty: (field: string) => void;
@@ -497,13 +498,16 @@ export function AiPanel({ markDirty }: AiPanelProps) {
             <input
               type="number"
               className="form-input glass"
-              value={settings.ai.deepSeekOptions.temperature}
-              onChange={e => { updateAIConfig({
-                deepSeekOptions: {
-                  ...settings.ai.deepSeekOptions,
-                  temperature: parseFloat(e.target.value) || 0.7,
-                },
-              }); markDirty('ai.deepSeekOptions.temperature'); }}
+              defaultValue={settings.ai.deepSeekOptions.temperature}
+              onBlur={e => {
+                const prev = settings.ai.deepSeekOptions.temperature;
+                const v = commitNumberInput(e.currentTarget, prev, 0, 2, true);
+                if (v !== prev) {
+                  updateAIConfig({ deepSeekOptions: { ...settings.ai.deepSeekOptions, temperature: v } });
+                  markDirty('ai.deepSeekOptions.temperature');
+                }
+              }}
+              onKeyDown={blurOnEnter}
               min="0" max="2" step="0.1"
             />
           </div>
@@ -512,13 +516,16 @@ export function AiPanel({ markDirty }: AiPanelProps) {
             <input
               type="number"
               className="form-input glass"
-              value={settings.ai.deepSeekOptions.maxTokens}
-              onChange={e => { updateAIConfig({
-                deepSeekOptions: {
-                  ...settings.ai.deepSeekOptions,
-                  maxTokens: parseInt(e.target.value) || 2000,
-                },
-              }); markDirty('ai.deepSeekOptions.maxTokens'); }}
+              defaultValue={settings.ai.deepSeekOptions.maxTokens}
+              onBlur={e => {
+                const prev = settings.ai.deepSeekOptions.maxTokens;
+                const v = commitNumberInput(e.currentTarget, prev, 100, 32000);
+                if (v !== prev) {
+                  updateAIConfig({ deepSeekOptions: { ...settings.ai.deepSeekOptions, maxTokens: v } });
+                  markDirty('ai.deepSeekOptions.maxTokens');
+                }
+              }}
+              onKeyDown={blurOnEnter}
               min="100" max="32000" step="100"
             />
           </div>
@@ -532,16 +539,24 @@ export function AiPanel({ markDirty }: AiPanelProps) {
         <input
           type="number"
           className="form-input glass"
-          value={settings.ai.smartTag?.recentTagCount ?? 50}
-          onChange={e => { updateAIConfig({
-            smartTag: {
-              ...settings.ai.smartTag!,
-              recentTagCount: parseInt(e.target.value) || 50,
-              maxTags: settings.ai.smartTag?.maxTags ?? 6,
-              minTags: settings.ai.smartTag?.minTags ?? 1,
-              tagSuggestPrompt: settings.ai.smartTag?.tagSuggestPrompt || '',
-            },
-          }); markDirty('ai.smartTag.recentTagCount'); }}
+          defaultValue={settings.ai.smartTag?.recentTagCount ?? 50}
+          onBlur={e => {
+            const prev = settings.ai.smartTag?.recentTagCount ?? 50;
+            const v = commitNumberInput(e.currentTarget, prev, 5, 200);
+            if (v !== prev) {
+              updateAIConfig({
+                smartTag: {
+                  ...settings.ai.smartTag!,
+                  recentTagCount: v,
+                  maxTags: settings.ai.smartTag?.maxTags ?? 6,
+                  minTags: settings.ai.smartTag?.minTags ?? 1,
+                  tagSuggestPrompt: settings.ai.smartTag?.tagSuggestPrompt || '',
+                },
+              });
+              markDirty('ai.smartTag.recentTagCount');
+            }
+          }}
+          onKeyDown={blurOnEnter}
           min="5" max="200" step="5"
         />
         <span className="form-hint">标签建议时发送给 AI 的最近标签数（越多越准，但耗 token）</span>
@@ -551,16 +566,24 @@ export function AiPanel({ markDirty }: AiPanelProps) {
         <input
           type="number"
           className="form-input glass"
-          value={settings.ai.smartTag?.maxTags ?? 6}
-          onChange={e => { updateAIConfig({
-            smartTag: {
-              ...settings.ai.smartTag!,
-              maxTags: parseInt(e.target.value) || 6,
-              minTags: settings.ai.smartTag?.minTags ?? 1,
-              recentTagCount: settings.ai.smartTag?.recentTagCount ?? 50,
-              tagSuggestPrompt: settings.ai.smartTag?.tagSuggestPrompt || '',
-            },
-          }); markDirty('ai.smartTag.maxTags'); }}
+          defaultValue={settings.ai.smartTag?.maxTags ?? 6}
+          onBlur={e => {
+            const prev = settings.ai.smartTag?.maxTags ?? 6;
+            const v = commitNumberInput(e.currentTarget, prev, 1, 20);
+            if (v !== prev) {
+              updateAIConfig({
+                smartTag: {
+                  ...settings.ai.smartTag!,
+                  maxTags: v,
+                  minTags: settings.ai.smartTag?.minTags ?? 1,
+                  recentTagCount: settings.ai.smartTag?.recentTagCount ?? 50,
+                  tagSuggestPrompt: settings.ai.smartTag?.tagSuggestPrompt || '',
+                },
+              });
+              markDirty('ai.smartTag.maxTags');
+            }
+          }}
+          onKeyDown={blurOnEnter}
           min="1" max="20" step="1"
         />
         <span className="form-hint">AI 返回标签数量上限（默认 6）</span>
@@ -570,16 +593,24 @@ export function AiPanel({ markDirty }: AiPanelProps) {
         <input
           type="number"
           className="form-input glass"
-          value={settings.ai.smartTag?.minTags ?? 1}
-          onChange={e => { updateAIConfig({
-            smartTag: {
-              ...settings.ai.smartTag!,
-              minTags: parseInt(e.target.value) || 1,
-              maxTags: settings.ai.smartTag?.maxTags ?? 6,
-              recentTagCount: settings.ai.smartTag?.recentTagCount ?? 50,
-              tagSuggestPrompt: settings.ai.smartTag?.tagSuggestPrompt || '',
-            },
-          }); markDirty('ai.smartTag.minTags'); }}
+          defaultValue={settings.ai.smartTag?.minTags ?? 1}
+          onBlur={e => {
+            const prev = settings.ai.smartTag?.minTags ?? 1;
+            const v = commitNumberInput(e.currentTarget, prev, 0, 20);
+            if (v !== prev) {
+              updateAIConfig({
+                smartTag: {
+                  ...settings.ai.smartTag!,
+                  minTags: v,
+                  maxTags: settings.ai.smartTag?.maxTags ?? 6,
+                  recentTagCount: settings.ai.smartTag?.recentTagCount ?? 50,
+                  tagSuggestPrompt: settings.ai.smartTag?.tagSuggestPrompt || '',
+                },
+              });
+              markDirty('ai.smartTag.minTags');
+            }
+          }}
+          onKeyDown={blurOnEnter}
           min="0" max="20" step="1"
         />
         <span className="form-hint">AI 返回标签数量下限（默认 1）</span>
@@ -593,14 +624,22 @@ export function AiPanel({ markDirty }: AiPanelProps) {
         <input
           type="number"
           className="form-input glass"
-          value={settings.ai.smartGroup?.recentEntryCount ?? 50}
-          onChange={e => { updateAIConfig({
-            smartGroup: {
-              ...settings.ai.smartGroup!,
-              recentEntryCount: parseInt(e.target.value) || 50,
-              groupSuggestPrompt: settings.ai.smartGroup?.groupSuggestPrompt || '',
-            },
-          }); markDirty('ai.smartGroup.recentEntryCount'); }}
+          defaultValue={settings.ai.smartGroup?.recentEntryCount ?? 50}
+          onBlur={e => {
+            const prev = settings.ai.smartGroup?.recentEntryCount ?? 50;
+            const v = commitNumberInput(e.currentTarget, prev, 5, 500);
+            if (v !== prev) {
+              updateAIConfig({
+                smartGroup: {
+                  ...settings.ai.smartGroup!,
+                  recentEntryCount: v,
+                  groupSuggestPrompt: settings.ai.smartGroup?.groupSuggestPrompt || '',
+                },
+              });
+              markDirty('ai.smartGroup.recentEntryCount');
+            }
+          }}
+          onKeyDown={blurOnEnter}
           min="5" max="500" step="5"
         />
         <span className="form-hint">用于组建议的最近条目数量（默认 50）</span>
@@ -614,14 +653,22 @@ export function AiPanel({ markDirty }: AiPanelProps) {
         <input
           type="number"
           className="form-input glass"
-          value={settings.ai.connectionSuggestion?.recentEntryCount ?? 100}
-          onChange={e => { updateAIConfig({
-            connectionSuggestion: {
-              ...settings.ai.connectionSuggestion!,
-              recentEntryCount: parseInt(e.target.value) || 100,
-              connectionSuggestPrompt: settings.ai.connectionSuggestion?.connectionSuggestPrompt || '',
-            },
-          }); markDirty('ai.connectionSuggestion.recentEntryCount'); }}
+          defaultValue={settings.ai.connectionSuggestion?.recentEntryCount ?? 100}
+          onBlur={e => {
+            const prev = settings.ai.connectionSuggestion?.recentEntryCount ?? 100;
+            const v = commitNumberInput(e.currentTarget, prev, 10, 1000);
+            if (v !== prev) {
+              updateAIConfig({
+                connectionSuggestion: {
+                  ...settings.ai.connectionSuggestion!,
+                  recentEntryCount: v,
+                  connectionSuggestPrompt: settings.ai.connectionSuggestion?.connectionSuggestPrompt || '',
+                },
+              });
+              markDirty('ai.connectionSuggestion.recentEntryCount');
+            }
+          }}
+          onKeyDown={blurOnEnter}
           min="10" max="1000" step="10"
         />
         <span className="form-hint">用于连线建议的最近条目数量（默认 100）</span>
@@ -670,13 +717,16 @@ export function AiPanel({ markDirty }: AiPanelProps) {
         <input
           type="number"
           className="form-input glass"
-          value={settings.ai.toolOptions?.maxIterations ?? 12}
-          onChange={e => { updateAIConfig({
-            toolOptions: {
-              ...settings.ai.toolOptions,
-              maxIterations: clampNumber(parseInt(e.target.value), 1, 30, 12),
-            },
-          }); markDirty('ai.toolOptions.maxIterations'); }}
+          defaultValue={settings.ai.toolOptions?.maxIterations ?? 12}
+          onBlur={e => {
+            const prev = settings.ai.toolOptions?.maxIterations ?? 12;
+            const v = commitNumberInput(e.currentTarget, prev, 1, 30);
+            if (v !== prev) {
+              updateAIConfig({ toolOptions: { ...settings.ai.toolOptions, maxIterations: v } });
+              markDirty('ai.toolOptions.maxIterations');
+            }
+          }}
+          onKeyDown={blurOnEnter}
           min="1" max="30" step="1"
         />
         <span className="form-hint">单次对话最多几轮「模型请求 + 工具执行」（默认 12，范围 1~30）</span>
@@ -686,13 +736,16 @@ export function AiPanel({ markDirty }: AiPanelProps) {
         <input
           type="number"
           className="form-input glass"
-          value={settings.ai.toolOptions?.maxToolCalls ?? 20}
-          onChange={e => { updateAIConfig({
-            toolOptions: {
-              ...settings.ai.toolOptions,
-              maxToolCalls: clampNumber(parseInt(e.target.value), 1, 100, 20),
-            },
-          }); markDirty('ai.toolOptions.maxToolCalls'); }}
+          defaultValue={settings.ai.toolOptions?.maxToolCalls ?? 20}
+          onBlur={e => {
+            const prev = settings.ai.toolOptions?.maxToolCalls ?? 20;
+            const v = commitNumberInput(e.currentTarget, prev, 1, 100);
+            if (v !== prev) {
+              updateAIConfig({ toolOptions: { ...settings.ai.toolOptions, maxToolCalls: v } });
+              markDirty('ai.toolOptions.maxToolCalls');
+            }
+          }}
+          onKeyDown={blurOnEnter}
           min="1" max="100" step="1"
         />
         <span className="form-hint">单次对话累计的工具调用总预算（默认 20，范围 1~100）</span>
@@ -705,8 +758,16 @@ export function AiPanel({ markDirty }: AiPanelProps) {
         <input
           type="number"
           className="form-input glass"
-          value={settings.ai.recentPickerCount ?? 30}
-          onChange={e => { updateAIConfig({ recentPickerCount: parseInt(e.target.value) || 30 }); markDirty('ai.recentPickerCount'); }}
+          defaultValue={settings.ai.recentPickerCount ?? 30}
+          onBlur={e => {
+            const prev = settings.ai.recentPickerCount ?? 30;
+            const v = commitNumberInput(e.currentTarget, prev, 5, 200);
+            if (v !== prev) {
+              updateAIConfig({ recentPickerCount: v });
+              markDirty('ai.recentPickerCount');
+            }
+          }}
+          onKeyDown={blurOnEnter}
           min="5" max="200" step="5"
         />
         <span className="form-hint">数据选择器中「最近」区域显示的条目数（默认 30）</span>
@@ -719,8 +780,16 @@ export function AiPanel({ markDirty }: AiPanelProps) {
         <input
           type="number"
           className="form-input glass"
-          value={settings.context.recentWindow}
-          onChange={e => { updateContextConfig({ recentWindow: Math.max(1, Math.min(200, parseInt(e.target.value) || 20)) }); markDirty('context.recentWindow'); }}
+          defaultValue={settings.context.recentWindow}
+          onBlur={e => {
+            const prev = settings.context.recentWindow;
+            const v = commitNumberInput(e.currentTarget, prev, 1, 200);
+            if (v !== prev) {
+              updateContextConfig({ recentWindow: v });
+              markDirty('context.recentWindow');
+            }
+          }}
+          onKeyDown={blurOnEnter}
           min="1" max="200" step="1"
         />
         <span className="form-hint">AI 对话时参考的最近条目数（越大上下文越丰富，但耗 token）</span>

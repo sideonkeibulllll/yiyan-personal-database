@@ -4,6 +4,7 @@
  * settings 数据在 zustand store 中，面板直接订阅，行为与原先一致。
  */
 import { useSettingsStore } from '@/stores/settingsStore';
+import { commitNumberInput, blurOnEnter } from '@/utils/numberInput';
 
 interface RandomPanelProps {
   markDirty: (field: string) => void;
@@ -21,10 +22,15 @@ export function RandomPanel({ markDirty }: RandomPanelProps) {
         <input
           type="number"
           className="form-input glass"
-          value={settings.random?.cardsPerPage ?? 7}
-          onChange={e => { updateRandomConfig({
-            cardsPerPage: Math.max(1, Math.min(50, parseInt(e.target.value) || 7)),
-          }); markDirty('random.cardsPerPage'); }}
+          defaultValue={settings.random?.cardsPerPage ?? 7}
+          onBlur={e => {
+            const v = commitNumberInput(e.currentTarget, settings.random?.cardsPerPage ?? 7, 1, 50);
+            if (v !== (settings.random?.cardsPerPage ?? 7)) {
+              updateRandomConfig({ cardsPerPage: v });
+              markDirty('random.cardsPerPage');
+            }
+          }}
+          onKeyDown={blurOnEnter}
           min="1" max="50" step="1"
         />
         <span className="form-hint">推荐 5-10 张，根据屏幕大小调整</span>
@@ -62,10 +68,15 @@ export function RandomPanel({ markDirty }: RandomPanelProps) {
         <input
           type="number"
           className="form-input glass"
-          value={settings.random?.contentCollapseLength ?? 300}
-          onChange={e => { updateRandomConfig({
-            contentCollapseLength: Math.max(0, Math.min(5000, parseInt(e.target.value) || 0)),
-          }); markDirty('random.contentCollapseLength'); }}
+          defaultValue={settings.random?.contentCollapseLength ?? 300}
+          onBlur={e => {
+            const v = commitNumberInput(e.currentTarget, settings.random?.contentCollapseLength ?? 300, 0, 5000);
+            if (v !== (settings.random?.contentCollapseLength ?? 300)) {
+              updateRandomConfig({ contentCollapseLength: v });
+              markDirty('random.contentCollapseLength');
+            }
+          }}
+          onKeyDown={blurOnEnter}
           min="0" max="5000" step="50"
         />
         <span className="form-hint">超过该字数的卡片内容将折叠，点击「展开」查看全文；设为 0 表示不折叠</span>

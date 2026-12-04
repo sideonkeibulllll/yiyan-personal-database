@@ -6,6 +6,7 @@
 import { useNavigate } from 'react-router-dom';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { IconChevronRight } from '@/components/icons';
+import { commitNumberInput, blurOnEnter } from '@/utils/numberInput';
 
 interface TodoPanelProps {
   markDirty: (field: string) => void;
@@ -72,8 +73,15 @@ export function TodoPanel({ markDirty }: TodoPanelProps) {
         <input
           type="number"
           className="form-input glass"
-          value={settings.todo?.recycleBinRetentionDays ?? 30}
-          onChange={e => { updateTodoConfig({ recycleBinRetentionDays: Math.max(1, parseInt(e.target.value) || 30) }); markDirty('todo.recycleBinRetentionDays'); }}
+          defaultValue={settings.todo?.recycleBinRetentionDays ?? 30}
+          onBlur={e => {
+            const v = commitNumberInput(e.currentTarget, settings.todo?.recycleBinRetentionDays ?? 30, 1, 365);
+            if (v !== (settings.todo?.recycleBinRetentionDays ?? 30)) {
+              updateTodoConfig({ recycleBinRetentionDays: v });
+              markDirty('todo.recycleBinRetentionDays');
+            }
+          }}
+          onKeyDown={blurOnEnter}
           min="1" max="365" step="1"
         />
         <span className="form-hint">超过此天数的已删除待办将自动清除</span>

@@ -11,6 +11,7 @@
  */
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useSettingsStore } from '@/stores/settingsStore';
+import { commitNumberInput, blurOnEnter } from '@/utils/numberInput';
 import {
   isNotifySupported,
   getNotifyPermission,
@@ -227,11 +228,12 @@ export function NotifyPanel({ markDirty }: NotifyPanelProps) {
                 min={0}
                 max={23}
                 step={1}
-                value={cfg.windowStart}
-                onChange={e => {
-                  const v = parseInt(e.target.value);
-                  if (!Number.isNaN(v)) patchConfig({ windowStart: Math.max(0, Math.min(23, v)) }, 'notify.windowStart');
+                defaultValue={cfg.windowStart}
+                onBlur={e => {
+                  const v = commitNumberInput(e.currentTarget, cfg.windowStart, 0, 23);
+                  if (v !== cfg.windowStart) patchConfig({ windowStart: v }, 'notify.windowStart');
                 }}
+                onKeyDown={blurOnEnter}
               />
               <span className="notify-window-sep">点 ~</span>
               <input
@@ -240,11 +242,12 @@ export function NotifyPanel({ markDirty }: NotifyPanelProps) {
                 min={1}
                 max={24}
                 step={1}
-                value={cfg.windowEnd}
-                onChange={e => {
-                  const v = parseInt(e.target.value);
-                  if (!Number.isNaN(v)) patchConfig({ windowEnd: Math.max(1, Math.min(24, v)) }, 'notify.windowEnd');
+                defaultValue={cfg.windowEnd}
+                onBlur={e => {
+                  const v = commitNumberInput(e.currentTarget, cfg.windowEnd, 1, 24);
+                  if (v !== cfg.windowEnd) patchConfig({ windowEnd: v }, 'notify.windowEnd');
                 }}
+                onKeyDown={blurOnEnter}
               />
               <span className="notify-window-sep">点之间</span>
             </div>
@@ -265,11 +268,12 @@ export function NotifyPanel({ markDirty }: NotifyPanelProps) {
               min={1}
               max={3}
               step={1}
-              value={cfg.dailyCount}
-              onChange={e => {
-                const v = parseInt(e.target.value);
-                if (!Number.isNaN(v)) patchConfig({ dailyCount: Math.max(1, Math.min(3, v)) }, 'notify.dailyCount');
+              defaultValue={cfg.dailyCount}
+              onBlur={e => {
+                const v = commitNumberInput(e.currentTarget, cfg.dailyCount, 1, 3);
+                if (v !== cfg.dailyCount) patchConfig({ dailyCount: v }, 'notify.dailyCount');
               }}
+              onKeyDown={blurOnEnter}
             />
             <span className="form-hint">1 ~ 3 条；在时间窗口内随机挑时刻，和下面的「定时投递」互相独立。</span>
           </div>
