@@ -22,6 +22,7 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { useSettingsStore } from '@/stores/settingsStore';
 import {
+  credentialId,
   isCredentialExpiring,
   parseCredentials,
   refreshCredential,
@@ -209,7 +210,7 @@ async function ensureFreshCredential(credential: TraeCredential): Promise<TraeCr
   if (!isCredentialExpiring(credential)) return credential;
   const next = await refreshCredential(credential, rawFetch());
   const raw = useSettingsStore.getState().settings.ai.providers?.trae?.apiKey ?? '';
-  if (raw) notifyTraeCredentialRotated(replaceCredential(raw, next));
+  if (raw) notifyTraeCredentialRotated(replaceCredential(raw, next, credentialId(credential)));
   return next;
 }
 

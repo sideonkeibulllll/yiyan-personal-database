@@ -4,7 +4,7 @@
 import type { ToolCallDelta } from '@/services/chatBridge';
 import type { ThinkingEffort } from './chatTypes';
 import type { ApiContentPart } from './chatUtils';
-import { pickCredential, replaceCredential, streamTraeChat } from '@/services/aiProviders/trae';
+import { credentialId, pickCredential, replaceCredential, streamTraeChat } from '@/services/aiProviders/trae';
 import { notifyTraeCredentialRotated } from '@/services/ai';
 
 /** 判断本轮是否该走 TRAE 通道（凭据格式与 OpenAI 不兼容，需要独立实现）。 */
@@ -218,6 +218,7 @@ export async function streamTraeCompletion(
       onContent: callbacks.onContent,
       onToolCall: (deltas) => callbacks.onToolCall?.(deltas as ToolCallDelta[]),
     },
-    onCredentialRotated: (next) => notifyTraeCredentialRotated(replaceCredential(apiKey, next)),
+    // 续期写回：按续期前的 credentialId 定位那一行（token 已轮换，不能拿新值反推）
+    onCredentialRotated: (next) => notifyTraeCredentialRotated(replaceCredential(apiKey, next, credentialId(credential))),
   });
 }

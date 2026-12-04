@@ -9,7 +9,7 @@
  */
 import type { AIConfig, PromptConfig, GLMConfig, AIProviderId } from '@/types';
 import { GLM_FREE_MODEL_POOL } from '@/types';
-import { pickCredential, replaceCredential, traeChat } from '@/services/aiProviders/trae';
+import { credentialId, pickCredential, replaceCredential, traeChat } from '@/services/aiProviders/trae';
 
 /**
  * 凭据轮换回调。
@@ -152,8 +152,8 @@ class AIService {
         model,
         body,
         onCredentialRotated: (next) => {
-          // 多账号时按 uid 定位替换，绝不整体覆盖
-          credentialUpdateHandler?.('trae', replaceCredential(raw, next));
+          // 多账号时按 credentialId 定位替换，绝不整体覆盖（昵称不参与定位）
+          credentialUpdateHandler?.('trae', replaceCredential(raw, next, credentialId(credential)));
         },
       });
     } catch (error) {

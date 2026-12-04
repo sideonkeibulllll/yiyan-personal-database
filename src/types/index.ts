@@ -542,8 +542,10 @@ export interface ProviderEntry {
    */
   enabledModels?: string[];
   /**
-   * TRAE 多账号时当前手动选中的账号 uid（v3.5.0）。
-   * 缺省表示未指定，行为回落到「列表第一个」。
+   * TRAE 多账号时当前手动选中的账号身份（v3.5.0，值为 credentialId）。
+   * 身份来自凭据本身（uid，缺省退到设备指纹），**不是昵称** —— 昵称会变，
+   * 用它当 key 会导致「改了显示名，选的账号就丢了」。
+   * 缺省表示未指定，行为回落到轮换。
    */
   activeCredentialUid?: string;
 }
@@ -709,7 +711,12 @@ export function migrateAIConfig(config: AIConfig): AIConfig {
     const collapsed = models.includes(model) ? model : models[0];
     const enabledModels = prev?.enabledModels
       ?? (collapseEnabled && collapsed !== undefined ? [collapsed] : undefined);
+    // ⚠️ 以旧对象为底再覆盖规范字段。
+    // 这里曾经是「白名单重建」（只列 apiKey/baseURL/model/models），结果是
+    // activeCredentialUid 每次启动都被静默洗掉（选中的账号永远回落「自动轮换」），
+    // 且以后往 ProviderEntry 里新增任何字段都会重演。别改回白名单。
     providers[id] = {
+      ...prev,
       apiKey: prev?.apiKey ?? (isLegacySlot ? (config.apiKey || '') : ''),
       baseURL: prev?.baseURL ?? (isLegacySlot && config.baseURL ? config.baseURL : preset.baseURL),
       model,

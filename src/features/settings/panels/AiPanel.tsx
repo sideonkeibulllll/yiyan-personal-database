@@ -13,6 +13,7 @@ import type { AIProviderId, ProviderEntry } from '@/types';
 import { AI_PROVIDER_ORDER, PROVIDER_PRESETS, getProviderPreset, getEnabledModels } from '@/types';
 import { visionKey } from '@/utils/modelCapability';
 import {
+  credentialId,
   parseCredentials,
   fetchAllCredits,
   claimAllCheckin,
@@ -146,6 +147,15 @@ export function AiPanel({ markDirty }: AiPanelProps) {
   );
   const traeAccountCount = traeAccounts.length;
 
+  /**
+   * 当前选中账号的身份键（不是昵称）。
+   * 存档里的 uid 已经不在凭据列表里（账号被删/换了凭据）时，下拉不能显示空白，
+   * 按「自动轮换」呈现 —— 实际调用也会回落轮换，界面与行为一致。
+   */
+  const activeAccountId = entry.activeCredentialUid ?? '';
+  const activeAccountMissing =
+    activeAccountId.length > 0 && !traeAccounts.some(account => credentialId(account) === activeAccountId);
+
   /** 当前提供商实际可选的模型（受「启用」勾选约束，未配置时等于全量）。 */
   const selectableModels = getEnabledModels(entry);
 
@@ -274,19 +284,24 @@ export function AiPanel({ markDirty }: AiPanelProps) {
             <label className="form-label">当前使用账号</label>
             <select
               className="form-input glass"
-              value={entry.activeCredentialUid ?? ''}
+              value={activeAccountMissing ? '' : activeAccountId}
               onChange={e => { patchProvider({ activeCredentialUid: e.target.value }); markDirty('ai.providers'); }}
               disabled={traeAccountCount === 0}
             >
               {traeAccountCount === 0 && <option value="">（未配置账号）</option>}
-              {traeAccountCount > 1 && <option value="">自动轮换</option>}
+              {traeAccountCount > 0 && activeAccountMissing && <option value="">自动轮换（原账号已不在列表中）</option>}
+              {traeAccountCount > 1 && !activeAccountMissing && <option value="">自动轮换</option>}
               {traeAccounts.map(account => {
-                const info = credits?.find(item => item.uid === account.uid);
-                const label = info?.label ?? `账号 ${account.uid.slice(-6)}`;
-                return <option key={account.uid} value={account.uid}>{label}</option>;
+                // 展示名直接取凭据里的昵称，不再等「刷新积分」回来才变 —— 否则同一行
+                // 会先显示 uid 尾号、点完刷新才变成昵称，看着像换了账号。
+                const id = credentialId(account);
+                const label = account.nickname ?? `账号 ${id.slice(-6)}`;
+                return <option key={id} value={id}>{label}</option>;
               })}
             </select>
-            <span className="form-hint">调用模型时用这个账号；选「自动轮换」则每次轮流使用</span>
+            <span className="form-hint">
+              选中项绑定凭据本身（uid），昵称只是显示名，改了也不影响；选「自动轮换」则每次轮流使用
+            </span>
           </div>
 
           <div className="form-group">

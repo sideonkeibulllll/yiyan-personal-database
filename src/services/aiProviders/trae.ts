@@ -178,21 +178,48 @@ export function parseCredentials(raw: string): TraeCredential[] {
   return list
 }
 
+/**
+ * 账号身份键（选中账号 / 轮换定位一律用它）。
+ *
+ * 身份必须来自**凭据本身**，不能来自昵称 —— 昵称是「拿 token 换回来的展示信息」，
+ * 会随签到/查询刷新而变，用它当 key 会出现「改了个名字，选的账号就丢了」。
+ *
+ * - 有 uid：uid 就是客户端写进凭据里的账号标识，稳定且唯一
+ * - 没有 uid：退到 device_id + machine_id 的指纹（token 会轮换，设备标识不会）
+ *
+ * 两者都没有的凭据在 parseCredential 阶段就已经被拒了，所以这里必有值。
+ */
+export function credentialId(credential: TraeCredential): string {
+  const uid = credential.uid.trim();
+  if (uid.length > 0) return uid;
+  return `dev_${fingerprint(`${credential.machine_id}|${credential.device_id}`)}`;
+}
+
+/** FNV-1a 32 位：同步、零依赖，只用于本地区分同一个人贴进来的几个账号。 */
+function fingerprint(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, '0');
+}
+
 /** 多账号轮询游标（仅在未指定账号时用于分摊额度，重启后从第一个开始）。 */
 let credentialCursor = 0;
 
 /**
  * 取一个可用凭据。
  *
- * - 指定了 `preferredUid` 且列表里有这个账号 → 用那个账号（手动指定，不轮换）
- * - 没指定 → 用列表第一个（保持可预期，避免"充值了却随机用到另一个号"）
+ * - 指定了 `preferredId`（credentialId）且列表里有这个账号 → 用那个账号（手动指定，不轮换）
+ * - 没指定 / 指定的账号已不在列表 → 多账号按游标轮流（分摊额度）
  * - 只有一个账号 → 直接用
  */
-export function pickCredential(raw: string, preferredUid?: string): TraeCredential | null {
+export function pickCredential(raw: string, preferredId?: string): TraeCredential | null {
   const list = parseCredentials(raw)
   if (list.length === 0) return null
-  if (preferredUid !== undefined && preferredUid.length > 0) {
-    const hit = list.find(credential => credential.uid === preferredUid)
+  if (preferredId !== undefined && preferredId.length > 0) {
+    const hit = list.find(credential => credentialId(credential) === preferredId)
     if (hit !== undefined) return hit
   }
   if (list.length === 1) return list[0]!
@@ -203,18 +230,20 @@ export function pickCredential(raw: string, preferredUid?: string): TraeCredenti
 }
 
 /**
- * 把轮换后的凭据写回原始多行文本（按 uid 定位那一行替换）。
+ * 把轮换后的凭据写回原始多行文本（按 credentialId 定位那一行替换）。
  *
  * refresh_token 每次续期都会轮换，写错行会让另一个账号的凭据被覆盖，
- * 所以这里必须按 uid 精确匹配。
+ * 所以这里必须精确匹配。`matchId` 传**续期前**的 credentialId：
+ * 续期后 token 已变，不能拿新凭据去反推旧行。
  */
-export function replaceCredential(raw: string, updated: TraeCredential): string {
+export function replaceCredential(raw: string, updated: TraeCredential, matchId?: string): string {
+  const targetId = matchId ?? credentialId(updated);
   const lines = raw.split(/\r?\n/)
   let replaced = false
   const next = lines.map((line) => {
     const credential = parseCredential(line)
     if (credential === null) return line
-    if (credential.uid === updated.uid) {
+    if (credentialId(credential) === targetId) {
       replaced = true
       return serializeCredential(updated)
     }
@@ -939,10 +968,10 @@ export interface TraeAccountCredits extends TraeCreditsInfo {
   error?: string
 }
 
-/** 账号展示名。 */
+/** 账号展示名（纯展示：用昵称，没有就退到身份键尾号，**不参与任何定位**）。 */
 function accountLabel(credential: TraeCredential): string {
   if (credential.nickname !== undefined && credential.nickname.length > 0) return credential.nickname
-  return `账号 ${credential.uid.slice(-6)}`
+  return `账号 ${credentialId(credential).slice(-6)}`
 }
 
 /**

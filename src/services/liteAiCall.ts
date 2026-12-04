@@ -19,7 +19,7 @@ import type { AIConfig, AIProviderId } from '@/types';
 import { AI_PROVIDER_ORDER, GLM_FREE_MODEL_POOL, PROVIDER_PRESETS } from '@/types';
 import { useSettingsStore } from '@/stores/settingsStore';
 import {
-  pickCredential, replaceCredential, streamTraeChat, traeChat,
+  credentialId, pickCredential, replaceCredential, streamTraeChat, traeChat,
 } from '@/services/aiProviders/trae';
 import { notifyTraeCredentialRotated } from '@/services/ai';
 
@@ -181,7 +181,7 @@ async function requestTrae(endpoint: LiteEndpoint, opts: LiteRequestOpts): Promi
     ...buildGenFields(opts),
   };
   const onCredentialRotated = (next: Parameters<NonNullable<Parameters<typeof traeChat>[0]['onCredentialRotated']>>[0]) => {
-    notifyTraeCredentialRotated(replaceCredential(raw, next));
+    notifyTraeCredentialRotated(replaceCredential(raw, next, credentialId(credential)));
   };
 
   if (!opts.stream) {
