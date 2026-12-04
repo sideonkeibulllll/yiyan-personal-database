@@ -540,6 +540,8 @@ export function ChatMessageList({
 }: ChatMessageListProps) {
   // v4.2.6：选区守卫 —— 安卓拖手柄时锚点会被吸到容器边界，导致「复制整轮」。
   // 根因修复在 CSS（容器不再是可选根），这里兜底回滚异常选区。
+  const navigate = useNavigate();
+
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -553,8 +555,17 @@ export function ChatMessageList({
           <span className="welcome-icon"><IconMessage /></span>
           <h2 className="welcome-title">从一句话开始</h2>
           <p className="welcome-hint">
-            {hasApiKey ? '想到什么就打什么，AI 会接着往下聊' : '先去设置里填上 AI API Key，这里才有人接话'}
+            {hasApiKey ? '想到什么就打什么，AI 会接着往下聊' : '还没有配 Key，先去设置里填一个，这里才有人接话'}
           </p>
+          {!hasApiKey && (
+            <button
+              type="button"
+              className="welcome-cta"
+              onClick={() => navigate('/settings?tab=ai')}
+            >
+              去设置
+            </button>
+          )}
         </div>
       ) : (
         messages.map((msg, idx) => {

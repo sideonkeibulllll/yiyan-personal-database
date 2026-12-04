@@ -6,7 +6,7 @@
 import { useState, useRef, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { incrementalImport } from '@/utils/import';
-import { IconSave, IconChevronRight } from '@/components/icons';
+import { IconSave, IconChevronRight, IconBack } from '@/components/icons';
 import type { ImportResult } from '@/features/datamanager/types';
 import {
   createBackup,
@@ -1032,7 +1032,7 @@ export function SettingsPage() {
                 <input
                   className="settings-nav-search"
                   type="text"
-                  placeholder="搜索设置项…（提示词 / 备份 / 模型）"
+                  placeholder="搜索设置项"
                   value={navKeyword}
                   onChange={e => setNavKeyword(e.target.value)}
                 />
@@ -1069,17 +1069,18 @@ export function SettingsPage() {
                           <span className="settings-nav-group-label">{g.label}</span>
                           <span className="settings-nav-group-desc">{g.desc}</span>
                         </span>
-                        <span className="settings-nav-group-count">{g.items.length}</span>
                         <IconChevronRight />
                       </button>
                     ))}
                   </div>
                 )}
+                <p className="settings-nav-foot">这个库只存在你的设备上，不上传、不同步到别处。</p>
               </>
             ) : (
               <>
                 <button className="settings-nav-back" onClick={() => { setMobileView('index'); setNavKeyword(''); }}>
-                  ← 设置
+                  <IconBack size={15} />
+                  <span>设置</span>
                 </button>
                 <h2 className="settings-nav-group-title">{currentGroup?.label}</h2>
                 <div className="settings-nav-list">
@@ -1104,7 +1105,8 @@ export function SettingsPage() {
           <main className={`settings-content ${isMobileLayout ? 'settings-content-mobile' : ''}`}>
             {isMobileLayout && (
               <button className="settings-nav-back settings-detail-back" onClick={closePanel}>
-                ← {currentGroup ? currentGroup.label : '设置'}
+                <IconBack size={15} />
+                <span>{currentGroup ? currentGroup.label : '设置'}</span>
               </button>
             )}
             {renderPanel()}

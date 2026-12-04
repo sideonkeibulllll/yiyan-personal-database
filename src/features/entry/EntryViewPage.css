@@ -185,7 +185,7 @@
 }
 
 .entry-view-link:active {
-  transform: scale(0.985);
+  transform: scale(var(--press));
 }
 
 .entry-view-link-domain {
@@ -228,7 +228,7 @@
 }
 
 .entry-view-img-btn:active {
-  transform: scale(0.985);
+  transform: scale(var(--press));
 }
 
 .entry-view-img {
@@ -342,7 +342,7 @@
 }
 
 .entry-view-edit-btn:active {
-  transform: scale(0.97);
+  transform: scale(var(--press));
   background: rgba(255, 255, 255, 0.05);
 }
 
@@ -367,7 +367,7 @@
 }
 
 .entry-view-fav-btn:active {
-  transform: scale(0.985);
+  transform: scale(var(--press));
 }
 
 .entry-view-fav-btn.is-on {

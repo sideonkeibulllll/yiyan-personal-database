@@ -1,33 +1,55 @@
+/**
+ * 空状态（v5）
+ *
+ * 旧版的问题：一句话 + 一行灰字，飘在页面正中间，像加载失败。
+ * 新版三件事：
+ * 1. 图标落进一枚淡圆的容器里，让"空"看起来是设计过的，不是没加载出来。
+ * 2. 永远贴着内容区顶部（padding-top 落位），不在大块空白里垂直居中。
+ * 3. 标题是句子、提示是下一句，两者语气不同：一个是陈述，一个是建议。
+ */
+
 .ui-empty {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
   gap: var(--space-2);
-  padding: var(--space-10) var(--space-5);
+  padding: 56px var(--space-6) var(--space-8);
   text-align: center;
 }
 
 .ui-empty-icon {
   display: flex;
-  color: var(--color-text-disabled);
-  margin-bottom: var(--space-1);
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 52px;
+  margin-bottom: var(--space-2);
+  border-radius: var(--radius-full);
+  background: rgba(255, 255, 255, 0.04);
+  box-shadow: var(--edge-top);
+  color: var(--color-text-tertiary);
+}
+
+.ui-empty-icon svg {
+  width: 24px;
+  height: 24px;
 }
 
 .ui-empty-title {
-  font-size: var(--text-sm);
-  font-weight: 500;
+  font-size: var(--text-base);
+  font-weight: 550;
   line-height: 1.5;
+  letter-spacing: -0.01em;
   color: var(--color-text-secondary);
 }
 
 .ui-empty-hint {
-  max-width: 28em;
-  font-size: var(--text-2xs);
-  line-height: 1.7;
+  max-width: 24em;
+  font-size: var(--text-sm);
+  line-height: 1.8;
   color: var(--color-text-tertiary);
 }
 
 .ui-empty-action {
-  margin-top: var(--space-3);
+  margin-top: var(--space-4);
 }

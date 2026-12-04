@@ -694,8 +694,8 @@ export function SearchPage() {
             </div>
           ) : (
             <div className="sp-hint">
-              <b>搜记忆正文，也可以搜标签</b>
-              <span>点一条结果，内容就复制了；长按有更多动作。</span>
+              <b>从一句话开始</b>
+              <span>点一条结果就复制了；长按能看到更多动作。</span>
             </div>
           )}
         </div>

@@ -1329,3 +1329,53 @@
   .cover-grid { grid-template-columns: repeat(2, 1fr); }
   .files-grid { grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); }
 }
+
+/* ============ v5 收口：空状态贴顶、文案降噪 ============
+   之前空状态在整片空白里垂直居中，一句 21 号粗字加三行说明书。
+   现在：一句 16 号，一行短提示，两个动作，技术细节退到最后一行小字。 */
+.files-page .files-empty {
+  margin: 0;
+  justify-content: flex-start;
+  padding: 56px var(--space-5) var(--space-6);
+}
+
+.files-page .files-empty b {
+  font-size: var(--text-lg);
+  font-weight: 550;
+  letter-spacing: -0.015em;
+  color: var(--color-text-secondary);
+}
+
+.files-page .files-empty > span {
+  max-width: 24em;
+  margin-top: 6px;
+  font-size: var(--text-sm);
+  line-height: 1.7;
+  color: var(--color-text-tertiary);
+}
+
+.files-page .files-empty-note {
+  max-width: 26em;
+  margin-top: 18px;
+  font-size: var(--text-2xs);
+  line-height: 1.65;
+  color: var(--color-text-disabled);
+}
+
+.files-page .files-empty-actions {
+  margin-top: 20px;
+}
+
+.files-page .files-create-btn {
+  height: 40px;
+  font-weight: 550;
+}
+
+.files-page .files-create-btn:active {
+  transform: scale(var(--press));
+}
+
+.files-page .files-create-btn.ghost {
+  background: rgba(255, 255, 255, 0.04);
+  box-shadow: none;
+}

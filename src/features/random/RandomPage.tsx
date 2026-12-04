@@ -26,6 +26,14 @@ import { hasLocalOriginal, addMissingOriginal } from '@/services/syncService';
 import type { Entry } from '@/types';
 import './RandomPage.css';
 
+/** 列表里的日期：同年只写「11月26日」，跨年才带年份 */
+function formatFeedDate(ts: number): string {
+  const d = new Date(ts);
+  const now = new Date();
+  const md = `${d.getMonth() + 1}月${d.getDate()}日`;
+  return d.getFullYear() === now.getFullYear() ? md : `${d.getFullYear()}年${md}`;
+}
+
 /** 计算折叠文本：截取到第 limit 字所在行的行尾，避免半截行 */
 function getCollapsedText(content: string, limit: number): string {
   const nl = content.indexOf('\n', limit);
@@ -619,7 +627,7 @@ export function RandomPage() {
                   {/* 卡脚：左边时间，中间标签/附件，右边浏览入口 */}
                   <div className="rp-card-foot">
                     <span className="rp-time">
-                      {new Date(entry.createdAt).toLocaleDateString('zh-CN')}
+                      {formatFeedDate(entry.createdAt)}
                     </span>
 
                     {entry.tags && entry.tags.length > 0 && (

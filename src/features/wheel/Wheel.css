@@ -514,7 +514,7 @@
 }
 
 .wheel-dock-btn:active {
-  transform: scale(0.98);
+  transform: scale(var(--press));
 }
 
 .wheel-dock-btn.ghost {
@@ -1008,4 +1008,36 @@
   margin: 0;
   height: 32px;
   font-size: var(--text-md);
+}
+
+/* ============ v5 收口：底部两个按钮和其他页对齐 ============
+   52 高 + 20 圆角 + 发光投影 = 像两盏灯。
+   统一成 48 高、12 圆角、没有投影：主按钮靠颜色说话，不靠光。 */
+.wheel-dock {
+  padding: 12px var(--page-pad-x) calc(14px + var(--safe-bottom));
+}
+
+.wheel-dock-btn {
+  height: 48px;
+  border-radius: var(--radius-sm);
+  font-weight: 550;
+}
+
+.wheel-dock-btn:active {
+  transform: scale(var(--press));
+}
+
+.wheel-dock-btn.primary {
+  box-shadow: none;
+}
+
+.wheel-section-title {
+  letter-spacing: 0.06em;
+  text-transform: none;
+}
+
+.wheel-history-item {
+  height: 28px;
+  background: rgba(255, 255, 255, 0.045);
+  box-shadow: none;
 }

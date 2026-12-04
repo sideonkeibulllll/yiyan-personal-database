@@ -747,7 +747,7 @@
 }
 
 .memo-card:active {
-  transform: scale(0.985);
+  transform: scale(var(--press));
   background: var(--color-bg-elevated);
 }
 
@@ -815,3 +815,110 @@
 .s-item:nth-child(4) { animation-delay: 105ms; }
 .s-item:nth-child(5) { animation-delay: 140ms; }
 .s-item:nth-child(6) { animation-delay: 175ms; }
+
+/* ============ v5 收口：便签墙改成一列清单 ============
+   两列瀑布的问题不在"两列"，在于它把一段要读的文字挤进 190px，
+   标题折两行、正文折六行，每张便签长得都不一样，眼睛没有落点。
+   现在一列：标题和日期同一行，摘要两行，行与行之间只有一道留白。
+   便签之间不再有卡片，只有一条很淡的分隔 —— 墙上是"篇目"，不是"贴纸"。 */
+
+.memo-page .memo-bar {
+  height: calc(48px + var(--safe-top));
+  padding: var(--safe-top) var(--space-3) 0;
+}
+
+.memo-page .memo-bar-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-full);
+}
+
+.memo-page .memo-bar-btn:active {
+  transform: scale(var(--press));
+}
+
+.memo-page .memo-bar-title {
+  font-size: var(--text-base);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+
+.memo-wall-body {
+  padding: var(--space-1) var(--page-pad-x) calc(var(--space-8) + var(--safe-bottom));
+}
+
+.memo-wall-grid {
+  columns: 1;
+  column-gap: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.memo-card {
+  position: relative;
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 16px 0 17px;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  animation: none;
+}
+
+.memo-card::before {
+  display: none;
+}
+
+.memo-card + .memo-card {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.memo-card:active {
+  transform: none;
+  background: transparent;
+  opacity: 0.55;
+}
+
+.memo-card-top {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+}
+
+.memo-card-title {
+  flex: 1;
+  min-width: 0;
+  -webkit-line-clamp: 1;
+  font-size: var(--text-base);
+  font-weight: 550;
+  line-height: 1.4;
+  letter-spacing: -0.015em;
+}
+
+.memo-card-meta {
+  flex: 0 0 auto;
+  margin: 0;
+  font-size: var(--text-2xs);
+  color: var(--color-text-disabled);
+  font-variant-numeric: tabular-nums;
+}
+
+.memo-card-text {
+  -webkit-line-clamp: 2;
+  margin-top: 5px;
+  font-size: var(--text-sm);
+  line-height: 1.65;
+  color: var(--color-text-tertiary);
+}
+
+/* 当前这篇：只把标题点亮，不加背景 */
+.memo-card.is-current .memo-card-title {
+  color: var(--color-accent-secondary);
+}
+
+/* 空墙 */
+.memo-wall-body .s-empty {
+  margin: 0;
+  padding: 72px var(--space-6) 0;
+}

@@ -1,8 +1,10 @@
 /**
  * 页面标题栏
  *
- * 之前这套结构在导出页 / 标签页 / 连线页各抄了一遍，类名相同但样式不同，
- * 谁后加载谁生效。这里收成唯一实现，标题永远居中，左侧固定返回位、右侧固定动作位。
+ * v5：不再是一个"胶囊按钮 + 大标题居中"的顶条。
+ * 现在的顶条只做三件事：一个没有底的返回箭头、一行小标题、右侧一个动作。
+ * 标题压到 16 号，是因为它只是"你在这里"的坐标，不该和内容抢注意力。
+ * 视觉重量交给页面里的第一行内容。
  */
 import type { ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -38,10 +40,10 @@ export function PageHeader({
 
   return (
     <header className={`ui-page-head${sticky ? ' is-sticky' : ''}${className ? ` ${className}` : ''}`}>
-      <div className="ui-page-side">
+      <div className="ui-page-side ui-page-side--left">
         {showBack && (
           <button type="button" className="ui-page-back" onClick={handleBack} aria-label="返回">
-            <IconBack size={18} />
+            <IconBack size={20} />
           </button>
         )}
       </div>
@@ -51,7 +53,7 @@ export function PageHeader({
         {subtitle && <p className="ui-page-sub">{subtitle}</p>}
       </div>
 
-      <div className="ui-page-side">{right}</div>
+      <div className="ui-page-side ui-page-side--right">{right}</div>
     </header>
   );
 }

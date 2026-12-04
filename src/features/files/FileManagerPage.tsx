@@ -567,15 +567,15 @@ export function FileManagerPage({ embedded = false }: FileManagerPageProps) {
         {!loading && works.length === 0 && (
           <div className="files-empty">
             <b>这里还没有作品</b>
-            <span>
-              导入一个 html，或把整个网页文件夹打成 .mod.zip 一次放进；
-              也可以去 Chat 让 AI 直接写 —— 记得在 MCP 面板勾上「文件与作品」。
-            </span>
+            <span>导入一个 HTML，或者让 Chat 直接写一个。</span>
             <div className="files-empty-actions">
               <button type="button" className="files-create-btn" onClick={() => importInputRef.current?.click()}>导入文件</button>
               <button type="button" className="files-create-btn ghost" onClick={() => setCreating(true)}>新建空白</button>
               <button type="button" className="files-create-btn ghost" onClick={() => navigate('/chat')}>去 Chat 写</button>
             </div>
+            <span className="files-empty-note">
+              支持 .html、图片和 .mod.zip（整站打包）；Chat 里需要在 MCP 面板勾上「文件与作品」。
+            </span>
           </div>
         )}
 

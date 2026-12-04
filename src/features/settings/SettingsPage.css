@@ -143,7 +143,7 @@
 }
 
 .settings-save-btn:active {
-  transform: scale(0.97);
+  transform: scale(var(--press));
 }
 
 /* 保存成功提示 */
@@ -188,7 +188,7 @@
 }
 
 .settings-item:active {
-  transform: scale(0.99);
+  transform: scale(var(--press));
 }
 
 .item-left {
@@ -375,7 +375,7 @@ select.form-input option {
   margin-top: var(--space-3);
   margin-bottom: var(--space-2);
   padding-bottom: var(--space-1);
-  border-bottom: 1px dashed var(--color-border-primary);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.055);
 }
 
 /* === 模型列表管理 === */
@@ -651,7 +651,7 @@ select.form-input option {
   padding: var(--space-1) var(--space-2);
   margin: var(--space-1) 0 var(--space-2);
   background: var(--color-bg-elevated);
-  border: 1px dashed var(--color-border-accent);
+  border: 1px solid rgba(255, 122, 85, 0.22);
   border-radius: var(--radius-xs);
   font-size: var(--text-xs);
   flex-wrap: wrap;
@@ -973,7 +973,7 @@ select.form-input option {
 }
 
 .settings-link-btn:active {
-  transform: scale(0.97);
+  transform: scale(var(--press));
   border-color: var(--color-border-accent);
 }
 
@@ -1292,7 +1292,7 @@ select.form-input option {
   flex-direction: column;
   gap: var(--space-2);
   padding-top: var(--space-2);
-  border-top: 1px dashed var(--color-border-primary);
+  border-top: 1px solid rgba(255, 255, 255, 0.055);
 }
 
 .soul-changes {
@@ -1981,7 +1981,7 @@ select.form-input option {
 }
 
 .settings-page .memory-btn:active {
-  transform: scale(0.97);
+  transform: scale(var(--press));
 }
 
 /* ---------- 底部保存：只在改了东西时"变实" ---------- */
@@ -2020,7 +2020,7 @@ select.form-input option {
 }
 
 .settings-page .settings-save-btn:active {
-  transform: scale(0.97);
+  transform: scale(var(--press));
 }
 
 

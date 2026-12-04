@@ -63,7 +63,7 @@
 
 .head-todo:active {
   background: rgba(255, 255, 255, 0.09);
-  transform: scale(0.97);
+  transform: scale(var(--press));
 }
 
 /* ══════════ 今天的事（常驻，不折叠） ══════════ */
@@ -72,8 +72,12 @@
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding-bottom: 12px;
+  gap: 0;
+  margin-bottom: 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.03);
+  box-shadow: var(--edge-top);
+  overflow: hidden;
 }
 
 .peek-item {
@@ -81,17 +85,21 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 11px 12px 11px 14px;
-  border-radius: var(--radius-sm);
-  background: rgba(255, 255, 255, 0.03);
+  padding: 12px 14px 12px 16px;
+  border-radius: 0;
+  background: transparent;
   text-align: left;
   cursor: pointer;
   overflow: hidden;
   transition: background var(--duration-fast);
 }
 
+.peek-item + .peek-item {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
 .peek-item:active {
-  background: rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.05);
 }
 
 .peek-item.is-ended {
@@ -101,10 +109,16 @@
 .peek-rail {
   position: absolute;
   left: 0;
-  top: 10px;
-  bottom: 10px;
+  top: 12px;
+  bottom: 12px;
   width: 2px;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-full);
+  /* 标签色不再上墙：这条线只表示"正在进行"，其余一律中性 */
+  background: rgba(255, 255, 255, 0.14) !important;
+}
+
+.peek-item.is-ongoing .peek-rail {
+  background: var(--color-accent-primary) !important;
 }
 
 .peek-main {
@@ -151,6 +165,13 @@
   display: block;
   height: 100%;
   transition: width 900ms linear;
+  /* 进度只用主色，不再跟着标签色变 */
+  background: var(--color-accent-primary) !important;
+  opacity: 0.75;
+}
+
+.peek-progress {
+  background: rgba(255, 255, 255, 0.08);
 }
 
 /* ══════════ 书写面 ══════════ */
@@ -161,13 +182,18 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding: 14px 16px 10px;
-  border-radius: var(--radius-md);
-  /* 凹陷的书写面：上缘一道暗、下缘一道光，光从上面来 */
-  background: rgba(0, 0, 0, 0.26);
+  padding: 16px 18px 10px;
+  border-radius: var(--radius-lg);
+  /* 一张抬起来的纸：顶部一道高光，底部一点投影。
+     之前是"凹槽"，但暗色里凹槽看起来只是个黑洞；
+     抬起来反而更像可以落字的纸面。
+     对比度再压一档：纸是"几乎看不见的一层"，不是一块深灰板。 */
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.035), rgba(255, 255, 255, 0.008) 240px),
+    transparent;
   box-shadow:
-    inset 0 1px 0 rgba(0, 0, 0, 0.55),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.045);
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.025);
 }
 
 .content-input {
@@ -206,21 +232,27 @@
   animation: promptIn 420ms var(--ease-out) both;
 }
 
+.home-sheet .sheet-prompt {
+  top: 16px;
+  left: 18px;
+  right: 18px;
+}
+
 .sheet-prompt b {
   display: block;
   font-size: var(--text-xl);
-  font-weight: 500;
+  font-weight: 550;
   line-height: 1.45;
-  letter-spacing: -0.012em;
-  color: rgba(244, 242, 238, 0.34);
+  letter-spacing: -0.018em;
+  color: rgba(244, 242, 238, 0.46);
 }
 
 .sheet-prompt span {
   display: block;
-  margin-top: 7px;
+  margin-top: 8px;
   font-size: var(--text-sm);
   letter-spacing: 0.02em;
-  color: rgba(244, 242, 238, 0.2);
+  color: rgba(244, 242, 238, 0.26);
 }
 
 @keyframes promptIn {
@@ -456,9 +488,9 @@
 .dock-chips {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  grid-template-rows: 58px;
+  grid-template-rows: 34px;
   gap: 6px;
-  max-height: 58px;
+  max-height: 34px;
   overflow: hidden;
   transition:
     max-height 300ms var(--ease-out),
@@ -474,53 +506,50 @@
 
 .home-page .chip {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  height: 58px;
+  gap: 6px;
+  height: 34px;
   min-height: 0;
   overflow: hidden;
-  border-radius: var(--radius-md);
-  background: rgba(255, 255, 255, 0.035);
+  border-radius: var(--radius-full);
+  background: rgba(255, 255, 255, 0.04);
+  box-shadow: var(--edge-top);
   cursor: pointer;
   transition: background var(--duration-fast), transform var(--duration-fast) var(--ease-spring);
 }
 
 .home-page .chip:active {
-  transform: scale(0.95);
-  background: rgba(255, 255, 255, 0.075);
+  transform: scale(var(--press));
+  background: rgba(255, 255, 255, 0.07);
 }
 
 .chip-ic {
   display: grid;
   place-items: center;
-  width: 22px;
-  height: 22px;
+  width: 16px;
+  height: 16px;
+  color: var(--color-text-tertiary);
 }
 
 .chip-ic svg {
-  width: 21px;
-  height: 21px;
-  stroke-width: 1.5;
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.6;
 }
 
-.ic-wheel {
-  color: #ffc14d;
-}
-.ic-memo {
-  color: #6aa8ff;
-}
-.ic-heart {
-  color: #ff7a9c;
-}
+/* 四个入口不再各给一种颜色：一条黑白灰的动作带，彩色只留给"记录"这一件事 */
+.ic-wheel,
+.ic-memo,
+.ic-heart,
 .ic-search {
-  color: #46e0a5;
+  color: var(--color-text-secondary);
 }
 
 .chip-t {
-  font-size: var(--text-2xs);
-  letter-spacing: 0.03em;
+  font-size: var(--text-xs);
+  letter-spacing: 0.02em;
   color: var(--color-text-tertiary);
 }
 

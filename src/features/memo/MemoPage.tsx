@@ -650,9 +650,11 @@ export function MemoPage() {
                     className={`memo-card ${m.id === memo.id ? 'is-current' : ''}`}
                     onClick={() => openMemo(m.id)}
                   >
-                    <span className="memo-card-title">{doc.title || '未命名'}</span>
+                    <span className="memo-card-top">
+                      <span className="memo-card-title">{doc.title || '未命名'}</span>
+                      <span className="memo-card-meta">{wallDate(doc.updatedAt)}</span>
+                    </span>
                     <span className="memo-card-text">{text || '（空白）'}</span>
-                    <span className="memo-card-meta">{wallDate(doc.updatedAt)}</span>
                   </button>
                 );
               })}

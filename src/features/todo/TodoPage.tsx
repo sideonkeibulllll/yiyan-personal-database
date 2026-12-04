@@ -91,6 +91,14 @@ function formatTime(ts?: number): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+/** 起止时间：没设时间就说"不设时间"，不要显示两根横杠装作有时间 */
+function formatTimeRange(start?: number, end?: number): string {
+  if (start && end) return `${formatTime(start)} – ${formatTime(end)}`;
+  if (end) return `到 ${formatTime(end)}`;
+  if (start) return `${formatTime(start)} 起`;
+  return '不设时间';
+}
+
 /** 待办日期栏目缓存键（v2.6.0：避免每次进页面全量查询） */
 const PENDING_DATES_CACHE_KEY = 'yiyan_todo_pending_dates_v1';
 
@@ -1001,7 +1009,7 @@ function TodoItem({
           )}
         </div>
         <div className="todo-item-meta">
-          <span className="todo-time">{formatTime(todo.startTime)} - {formatTime(todo.endTime)}</span>
+          <span className="todo-time">{formatTimeRange(todo.startTime, todo.endTime)}</span>
           {todo.isToday && <span className="todo-today-badge">今日</span>}
         </div>
         {todo.note && <div className="todo-item-note">{todo.note}</div>}

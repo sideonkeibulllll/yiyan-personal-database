@@ -160,7 +160,7 @@
 }
 
 .rp-card.is-pressed {
-  transform: scale(0.988);
+  transform: scale(var(--press));
   background: var(--color-bg-elevated);
 }
 
@@ -181,7 +181,7 @@
 @keyframes rpDeal {
   from {
     opacity: 0;
-    transform: translateY(16px) scale(0.972);
+    transform: translateY(16px) scale(var(--press));
   }
   to {
     opacity: 1;
@@ -196,7 +196,7 @@
   }
   to {
     opacity: 0;
-    transform: translateY(-40%) rotate(-2.4deg) scale(0.985);
+    transform: translateY(-40%) rotate(-2.4deg) scale(var(--press));
   }
 }
 
@@ -522,7 +522,7 @@
 }
 
 .rp-cta:active {
-  transform: scale(0.97);
+  transform: scale(var(--press));
 }
 
 .rp-ghost {
@@ -537,7 +537,7 @@
 }
 
 .rp-ghost:active {
-  transform: scale(0.97);
+  transform: scale(var(--press));
 }
 
 /* ══════════ 加载 ══════════ */
@@ -743,4 +743,84 @@
   width: 26px;
   height: 26px;
   color: var(--color-text-disabled);
+}
+
+/* ============ v5 收口：卡片退成「条目流」 ============
+   随机页的目的是扫一眼、被一句话勾住，不是逐张翻牌。
+   所以把它做成一条流：没有卡片、没有圆角、没有投影，
+   只有行与行之间一道淡线。一屏从 4 条变成 6~7 条。 */
+.rp-list {
+  gap: 0;
+  padding-bottom: 8px;
+}
+
+.rp-page .rp-card {
+  background: transparent;
+  border-radius: 0;
+  padding: 16px 2px 12px;
+  box-shadow: none;
+}
+
+.rp-page .rp-card + .rp-card {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.rp-page .rp-card.is-pressed {
+  transform: none;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+/* 星标挪到右上角，不占正文第一行 */
+.rp-page .rp-card .rp-card-mark {
+  position: absolute;
+  top: 18px;
+  right: 2px;
+  margin: 0;
+}
+
+.rp-page .rp-card .rp-text {
+  font-size: var(--text-base);
+  line-height: 1.68;
+  letter-spacing: -0.005em;
+  padding-right: 14px;
+}
+
+/* 折叠到 6 行，不再用底部渐隐压住卡脚 */
+.rp-page .rp-card.is-clamped .rp-text {
+  -webkit-line-clamp: 6;
+}
+
+.rp-page .rp-card.is-clamped::after {
+  display: none;
+}
+
+.rp-page .rp-card .rp-card-foot {
+  margin-top: 8px;
+  padding-top: 0;
+  border-top: 0;
+  min-height: 0;
+  gap: 10px;
+}
+
+.rp-page .rp-time {
+  font-size: var(--text-2xs);
+  color: var(--color-text-disabled);
+}
+
+/* 行本身就是入口，右侧那枚箭头是重复信号；星标已经在右上角，这一列不用再站东西 */
+.rp-page .rp-card .rp-open {
+  display: none;
+}
+
+.rp-page .rp-copy {
+  margin-left: auto;
+  height: 24px;
+  font-size: var(--text-2xs);
+  color: var(--color-text-tertiary);
+}
+
+.rp-page .rp-copy:active {
+  color: var(--color-accent-primary);
+  background: transparent;
+  transform: none;
 }

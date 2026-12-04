@@ -153,7 +153,7 @@
 }
 
 .info-adder .action-btn:active {
-  transform: scale(0.98);
+  transform: scale(var(--press));
 }
 
 .info-adder .action-btn.secondary {

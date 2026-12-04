@@ -128,7 +128,7 @@
 }
 
 .qm-action:active {
-  transform: scale(0.972);
+  transform: scale(var(--press));
   background: var(--color-bg-float);
 }
 
@@ -233,7 +233,7 @@
 }
 
 .qm-group-item:active {
-  transform: scale(0.99);
+  transform: scale(var(--press));
 }
 
 .qm-group-item.is-selected {
@@ -295,7 +295,7 @@
 }
 
 .qm-btn:active {
-  transform: scale(0.98);
+  transform: scale(var(--press));
 }
 
 .qm-btn:disabled {
@@ -339,7 +339,7 @@
 }
 
 .qm-chat-option:active {
-  transform: scale(0.985);
+  transform: scale(var(--press));
   background: var(--color-bg-float);
 }
 

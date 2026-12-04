@@ -169,7 +169,7 @@
 }
 
 .export-btn:not(:disabled):active {
-  transform: scale(0.98);
+  transform: scale(var(--press));
 }
 
 /* === 轻提示 === */
@@ -392,7 +392,7 @@
 }
 
 .export-page .export-btn:active {
-  transform: scale(0.985);
+  transform: scale(var(--press));
 }
 
 .export-page .export-btn:disabled {

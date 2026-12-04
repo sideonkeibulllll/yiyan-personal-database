@@ -310,8 +310,8 @@
   height: 32px;
   padding: 0 12px;
   border-radius: var(--radius-full);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07);
-  color: var(--color-text-tertiary);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--color-text-secondary);
   font-size: var(--text-sm);
   white-space: nowrap;
   cursor: pointer;
@@ -323,13 +323,13 @@
 }
 
 .sp-chip:active {
-  transform: scale(0.96);
+  transform: scale(var(--press));
 }
 
 .sp-chip.is-on {
   color: var(--color-accent-primary);
   background: var(--color-accent-subtle);
-  box-shadow: inset 0 0 0 1px var(--color-border-accent);
+  box-shadow: none;
 }
 
 .sp-chip-icon {
@@ -724,7 +724,7 @@
 }
 
 .sp-dialog-btn:active {
-  transform: scale(0.98);
+  transform: scale(var(--press));
 }
 
 .sp-dialog-btn--primary {
@@ -768,3 +768,41 @@
     animation-duration: 1ms;
   }
 }
+
+/* ============ v5 收口 ============
+   1. 提示语不再垂直居中。之前 margin:auto 把它按在屏幕正中间，
+      下面半屏空白看起来像"加载失败"。现在贴内容区顶部。
+   2. 筛选胶囊横向可以滑，但滑出屏幕的那半颗要淡掉，明确"后面还有"。
+   3. 提示语换成一句邀请，不再重复输入框里已经说过的话。 */
+
+.sp-hint {
+  margin: 0;
+  padding: 64px var(--space-8) 0;
+}
+
+.sp-page .s-empty {
+  margin: 0;
+  padding: 64px var(--space-8) 0;
+}
+
+.sp-page .s-empty b,
+.sp-hint b {
+  font-size: var(--text-base);
+  font-weight: 550;
+  color: var(--color-text-secondary);
+}
+
+.sp-page .s-empty span,
+.sp-hint span {
+  margin-top: 6px;
+  font-size: var(--text-sm);
+  color: var(--color-text-tertiary);
+}
+
+.sp-chips {
+  padding: 12px var(--page-pad-x) 2px;
+  scroll-padding-left: var(--page-pad-x);
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+}
+

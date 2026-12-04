@@ -59,7 +59,7 @@
 }
 
 .group-item:active {
-  transform: scale(0.99);
+  transform: scale(var(--press));
 }
 
 .group-item.selected {
@@ -119,7 +119,7 @@
 }
 
 .create-trigger:active {
-  transform: scale(0.98);
+  transform: scale(var(--press));
 }
 
 .create-trigger .btn-icon {

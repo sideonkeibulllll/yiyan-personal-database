@@ -310,7 +310,7 @@
 }
 
 .rb-confirm-actions button:active {
-  transform: scale(0.97);
+  transform: scale(var(--press));
 }
 
 .rb-confirm-actions button.danger {

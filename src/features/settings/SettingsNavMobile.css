@@ -1,9 +1,12 @@
 /**
- * 设置页移动端导航（重写）
+ * 设置页移动端导航（v5）
  *
- * 结构变了：分组首页不再是「一篇文章的目录」，而是一块 2×N 的方块区。
- * 每个方块是一类设置的入口，副标题说明它管什么，角上一个数字告诉你里面有几项。
- * 组内与搜索结果是一张清单，行与行之间只有一条头发丝，不再是"每行一张卡"。
+ * 结构没变：分组首页 → 组内清单 → 面板。
+ * 变的是"分组首页长什么样"：
+ * 之前是 2×N 的方块，每个方块里两行小字加一个右上角数字 —— 看起来像仪表盘，
+ * 但方块本身就是"可点"的唯一暗示，而它把暗示交给了留白，用户不知道能不能点。
+ * 现在改成一条清单：五行，行与行一条头发丝，右侧一个数字 + 一枚箭头。
+ * 箭头是这里唯一的"可点"信号，五处一模一样，学一次就够。
  */
 
 .settings-layout-mobile {
@@ -16,8 +19,8 @@
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 4px 20px calc(var(--nav-space) + 24px);
+  gap: var(--space-4);
+  padding: var(--space-1) var(--page-pad-x) calc(var(--nav-space) + var(--space-6));
 }
 
 /* === 搜索：一条没有边框的凹槽 === */
@@ -25,7 +28,7 @@
 .settings-nav-search {
   width: 100%;
   box-sizing: border-box;
-  height: 42px;
+  height: 40px;
   padding: 0 14px;
   border: 0;
   border-radius: var(--radius-sm);
@@ -45,60 +48,52 @@
   color: var(--color-text-disabled);
 }
 
-/* === 列表 === */
+/* === 清单 === */
 
 .settings-nav-list {
   display: flex;
   flex-direction: column;
-  gap: 0;
 }
 
-/* 分组首页：方块区 */
-.settings-nav-list.is-tiles {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-
+/* 分组行：两行字在左，数字与箭头在右 */
 .settings-nav-group {
-  position: relative;
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 7px;
+  align-items: center;
+  gap: var(--space-3);
   width: 100%;
   box-sizing: border-box;
-  min-height: 100px;
-  padding: 15px 14px 13px;
+  padding: 14px 0;
   border: 0;
-  border-radius: var(--radius-md);
-  background: rgba(255, 255, 255, 0.035);
+  background: transparent;
   color: var(--color-text-primary);
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition:
-    background 140ms var(--ease-out),
-    transform 160ms var(--ease-spring);
+  transition: opacity var(--duration-fast) var(--ease-out);
+}
+
+.settings-nav-group + .settings-nav-group,
+.settings-nav-group + .settings-nav-row,
+.settings-nav-row + .settings-nav-row {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
 }
 
 .settings-nav-group:active {
-  transform: scale(0.97);
-  background: rgba(255, 255, 255, 0.075);
+  opacity: 0.55;
 }
 
 .settings-nav-group-main {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  min-width: 0;
-  width: 100%;
+  gap: 3px;
 }
 
 .settings-nav-group-label {
   font-size: var(--text-md);
-  font-weight: 550;
-  letter-spacing: 0.005em;
+  font-weight: 500;
+  letter-spacing: -0.005em;
 }
 
 .settings-nav-group-desc {
@@ -108,49 +103,45 @@
   overflow: hidden;
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
 }
 
-/* 数量：右上角一个数字，不是一枚胶囊标签 */
+/* 数量：一个很淡的数字，不是标签 */
 .settings-nav-group-count {
-  position: absolute;
-  top: 13px;
-  right: 14px;
+  flex: 0 0 auto;
   font-size: var(--text-2xs);
   font-variant-numeric: tabular-nums;
   color: var(--color-text-disabled);
 }
 
 .settings-nav-group svg {
-  display: none;
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  color: var(--color-text-disabled);
 }
 
-/* 组内 / 搜索结果：一张清单 */
+/* 组内 / 搜索结果 */
 .settings-nav-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-2);
   width: 100%;
   box-sizing: border-box;
-  height: 54px;
-  padding: 0 2px;
+  min-height: 50px;
+  padding: 0;
   border: 0;
-  border-radius: 0;
   background: transparent;
   color: var(--color-text-primary);
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background 120ms var(--ease-out);
-}
-
-.settings-nav-row + .settings-nav-row {
-  border-top: 1px solid rgba(255, 255, 255, 0.05);
+  transition: opacity var(--duration-fast) var(--ease-out);
 }
 
 .settings-nav-row:active {
-  background: rgba(255, 255, 255, 0.035);
+  opacity: 0.55;
 }
 
 .settings-nav-row-label {
@@ -166,7 +157,6 @@
   flex-shrink: 0;
   font-size: var(--text-2xs);
   color: var(--color-text-disabled);
-  margin-left: auto;
 }
 
 .settings-nav-row.active .settings-nav-row-label {
@@ -175,16 +165,25 @@
 
 .settings-nav-row svg {
   flex-shrink: 0;
-  width: 14px;
-  height: 14px;
+  width: 15px;
+  height: 15px;
   color: var(--color-text-disabled);
 }
 
 .settings-nav-empty {
-  padding: 40px 0;
+  padding: var(--space-10) 0;
   text-align: center;
   font-size: var(--text-md);
   color: var(--color-text-tertiary);
+}
+
+/* 索引页底部一句话：说明数据在哪，不占视觉重量 */
+.settings-nav-foot {
+  margin: var(--space-6) 0 0;
+  padding: 0 var(--space-1);
+  font-size: var(--text-2xs);
+  line-height: 1.7;
+  color: var(--color-text-disabled);
 }
 
 /* === 返回 / 标题 === */
@@ -193,34 +192,40 @@
   align-self: flex-start;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 32px;
-  padding: 0 10px 0 6px;
-  margin-left: -6px;
+  gap: 4px;
+  height: 30px;
+  padding: 0;
+  margin-left: 0;
   border: 0;
-  border-radius: var(--radius-full);
+  border-radius: 0;
   background: transparent;
   color: var(--color-text-secondary);
   font-family: inherit;
   font-size: var(--text-md);
   cursor: pointer;
-  transition: background 140ms;
+  transition: opacity var(--duration-fast);
 }
 
 .settings-nav-back:active {
-  background: rgba(255, 255, 255, 0.06);
+  opacity: 0.55;
 }
 
 .settings-nav-group-title {
-  margin: -4px 0 2px;
-  font-size: var(--text-xl);
+  margin: calc(-1 * var(--space-1)) 0 0;
+  font-size: var(--text-2xl);
   font-weight: 600;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
   color: var(--color-text-primary);
 }
 
 .settings-detail-back {
-  margin-bottom: 10px;
+  margin-bottom: var(--space-2);
+}
+
+/* 详情页的返回只留箭头：下面紧跟着面板标题，不需要再用文字重复一遍分组名 */
+.settings-detail-back span {
+  display: none;
 }
 
 .settings-content-mobile {
@@ -231,5 +236,5 @@
 .settings-layout-mobile .settings-content {
   max-height: none;
   overflow-y: auto;
-  padding: 10px 20px calc(var(--nav-space) + 96px);
+  padding: 10px var(--page-pad-x) calc(var(--nav-space) + 96px);
 }

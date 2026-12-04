@@ -414,7 +414,7 @@
 }
 
 .worry-btn-primary:active {
-  transform: scale(0.985);
+  transform: scale(var(--press));
 }
 
 .worry-btn-primary:disabled {
@@ -444,7 +444,7 @@
 }
 
 .worry-btn-secondary:active {
-  transform: scale(0.985);
+  transform: scale(var(--press));
   background: var(--color-bg-elevated);
   color: var(--color-accent-primary);
 }
@@ -1646,3 +1646,40 @@
 .s-item:nth-child(4) { animation-delay: 105ms; }
 .s-item:nth-child(5) { animation-delay: 140ms; }
 .s-item:nth-child(6) { animation-delay: 175ms; }
+
+/* ============ v5 收口 ============
+   1. 完成度槽要看得见：1.5px 的 0.07 白在暗底上等于不存在，橙线就像凭空断掉。
+   2. 清单 / 趋势 不再是"一颗实心橙胶囊"，改成一枚安静的选中底 ——
+      这一页的主色应该只属于底部那一个动作。
+   3. 主按钮统一到 48 高、12 圆角、去掉发光投影：它是按钮，不是灯。 */
+.worry-face-line {
+  height: 2px;
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.worry-seg-btn {
+  background: rgba(255, 255, 255, 0.045);
+  box-shadow: none;
+  color: var(--color-text-tertiary);
+}
+
+.worry-seg-btn:active {
+  transform: scale(var(--press));
+}
+
+.worry-seg-btn.on {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--color-text-primary);
+  font-weight: 500;
+}
+
+.worry-btn-primary {
+  height: 48px;
+  border-radius: var(--radius-sm);
+  box-shadow: none;
+  font-weight: 550;
+}
+
+.worry-btn-primary:active {
+  transform: scale(var(--press));
+}

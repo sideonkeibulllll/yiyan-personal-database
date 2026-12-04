@@ -1,9 +1,18 @@
+/**
+ * 顶条（v5）
+ *
+ * 三条规则：
+ * 1. 底是透明的，滚动时由页面自己决定要不要加毛玻璃；顶条本身不画背景。
+ * 2. 返回键没有底色，只有一枚 20px 的箭头 —— 它不该看起来像个按钮。
+ * 3. 标题 16 号、字重 600、紧字距，居中；左右两侧等宽，标题永远在物理中轴上。
+ */
+
 .ui-page-head {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  min-height: calc(var(--bar-h) + var(--safe-top));
-  padding: calc(var(--space-2) + var(--safe-top)) var(--bar-pad-x) var(--space-2);
+  min-height: calc(48px + var(--safe-top));
+  padding: calc(var(--safe-top) + var(--space-1)) var(--space-3) var(--space-1);
   flex: 0 0 auto;
 }
 
@@ -11,29 +20,38 @@
   position: sticky;
   top: 0;
   z-index: var(--z-sticky);
-  background: rgba(15, 15, 20, 0.82);
-  backdrop-filter: blur(20px) saturate(150%);
-  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  background: rgba(15, 15, 20, 0.78);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
 }
 
 /* 左右两侧等宽，标题才真的居中；没动作时也占位 */
 .ui-page-side {
-  width: 40px;
-  height: 40px;
-  flex: 0 0 40px;
   display: flex;
   align-items: center;
-  justify-content: center;
+  min-width: 44px;
+  height: 40px;
+  flex: 0 0 auto;
+}
+
+.ui-page-side--left {
+  justify-content: flex-start;
+}
+
+.ui-page-side--right {
+  justify-content: flex-end;
+  gap: var(--space-1);
 }
 
 .ui-page-back {
-  width: 36px;
-  height: 36px;
+  width: 40px;
+  height: 40px;
+  margin-left: -8px;
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: var(--radius-sm);
-  background: var(--color-bg-elevated);
+  border-radius: var(--radius-full);
+  background: transparent;
   color: var(--color-text-secondary);
   cursor: pointer;
   transition:
@@ -45,7 +63,6 @@
 .ui-page-back:active {
   transform: scale(0.9);
   color: var(--color-text-primary);
-  background: var(--color-bg-elevated);
 }
 
 .ui-page-titles {
@@ -54,14 +71,15 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
+  gap: 1px;
 }
 
 .ui-page-title {
   max-width: 100%;
-  font-size: var(--text-xl);
+  font-size: var(--text-base);
   font-weight: 600;
-  line-height: 1.3;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
   color: var(--color-text-primary);
   white-space: nowrap;
   overflow: hidden;

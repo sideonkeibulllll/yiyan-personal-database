@@ -326,12 +326,15 @@ export function EntryViewPage() {
             <div className="entry-view-time">
               {entry.isStarred && <span className="entry-view-star-dot"><IconStarFilled /></span>}
               {formatCnTime(entry.createdAt)}
+              {entry.updatedAt !== entry.createdAt && (
+                <span className="entry-view-time-muted">· 改于 {formatCnTime(entry.updatedAt)}</span>
+              )}
             </div>
-            {entry.updatedAt !== entry.createdAt && (
-              <div className="entry-view-time entry-view-time-muted">改于 {formatCnTime(entry.updatedAt)}</div>
+            {(groupName || entry.source) && (
+              <div className="entry-view-fact">
+                {[groupName, entry.source].filter(Boolean).join(' · ')}
+              </div>
             )}
-            {groupName && <div className="entry-view-fact">分组 · {groupName}</div>}
-            {entry.source && <div className="entry-view-fact">来源 · {entry.source}</div>}
             {entry.supplement && <p className="entry-view-supplement">{entry.supplement}</p>}
             {tags.length > 0 && (
               <div className="entry-view-tags">

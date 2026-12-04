@@ -2071,6 +2071,14 @@ export function ChatPage() {
               </button>
               <h1 className="chat5-bar-title">{currentSession?.title || '新对话'}</h1>
               <div className="chat5-bar-right">
+                {/* 模型：一步可换。之前藏在 ⋯ 里，换一次要点两下 */}
+                <button
+                  className="chat5-model-pill"
+                  onClick={() => setModelPickerOpen(true)}
+                  title={currentModelLabel}
+                >
+                  {currentModelLabel}
+                </button>
                 {(currentSession?.mcpSearchResults?.length ?? 0) > 0 && (
                   <button className="chat5-mcp-chip" onClick={handleOpenMcpResults} title="查看已选上下文">
                     <IconTool size={13} />

@@ -148,14 +148,16 @@
   opacity: 0.35;
 }
 
-/* 完成度：一条头发丝 */
+/* 完成度：一条头发丝。
+   槽要看得见，否则 40% 的橙线像被截断。 */
 .mast-bar {
   position: absolute;
   left: 0;
   right: 0;
   bottom: 0;
-  height: 1.5px;
-  background: rgba(255, 255, 255, 0.055);
+  height: 2px;
+  border-radius: var(--radius-full);
+  background: rgba(255, 255, 255, 0.09);
   overflow: hidden;
 }
 
@@ -248,7 +250,9 @@
   align-items: flex-start;
   gap: 12px;
   padding: 15px 2px 15px 0;
-  border-radius: var(--radius-sm);
+  /* 行本身没有底，就不该有圆角：带圆角的上边框会在两端翘起来，
+     看起来像每行都套了一个没画完的框。 */
+  border-radius: 0;
   cursor: pointer;
   touch-action: pan-y;
   transition: background 140ms var(--ease-out), opacity 220ms var(--ease-out);
@@ -501,7 +505,7 @@
 }
 
 .tdock-date:active {
-  transform: scale(0.97);
+  transform: scale(var(--press));
   background: rgba(40, 40, 50, 0.95);
 }
 
@@ -717,7 +721,7 @@
 @keyframes dlgIn {
   from {
     opacity: 0;
-    transform: translateY(10px) scale(0.97);
+    transform: translateY(10px) scale(var(--press));
   }
 }
 

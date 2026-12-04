@@ -290,7 +290,7 @@
 }
 
 .dm-brick:active {
-  transform: scale(0.975);
+  transform: scale(var(--press));
   background: var(--color-bg-elevated);
 }
 
@@ -689,4 +689,84 @@
   font-size: var(--text-sm);
   color: var(--color-text-primary);
   animation: dmSheetUp 220ms var(--ease-out) both;
+}
+
+/* ============ v5 收口 ============
+   1. 四个动作块从 2×2 的彩色方块，压成一条四格的横排工具带：
+      图标同色、没有底色卡片，只剩四组"图标 + 词"。
+      之前蓝/橙/绿/黄各喊一句，页面顶部像四个 App 图标。
+   2. 双窗不再画成两块浮玻璃，改成两块并列的"板"：细边、同底、不留投影。
+   3. 底部导航条收窄，不再压住列表最后一行。 */
+.dm-bricks {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  margin-bottom: 22px;
+  padding: 6px 0;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.03);
+  box-shadow: var(--edge-top);
+}
+
+.dm-brick {
+  min-height: 62px;
+  padding: 8px 4px;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  box-shadow: none;
+  text-align: center;
+}
+
+.dm-brick:active {
+  transform: none;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.dm-brick-ico {
+  color: var(--color-text-secondary) !important;
+}
+
+.dm-brick-title {
+  font-size: var(--text-xs) !important;
+  font-weight: 500;
+  color: var(--color-text-secondary) !important;
+  letter-spacing: 0;
+}
+
+.dm-brick-desc {
+  display: none;
+}
+
+.dm-windows {
+  gap: 8px;
+}
+
+.dm-window-wrapper {
+  border-radius: var(--radius-sm);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+}
+
+.dm-window-wrapper:has(.fm-window.active),
+.dm-window-wrapper:hover {
+  box-shadow: inset 0 0 0 1px rgba(255, 122, 85, 0.42);
+}
+
+.dm-dock {
+  bottom: calc(10px + var(--safe-bottom));
+  padding: 4px 6px;
+  background: rgba(24, 24, 31, 0.9);
+  box-shadow: 0 12px 30px -14px rgba(0, 0, 0, 0.9), var(--edge-top);
+}
+
+.dm-dock-btn {
+  width: 38px;
+  height: 34px;
+  font-size: var(--text-base);
+}
+
+.dm-scroll {
+  padding-bottom: calc(72px + var(--safe-bottom));
 }
