@@ -439,7 +439,7 @@
 
 .time-chip:active,
 .time-chip.on {
-  background: rgba(255, 122, 85, 0.18);
+  background: rgba(var(--accent-rgb), 0.18);
   color: var(--color-text-primary);
 }
 
@@ -655,9 +655,9 @@
   place-items: center;
   border-radius: 50%;
   background: var(--color-accent-primary);
-  color: #1a0a04;
+  color: var(--color-accent-ink);
   cursor: pointer;
-  box-shadow: 0 8px 22px -8px rgba(255, 122, 85, 0.6);
+  box-shadow: 0 8px 22px -8px rgba(var(--accent-rgb), 0.6);
   transition:
     background var(--duration-normal) var(--ease-out),
     transform 220ms var(--ease-spring),
@@ -737,7 +737,7 @@
 
 .home-tag-confirm {
   background: var(--color-accent-primary);
-  color: #1a0a04;
+  color: var(--color-accent-ink);
   font-weight: 500;
 }
 

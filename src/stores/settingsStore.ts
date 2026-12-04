@@ -7,6 +7,7 @@ import type {
   FixedTimeSlot,
   NotifySettings,
   Settings,
+  ThemeSettings,
   WidgetSettings,
   WidgetStyle,
   WidgetStyleMap,
@@ -16,6 +17,7 @@ import { DEFAULT_SETTINGS, migrateAIConfig, sanitizeSoulFacts } from '@/types';
 import { getDatabase } from '@/services/database';
 import { sanitizeEntryFilter } from '@/utils/entryFilterState';
 import { setTransferConfig } from '@/config/cloudflare';
+import { applyTheme, DEFAULT_THEME_ID, THEME_PRESETS } from '@/services/themeService';
 
 /** 设置里存的中转站配置 → 注入到运行时的 Cloudflare 客户端 */
 export function applyCloudConfig(settings: Settings): void {
@@ -43,6 +45,8 @@ interface SettingsStore {
   updateNotifyConfig: (config: Partial<Settings['notify']>) => void;
   /** 桌面橱窗（v2.14.0） */
   updateWidgetConfig: (config: Partial<Settings['widget']>) => void;
+  /** 主题（v5.1.0）：选中即生效，不需要"保存" */
+  updateTheme: (config: Partial<ThemeSettings>) => void;
   /** Cloudflare 中转站配置（v2.7.0：密钥手填） */
   updateCloudConfig: (config: Partial<CloudConfig>) => void;
   resetSettings: () => void;
@@ -137,6 +141,22 @@ function sanitizeWidget(raw: Partial<WidgetSettings> | undefined): WidgetSetting
   };
 }
 
+/**
+ * 主题兜底：预设 id 必须是认识的那几个（或 custom），自定义色必须是 #rrggbb。
+ * 手改 localStorage 或从云备份恢复老数据时，坏值只会退回默认，不会让整站变透明。
+ */
+function sanitizeTheme(raw: Partial<ThemeSettings> | undefined): ThemeSettings {
+  const r = raw || {};
+  const ids = THEME_PRESETS.map(p => p.id);
+  const preset = typeof r.preset === 'string' && (ids.includes(r.preset) || r.preset === 'custom')
+    ? r.preset
+    : DEFAULT_THEME_ID;
+  const customAccent = typeof r.customAccent === 'string' && /^#[0-9a-fA-F]{6}$/.test(r.customAccent)
+    ? r.customAccent
+    : undefined;
+  return customAccent ? { preset, customAccent } : { preset };
+}
+
 function normalizeSettings(raw: Partial<Settings>): Settings {
   const rawAi: Partial<Settings['ai']> = raw.ai || {};
   const merged: Settings = {
@@ -160,6 +180,8 @@ function normalizeSettings(raw: Partial<Settings>): Settings {
     notify: sanitizeNotify(raw.notify),
     // 桌面橱窗：筛选兜底（旧配置无此块时给默认值）
     widget: sanitizeWidget(raw.widget),
+    // 主题：老配置没有 theme → 回默认珊瑚，界面和升级前一致
+    theme: sanitizeTheme(raw.theme),
   };
   merged.ai = migrateAIConfig(merged.ai);
   // v3.4.0: Soul 事实库清洗（只过滤无效项；绝不因缺省清空——坏数据逐项剔除）
@@ -212,6 +234,8 @@ async function loadFromDatabase(): Promise<Settings | null> {
 /** 启动时先注入一次（localStorage 里可能已有用户手填的中转站密钥） */
 const initialSettings = loadFromLocalStorage();
 applyCloudConfig(initialSettings);
+// 首帧就要是用户选的那套主题，否则会先闪一下默认色
+applyTheme(initialSettings.theme);
 
 export const useSettingsStore = create<SettingsStore>((set, get) => ({
   settings: initialSettings,
@@ -222,6 +246,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
     if (dbSettings) {
       const merged = normalizeSettings(dbSettings);
       applyCloudConfig(merged);
+      applyTheme(merged.theme);
       saveToLocalStorage(merged);
       set({ settings: merged, isLoaded: true });
       return;
@@ -233,6 +258,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
     // 云备份恢复可能带回老结构，统一走一次归一化
     const normalized = normalizeSettings(settings);
     applyCloudConfig(normalized);
+    applyTheme(normalized.theme);
     saveToLocalStorage(normalized);
     saveToDatabase(normalized);
     set({ settings: normalized });
@@ -309,6 +335,18 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
     set({ settings });
   },
 
+  updateTheme: (config) => {
+    const settings = {
+      ...get().settings,
+      theme: sanitizeTheme({ ...get().settings.theme, ...config }),
+    };
+    // 选中即生效：点一下预设，整站当场换色，不等"保存"
+    applyTheme(settings.theme);
+    saveToLocalStorage(settings);
+    saveToDatabase(settings);
+    set({ settings });
+  },
+
   updateCloudConfig: (config) => {
     const settings = {
       ...get().settings,
@@ -323,6 +361,7 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
 
   resetSettings: () => {
     applyCloudConfig(DEFAULT_SETTINGS);
+    applyTheme(DEFAULT_SETTINGS.theme);
     saveToLocalStorage(DEFAULT_SETTINGS);
     saveToDatabase(DEFAULT_SETTINGS);
     set({ settings: DEFAULT_SETTINGS });

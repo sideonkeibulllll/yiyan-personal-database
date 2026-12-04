@@ -20,7 +20,7 @@
   position: sticky;
   top: 0;
   z-index: var(--z-sticky);
-  background: rgba(15, 15, 20, 0.78);
+  background: rgba(var(--bg-rgb), 0.78);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
 }

@@ -182,7 +182,7 @@
   height: 26px;
   padding: 0 13px;
   border-radius: var(--radius-full);
-  box-shadow: inset 0 0 0 1px rgba(255, 122, 85, 0.36);
+  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.36);
   font-size: var(--text-sm);
   letter-spacing: 0.02em;
   color: var(--color-accent-primary);
@@ -408,7 +408,7 @@
   z-index: 2;
   opacity: 0.85;
   transform: scale(1.02);
-  background: rgba(255, 122, 85, 0.06);
+  background: rgba(var(--accent-rgb), 0.06);
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-md);
 }

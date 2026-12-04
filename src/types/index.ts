@@ -335,8 +335,18 @@ export interface Settings {
   notify: NotifySettings;
   /** 桌面橱窗配置（v2.14.0） */
   widget: WidgetSettings;
+  /** 主题（v5.1.0）：只存挑中的预设与自定义主色，其余档位由 themeService 推导 */
+  theme: ThemeSettings;
   /** Cloudflare 中转站配置（密钥手填） */
   cloud?: CloudConfig;
+}
+
+/** 主题设置（v5.1.0） */
+export interface ThemeSettings {
+  /** 预设 id（coral / pine / night / paper / ingot / plum / celadon / ash / custom） */
+  preset: string;
+  /** 自定义主色（#rrggbb），preset === 'custom' 时生效 */
+  customAccent?: string;
 }
 
 /** 工具调用上限配置（chat agent loop） */
@@ -1061,6 +1071,8 @@ export const DEFAULT_SETTINGS: Settings = {
     dailyAutoRefresh: 3,
   },
   todo: DEFAULT_TODO_CONFIG,
+  /** 主题（v5.1.0）：默认就是原来那套珊瑚 */
+  theme: { preset: 'coral' },
   // Cloudflare 中转站（v2.7.0）：密钥由用户手填，这里默认全空
   cloud: {
     url: '',

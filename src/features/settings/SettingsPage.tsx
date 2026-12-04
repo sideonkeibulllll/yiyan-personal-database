@@ -78,6 +78,7 @@ import { SearchPanel } from './panels/SearchPanel';
 import { NotifyPanel } from './panels/NotifyPanel';
 import { WidgetPanel } from './panels/WidgetPanel';
 import { WidgetStylePanel } from './panels/WidgetStylePanel';
+import { ThemePanel } from './panels/ThemePanel';
 import './SettingsPage.css';
 import './SettingsNavMobile.css';
 
@@ -85,6 +86,7 @@ import './SettingsNavMobile.css';
 type SettingsTab =
   | 'ai'
   | 'search'
+  | 'theme'
   | 'todo'
   | 'random'
   | 'notify'
@@ -129,6 +131,15 @@ interface NavGroup {
 }
 
 const NAV_GROUPS: NavGroup[] = [
+  {
+    key: 'look',
+    label: '外观',
+    desc: '主题色 · 整站配色',
+    directTo: 'theme',
+    items: [
+      { key: 'theme', label: '主题色', alias: '配色 颜色 主题 theme 皮肤 外观' },
+    ],
+  },
   {
     key: 'ai',
     label: 'AI 与提示词',
@@ -861,6 +872,9 @@ export function SettingsPage() {
   // ====== 渲染右侧面板 ======
   const renderPanel = () => {
     switch (activeTab) {
+      case 'theme':
+        return <ThemePanel />;
+
       case 'ai':
         return <AiPanel markDirty={markDirty} />;
 

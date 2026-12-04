@@ -651,7 +651,7 @@ select.form-input option {
   padding: var(--space-1) var(--space-2);
   margin: var(--space-1) 0 var(--space-2);
   background: var(--color-bg-elevated);
-  border: 1px solid rgba(255, 122, 85, 0.22);
+  border: 1px solid rgba(var(--accent-rgb), 0.22);
   border-radius: var(--radius-xs);
   font-size: var(--text-xs);
   flex-wrap: wrap;
@@ -1545,7 +1545,7 @@ select.form-input option {
 
 .settings-page .form-input:focus {
   background: rgba(255, 255, 255, 0.075);
-  box-shadow: inset 0 0 0 1px rgba(255, 122, 85, 0.4);
+  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.4);
 }
 
 /* 单选卡：两列方块，不是长条 */
@@ -1565,8 +1565,8 @@ select.form-input option {
 }
 
 .settings-page .form-radio-card:has(input:checked) {
-  background: rgba(255, 122, 85, 0.13);
-  box-shadow: inset 0 0 0 1px rgba(255, 122, 85, 0.45);
+  background: rgba(var(--accent-rgb), 0.13);
+  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.45);
 }
 
 .settings-page .form-radio-title {
@@ -1610,12 +1610,12 @@ select.form-input option {
   border-radius: var(--radius-full);
   border: 0;
   background: var(--color-accent-primary);
-  color: #1a0a04;
+  color: var(--color-accent-ink);
   font-family: inherit;
   font-size: var(--text-md);
   font-weight: 550;
   cursor: pointer;
-  box-shadow: 0 12px 30px -12px rgba(255, 122, 85, 0.75);
+  box-shadow: 0 12px 30px -12px rgba(var(--accent-rgb), 0.75);
   transition: transform 200ms var(--ease-spring), box-shadow 200ms;
 }
 
@@ -1651,7 +1651,7 @@ select.form-input option {
     color: var(--color-text-primary);
   }
   .settings-page .settings-nav-item.active {
-    background: rgba(255, 122, 85, 0.14);
+    background: rgba(var(--accent-rgb), 0.14);
     color: var(--color-text-primary);
     font-weight: 500;
   }
@@ -1731,7 +1731,7 @@ select.form-input option {
   background: linear-gradient(
     to bottom,
     var(--color-bg-primary) 62%,
-    rgba(15, 15, 20, 0)
+    rgba(var(--bg-rgb), 0)
   );
   transition: color var(--duration-fast) var(--ease-out);
 }
@@ -1824,7 +1824,7 @@ select.form-input option {
 .settings-page .settings-panel-content > .form-group:has(> input.form-input) > input.form-input:focus {
   color: var(--color-text-primary);
   background: rgba(255, 255, 255, 0.055);
-  border-color: rgba(255, 122, 85, 0.45);
+  border-color: rgba(var(--accent-rgb), 0.45);
   outline: none;
 }
 
@@ -1931,7 +1931,7 @@ select.form-input option {
 
 .settings-page textarea.form-input:focus {
   background: rgba(255, 255, 255, 0.055);
-  border-color: rgba(255, 122, 85, 0.45);
+  border-color: rgba(var(--accent-rgb), 0.45);
   outline: none;
 }
 
@@ -2016,7 +2016,7 @@ select.form-input option {
   transform: none;
   color: var(--color-accent-ink);
   background: var(--color-accent-primary);
-  box-shadow: 0 12px 30px -12px rgba(255, 122, 85, 0.6);
+  box-shadow: 0 12px 30px -12px rgba(var(--accent-rgb), 0.6);
 }
 
 .settings-page .settings-save-btn:active {

@@ -495,7 +495,7 @@
 
 /* 引用行左侧竖条 */
 .memo-editor-cm .cm-line:has(.cm-md-blockquote) {
-  border-left: 3px solid rgba(255, 122, 85, 0.55);
+  border-left: 3px solid rgba(var(--accent-rgb), 0.55);
   padding-left: 14px;
   background: var(--color-accent-subtle);
   border-radius: 0 8px 8px 0;
@@ -562,7 +562,7 @@
   width: min(72vw, 296px);
   height: 100%;
   padding: calc(env(safe-area-inset-top, 0px) + 20px) 14px 24px;
-  background: rgba(24, 24, 31, 0.97);
+  background: rgba(var(--bg-float-rgb), 0.97);
   backdrop-filter: blur(24px);
   box-shadow: -1px 0 0 rgba(255, 255, 255, 0.06);
   overflow-y: auto;

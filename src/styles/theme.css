@@ -21,12 +21,18 @@
   --color-bg-elevated: #22222c;
   --color-bg-float: #2b2b37;
 
-  /* === 强调：珊瑚橙。暖，是唯一"敢亮"的颜色，只给主动作 === */
+  /* === 强调：主色。这套只是默认值（珊瑚），
+     运行时由 themeService 按用户选的预设整体覆盖 === */
+  --accent-rgb: 255, 122, 85;
+  --bg-rgb: 15, 15, 20;
+  --bg-float-rgb: 34, 34, 44;
+  --theme-glow-a: rgba(var(--accent-rgb), 0.075);
+  --theme-glow-b: rgba(106, 168, 255, 0.045);
   --color-accent-primary: #ff7a55;
   --color-accent-secondary: #ff9576;
   --color-accent-tertiary: #ffb9a3;
-  --color-accent-glow: rgba(255, 122, 85, 0.18);
-  --color-accent-subtle: rgba(255, 122, 85, 0.09);
+  --color-accent-glow: rgba(var(--accent-rgb), 0.18);
+  --color-accent-subtle: rgba(var(--accent-rgb), 0.09);
   --color-accent-ink: #1a0a04; /* 主色上的文字，永远用这个 */
 
   /* === 次要色 === */
@@ -45,7 +51,7 @@
   /* === 边框：几乎不用，留着给需要的地方 === */
   --color-border-primary: rgba(255, 255, 255, 0.07);
   --color-border-secondary: rgba(255, 255, 255, 0.035);
-  --color-border-accent: rgba(255, 122, 85, 0.34);
+  --color-border-accent: rgba(var(--accent-rgb), 0.34);
 
   /* === 功能色：四个语义色，各管一段，画面才有层次 === */
   --color-success: #46e0a5;
@@ -67,8 +73,8 @@
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.55);
   --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.55);
   --shadow-lg: 0 14px 40px rgba(0, 0, 0, 0.65);
-  --shadow-glow: 0 0 24px rgba(255, 122, 85, 0.12);
-  --shadow-gold: 0 0 18px rgba(255, 122, 85, 0.10);
+  --shadow-glow: 0 0 24px rgba(var(--accent-rgb), 0.12);
+  --shadow-gold: 0 0 18px rgba(var(--accent-rgb), 0.10);
 
   /* 顶部内高光：让"面"有材质，而不是一块贴纸 */
   --edge-top: inset 0 1px 0 rgba(255, 255, 255, 0.06);
@@ -182,10 +188,11 @@ body {
   min-height: 100dvh;
   /* 只在顶部留一层几乎看不见的光，不做彩色氛围 */
   /* 两团极淡的光：一团暖的从天上来，一团冷的从侧面来。
-     不是为了营造气氛，是为了让黑不死。 */
+     不是为了营造气氛，是为了让黑不死。
+     颜色跟着主题走 —— 换主题时最先察觉的就是这里。 */
   background-image:
-    radial-gradient(680px 380px at 50% -200px, rgba(255, 122, 85, 0.075), transparent 72%),
-    radial-gradient(520px 340px at 92% 6%, rgba(106, 168, 255, 0.045), transparent 70%);
+    radial-gradient(680px 380px at 50% -200px, var(--theme-glow-a), transparent 72%),
+    radial-gradient(520px 340px at 92% 6%, var(--theme-glow-b), transparent 70%);
   background-attachment: fixed;
 }
 
@@ -210,7 +217,7 @@ body {
 
 /* === 选中 === */
 ::selection {
-  background: rgba(255, 122, 85, 0.3);
+  background: rgba(var(--accent-rgb), 0.3);
   color: #fff;
 }
 
@@ -360,7 +367,7 @@ a {
 
 /* === 玻璃：只在浮层用，页面里不用 === */
 .glass {
-  background: rgba(20, 20, 26, 0.86);
+  background: rgba(var(--bg-rgb), 0.86);
   backdrop-filter: blur(24px) saturate(150%);
   -webkit-backdrop-filter: blur(24px) saturate(150%);
   box-shadow: var(--edge-top), var(--shadow-md);

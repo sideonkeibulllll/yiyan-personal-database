@@ -327,7 +327,7 @@
   margin: 0 auto;
   padding: 8px 18px calc(20px + var(--safe-bottom));
   border-radius: var(--radius-2xl) var(--radius-2xl) 0 0;
-  background: rgba(24, 24, 31, 0.97);
+  background: rgba(var(--bg-float-rgb), 0.97);
   backdrop-filter: blur(28px) saturate(150%);
   -webkit-backdrop-filter: blur(28px) saturate(150%);
   box-shadow: 0 -1px 0 rgba(255, 255, 255, 0.06), 0 -24px 60px -20px rgba(0, 0, 0, 0.9);

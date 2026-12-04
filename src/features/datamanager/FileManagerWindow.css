@@ -221,7 +221,7 @@
 }
 
 .fm-dots i:nth-child(1) {
-  background: rgba(255, 122, 85, 0.5);
+  background: rgba(var(--accent-rgb), 0.5);
 }
 .fm-dots i:nth-child(2) {
   background: rgba(255, 193, 77, 0.4);

@@ -24,7 +24,7 @@
   /* 底栏是每一页都在的固定层，背后永远有内容在滚。
      模糊半径从 28 降到 16，底色提亮一档补回质感 ——
      视觉几乎没变，滚动时每帧的合成成本少一半。 */
-  background: rgba(17, 17, 21, 0.9);
+  background: rgba(var(--bg-rgb), 0.9);
   backdrop-filter: blur(16px) saturate(150%);
   -webkit-backdrop-filter: blur(16px) saturate(150%);
   box-shadow:

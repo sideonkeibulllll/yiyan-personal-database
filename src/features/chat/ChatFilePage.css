@@ -24,7 +24,7 @@
   min-height: 46px;
   padding: 6px 8px 6px 6px;
   border-radius: var(--radius-full);
-  background: rgba(24, 24, 31, 0.82);
+  background: rgba(var(--bg-float-rgb), 0.82);
   backdrop-filter: blur(24px) saturate(150%);
   -webkit-backdrop-filter: blur(24px) saturate(150%);
   box-shadow: var(--edge-top-strong), 0 14px 34px -18px rgba(0, 0, 0, 0.9);
