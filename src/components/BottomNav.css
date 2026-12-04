@@ -33,6 +33,21 @@
   z-index: var(--z-nav);
 }
 
+/* 浓染档：底栏是"结构面上色"的主角。
+   换成结构面那一档，模糊之后才看得出它是一块浮在彩色页面上的玻璃，
+   否则它会和页面底色糊成一片，整条底栏消失。
+   老 WebView 不支持 backdrop-filter 时会退化成实色 —— 那也是可看的一块，
+   不是原来那种"亮底 + 无模糊"的脏色。 */
+:root[data-strength='deep'] .bottom-nav {
+  background: rgba(var(--chrome-rgb), 0.94);
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root[data-strength='deep'] .bottom-nav {
+    background: rgb(var(--chrome-rgb));
+  }
+}
+
 /* 选中指示器：和页面位移同一套曲线，所以它们是一起走的 */
 .bottom-nav::before {
   content: "";

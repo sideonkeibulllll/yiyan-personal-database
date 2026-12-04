@@ -341,12 +341,22 @@ export interface Settings {
   cloud?: CloudConfig;
 }
 
-/** 主题设置（v5.1.0） */
+/**
+ * 配色强度（v5.2.0）
+ * 温柔 = 暗底为主，主题色只做动作；
+ * 浸润 = 整页带上一层主题色温，仍是暗色；
+ * 浓染 = 底和结构面都上色，主色变成"地面"。
+ */
+export type ThemeStrength = 'soft' | 'wash' | 'deep';
+
+/** 主题设置（v5.1.0，v5.2.0 加配色强度） */
 export interface ThemeSettings {
   /** 预设 id（coral / pine / night / paper / ingot / plum / celadon / ash / custom） */
   preset: string;
   /** 自定义主色（#rrggbb），preset === 'custom' 时生效 */
   customAccent?: string;
+  /** 配色强度；老配置没有这个字段时按温柔处理，界面与升级前一致 */
+  strength: ThemeStrength;
 }
 
 /** 工具调用上限配置（chat agent loop） */
@@ -1071,8 +1081,8 @@ export const DEFAULT_SETTINGS: Settings = {
     dailyAutoRefresh: 3,
   },
   todo: DEFAULT_TODO_CONFIG,
-  /** 主题（v5.1.0）：默认就是原来那套珊瑚 */
-  theme: { preset: 'coral' },
+  /** 主题（v5.1.0）：默认就是原来那套珊瑚；强度默认温柔，和升级前一致 */
+  theme: { preset: 'coral', strength: 'soft' },
   // Cloudflare 中转站（v2.7.0）：密钥由用户手填，这里默认全空
   cloud: {
     url: '',

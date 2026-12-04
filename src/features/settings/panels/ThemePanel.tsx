@@ -1,14 +1,21 @@
 /**
- * 主题色面板（v5.1.0）
+ * 主题色面板（v5.1.0，v5.2.0 加配色强度）
  *
- * 三块：
+ * 四块：
  * 1. 一张"预览"——不是色块，是把这个库的一角按当前主题渲染出来（标题、灰字、按钮、进度）
  * 2. 八个预设——每个只给一个主色圆点和一句情绪，选中即生效，没有"保存"
- * 3. 自定义——取一个色，深浅五档由系统推导；推导规则写在一行小字里，让人敢用
+ * 3. 配色强度——同一支颜色，三档铺法：温柔 / 浸润 / 浓染
+ * 4. 自定义——取一个色，深浅五档由系统推导；推导规则写在一行小字里，让人敢用
  */
 import { useState } from 'react';
 import { useSettingsStore } from '@/stores/settingsStore';
-import { THEME_PRESETS, presetFromCustom, resolvePreset } from '@/services/themeService';
+import {
+  THEME_PRESETS,
+  THEME_STRENGTHS,
+  normalizeStrength,
+  presetFromCustom,
+  resolvePreset,
+} from '@/services/themeService';
 import './ThemePanel.css';
 
 export function ThemePanel() {
@@ -18,6 +25,8 @@ export function ThemePanel() {
   const [customHex, setCustomHex] = useState(theme.customAccent || '#8fb8ff');
 
   const isCustom = theme.preset === 'custom';
+  const strength = normalizeStrength(theme.strength);
+  const strengthNow = THEME_STRENGTHS.find(s => s.id === strength) ?? THEME_STRENGTHS[0];
 
   return (
     <div className="theme-panel">
@@ -25,7 +34,7 @@ export function ThemePanel() {
       <div className="theme-preview">
         <div className="tp-preview-head">
           <span className="tp-preview-eyebrow">预览</span>
-          <span className="tp-preview-name">{current.name}</span>
+          <span className="tp-preview-name">{current.name} · {strengthNow.name}</span>
         </div>
 
         <div className="tp-preview-card">
@@ -73,6 +82,33 @@ export function ThemePanel() {
         </div>
       </div>
 
+      {/* === 配色强度：同一支颜色，三档铺法 === */}
+      <div className="tp-section">
+        <div className="tp-section-head">
+          <span className="tp-section-title">配色强度</span>
+          <span className="tp-section-hint">同一支颜色，三档铺法</span>
+        </div>
+
+        <div className="tp-strength" role="group" aria-label="配色强度">
+          {THEME_STRENGTHS.map(s => {
+            const on = strength === s.id;
+            return (
+              <button
+                key={s.id}
+                type="button"
+                className={`tp-strength-btn${on ? ' is-on' : ''}`}
+                aria-pressed={on}
+                onClick={() => updateTheme({ strength: s.id })}
+              >
+                {s.name}
+              </button>
+            );
+          })}
+        </div>
+
+        <p className="tp-strength-note">{strengthNow.mood}</p>
+      </div>
+
       {/* === 自定义 === */}
       <div className="tp-section">
         <div className="tp-section-head">
@@ -113,7 +149,8 @@ export function ThemePanel() {
       </div>
 
       <p className="tp-foot">
-        主题只改"光"和"色温"，不改字号、间距和位置 —— 换完还是同一个库，肌肉记忆不会丢。
+        主题只改"光"和"色温"，不改字号、间距和位置。强度决定主色铺多少 ——
+        温柔只染动作，浓染连底栏都上色。换完还是同一个库，肌肉记忆不会丢。
       </p>
     </div>
   );

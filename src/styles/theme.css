@@ -20,6 +20,10 @@
   --color-bg-tertiary: #1b1b24;
   --color-bg-elevated: #22222c;
   --color-bg-float: #2b2b37;
+  /* 结构面（底栏 / 分组标题 / 页头这些东西）的底色。
+     温柔和浸润时等于二级面，浓染时由 themeService 换成主色中档 */
+  --color-bg-chrome: var(--color-bg-secondary);
+  --chrome-rgb: 21, 21, 28;
 
   /* === 强调：主色。这套只是默认值（珊瑚），
      运行时由 themeService 按用户选的预设整体覆盖 === */
@@ -28,6 +32,11 @@
   --bg-float-rgb: 34, 34, 44;
   --theme-glow-a: rgba(var(--accent-rgb), 0.075);
   --theme-glow-b: rgba(106, 168, 255, 0.045);
+  /* 页头余晖：只有浓染档才亮起来，温柔档是透明的 */
+  --theme-head-wash: transparent;
+  /* 墨色的 RGB：大面积叠层（卡片、输入框、浮层）用它而不是纯白，
+     换了主题才不会浮出一层死灰。由 themeService 按主题重写 */
+  --ink-rgb: 244, 242, 238;
   --color-accent-primary: #ff7a55;
   --color-accent-secondary: #ff9576;
   --color-accent-tertiary: #ffb9a3;
@@ -58,6 +67,10 @@
   --color-warning: #ffc14d;
   --color-error: #ff5a6e;
   --color-info: #6aa8ff;
+
+  /* 担心程度的红：这是"内容本身"，不是状态标记。
+     语义色会在浓染档被压平，这一支必须恒定，否则"怕"会变粉。 */
+  --worry-rgb: 255, 90, 110;
 
   /* === 收藏 === */
   --color-star: #ffc14d;
@@ -191,6 +204,10 @@ body {
      不是为了营造气氛，是为了让黑不死。
      颜色跟着主题走 —— 换主题时最先察觉的就是这里。 */
   background-image:
+    /* 页头余晖：从屏幕顶往下 200px 收干。
+       所有页面的顶条都共用这一道，所以不用逐页改 —— 
+       温柔档这个变量是透明的，等于没加 */
+    linear-gradient(180deg, var(--theme-head-wash), transparent 200px),
     radial-gradient(680px 380px at 50% -200px, var(--theme-glow-a), transparent 72%),
     radial-gradient(520px 340px at 92% 6%, var(--theme-glow-b), transparent 70%);
   background-attachment: fixed;

@@ -219,6 +219,26 @@
   color: var(--color-text-primary);
 }
 
+/* 浓染档：分组标题左侧多一道主色竖线，和底栏、页头余晖呼应。
+   用伪元素 + 负 margin 抵掉位移，标题和下方内容的对齐不会动。 */
+:root[data-strength='deep'] .settings-nav-group-title {
+  position: relative;
+  margin-left: calc(-1 * var(--space-3));
+  padding-left: var(--space-3);
+}
+
+:root[data-strength='deep'] .settings-nav-group-title::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0.16em;
+  bottom: 0.16em;
+  width: 2px;
+  border-radius: var(--radius-full);
+  background: var(--color-accent-primary);
+  opacity: 0.75;
+}
+
 .settings-detail-back {
   margin-bottom: var(--space-2);
 }

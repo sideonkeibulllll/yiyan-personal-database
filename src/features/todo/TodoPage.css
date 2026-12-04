@@ -577,6 +577,12 @@
   animation: sheetUp 300ms var(--ease-out) both;
 }
 
+/* 浓染档：抽屉是"家具"，整块用结构面色，和染色页面拉开一层。
+   温柔和浸润不动它 —— 这两档的抽屉本来就是"比页面亮一档的暗面"。 */
+:root[data-strength='deep'] .dsheet {
+  background: var(--color-bg-chrome);
+}
+
 .dsheet-grip {
   display: block;
   width: 34px;

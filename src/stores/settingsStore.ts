@@ -17,7 +17,7 @@ import { DEFAULT_SETTINGS, migrateAIConfig, sanitizeSoulFacts } from '@/types';
 import { getDatabase } from '@/services/database';
 import { sanitizeEntryFilter } from '@/utils/entryFilterState';
 import { setTransferConfig } from '@/config/cloudflare';
-import { applyTheme, DEFAULT_THEME_ID, THEME_PRESETS } from '@/services/themeService';
+import { applyTheme, DEFAULT_THEME_ID, normalizeStrength, THEME_PRESETS } from '@/services/themeService';
 
 /** 设置里存的中转站配置 → 注入到运行时的 Cloudflare 客户端 */
 export function applyCloudConfig(settings: Settings): void {
@@ -154,7 +154,9 @@ function sanitizeTheme(raw: Partial<ThemeSettings> | undefined): ThemeSettings {
   const customAccent = typeof r.customAccent === 'string' && /^#[0-9a-fA-F]{6}$/.test(r.customAccent)
     ? r.customAccent
     : undefined;
-  return customAccent ? { preset, customAccent } : { preset };
+  // v5.2.0：强度坏值退回温柔 —— 老配置没有这个字段时也是这样，升级后界面不变
+  const strength = normalizeStrength(r.strength);
+  return customAccent ? { preset, customAccent, strength } : { preset, strength };
 }
 
 function normalizeSettings(raw: Partial<Settings>): Settings {

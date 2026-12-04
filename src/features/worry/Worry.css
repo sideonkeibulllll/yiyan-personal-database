@@ -473,8 +473,8 @@
   padding: 0 16px;
   border-radius: var(--radius-full);
   background: transparent;
-  box-shadow: inset 0 0 0 1px rgba(255, 90, 110, 0.35);
-  color: var(--color-error);
+  box-shadow: inset 0 0 0 1px rgba(var(--worry-rgb), 0.35);
+  color: rgb(var(--worry-rgb));
   font-size: var(--text-sm);
   cursor: pointer;
   transition: transform var(--duration-fast) var(--ease-spring), background var(--duration-fast);
@@ -482,11 +482,11 @@
 
 .worry-btn-danger:active {
   transform: scale(0.96);
-  background: rgba(255, 90, 110, 0.12);
+  background: rgba(var(--worry-rgb), 0.12);
 }
 
 .worry-btn-danger.confirming {
-  background: rgba(255, 90, 110, 0.14);
+  background: rgba(var(--worry-rgb), 0.14);
 }
 
 .worry-btn-big {
@@ -1053,13 +1053,13 @@
   gap: 12px;
   padding: 14px;
   border-radius: var(--radius-lg);
-  background: rgba(255, 90, 110, 0.07);
+  background: rgba(var(--worry-rgb), 0.07);
 }
 
 .worry-error-text {
   font-size: var(--text-md);
   line-height: 1.7;
-  color: var(--color-error);
+  color: rgb(var(--worry-rgb));
 }
 
 .worry-error-actions {
