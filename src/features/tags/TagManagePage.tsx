@@ -183,7 +183,7 @@ export function TagManagePage() {
 
         {/* 标签清单 */}
         {filteredTags.length > 0 ? (
-          <div className="tag-list">
+          <div className="tag-list ui-stagger">
             {filteredTags.map(tag => {
               const isSource = sourceTagId === tag.id;
               const isTarget = targetTagId === tag.id;

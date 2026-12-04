@@ -639,7 +639,7 @@ export function MemoPage() {
               <span>右上角点一下，写下第一张。</span>
             </div>
           ) : (
-            <div className="memo-wall-grid">
+            <div className="memo-wall-grid ui-stagger">
               {allMemos.map(m => {
                 // 当前这张用内存里的最新正文（刚改完字，墙上不该还是旧的）
                 const doc = m.id === memo.id ? memo : m;

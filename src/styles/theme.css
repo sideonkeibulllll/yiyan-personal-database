@@ -303,6 +303,55 @@ a {
   to { transform: rotate(360deg); }
 }
 
+/* 换页：内容整块淡进来。子页面没有路由过渡，
+   这 180ms 就是「到了一个新页面」的全部交代。
+   注意：这里只动 opacity，不动 transform ——
+   内容区里住着 position:fixed 的浮动按钮，一旦祖先有了 transform，
+   它们会在动画那两百毫秒里跟着"错位"。 */
+@keyframes pageIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* 子页面的内容区统一入场：只做一次，不重播。
+   这里按页根类名挂载，避免给每个页面再加一层包装 DOM。 */
+.page-enter,
+.tag-manage-page .page-content,
+.sp-body,
+.memo-wall-body,
+.files-body,
+.settings-mobile-nav,
+.dm-scroll,
+.wheel-main,
+.worry-main {
+  animation: pageIn 180ms var(--ease-out) both;
+}
+
+/* 清单逐行入场：只给前 8 行加延迟，后面的直接出现，
+   避免长列表在刷新时"排队"半秒 */
+.ui-stagger > * {
+  animation: riseIn 260ms var(--ease-out) both;
+}
+.ui-stagger > *:nth-child(1) { animation-delay: 0ms; }
+.ui-stagger > *:nth-child(2) { animation-delay: 18ms; }
+.ui-stagger > *:nth-child(3) { animation-delay: 36ms; }
+.ui-stagger > *:nth-child(4) { animation-delay: 54ms; }
+.ui-stagger > *:nth-child(5) { animation-delay: 72ms; }
+.ui-stagger > *:nth-child(6) { animation-delay: 90ms; }
+.ui-stagger > *:nth-child(7) { animation-delay: 108ms; }
+.ui-stagger > *:nth-child(8) { animation-delay: 126ms; }
+
+/* 尊重系统设置：所有动效退化为瞬时 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+    transition-duration: 1ms !important;
+  }
+}
+
 /* === 材质：一张"面" === */
 .plane {
   background: var(--color-bg-tertiary);

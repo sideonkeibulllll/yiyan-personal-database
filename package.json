@@ -1,7 +1,7 @@
 {
   "name": "yiyan-personal-database",
   "private": true,
-  "version": "4.2.7",
+  "version": "5.0.0",
   "type": "module",
   "main": "dist-electron/main/main.js",
   "scripts": {

@@ -557,7 +557,7 @@ export function RandomPage() {
 
       <main className="rp-stage">
         {currentEntries.length > 0 ? (
-          <div className="rp-list" ref={cardsStackRef}>
+          <div className="rp-list ui-stagger" ref={cardsStackRef}>
             {currentEntries.map((entry) => {
               const needsCollapse = collapseLen > 0 && entry.content.length > collapseLen;
               const isExpanded = expandedIds.has(entry.id);
