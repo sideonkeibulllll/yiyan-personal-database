@@ -221,10 +221,6 @@ export function HomePage() {
     () => localStorage.getItem('yiyan_input_pinned_untimed'),
   );
   const [now, setNow] = useState(Date.now());
-  // 今天的事：默认收起，需要时从脊线下拉出来
-  const [todoPeek, setTodoPeek] = useState(false);
-  // 底部工具托盘（粘贴 / 选图 / 拍照）
-  const [trayOpen, setTrayOpen] = useState(false);
 
   // 录入时待保存的图片
   const [pendingImages, setPendingImages] = useState<SelectedImage[]>([]);
@@ -720,86 +716,69 @@ export function HomePage() {
 
   return (
     <div className="home-page">
-      {/* ══ 时间脊：一条线，不是一块面板 ══ */}
-      <header className="home-ridge">
-        <span className="ridge-hm">{clock.hm}</span>
-        <span className="ridge-s">{clock.s}</span>
-        <span className="ridge-date">{clock.date} · 周{clock.week}</span>
-        <button
-          type="button"
-          className={`ridge-todo${todoPeek ? ' on' : ''}`}
-          onClick={() => setTodoPeek(v => !v)}
-          aria-expanded={todoPeek}
-        >
-          <span className="ridge-todo-dot" aria-hidden="true" />
-          {todoCount > 0 ? `${todoCount} 件` : '空闲'}
+      {/* ══ 顶部：此刻 + 今天的待办入口 ══ */}
+      <header className="home-head">
+        <span className="head-hm">{clock.hm}</span>
+        <span className="head-date">{clock.date} · 周{clock.week}</span>
+        <button type="button" className="head-todo" onClick={() => navigate('/todo')}>
+          {todoCount > 0 ? `待办 ${todoCount}` : '待办'}
+          <span aria-hidden="true">›</span>
         </button>
       </header>
 
-      {/* ══ 今天的事：从脊线下面抽出来的一叠 ══ */}
-      {todoPeek && (
-        <>
-          <div className="peek-scrim" onClick={() => setTodoPeek(false)} />
-          <div className="peek">
-            {timedCard ? (() => {
-              const phase = now < (timedCard.startTime ?? 0) ? 'before' : now < (timedCard.endTime ?? Infinity) ? 'ongoing' : 'ended';
-              const color = getTodoCardColor(timedCard);
-              const pct = (phase === 'ongoing' && timedCard.startTime && timedCard.endTime)
-                ? ((timedCard.endTime - now) / (timedCard.endTime - timedCard.startTime)) * 100
-                : null;
-              return (
-                <button
-                  type="button"
-                  className={`peek-item is-${phase}`}
-                  onClick={() => { setTodoPeek(false); navigate(`/todo/${timedCard.id}/edit`); }}
-                >
-                  <span className="peek-rail" style={{ background: color }} />
-                  <span className="peek-main">
-                    <span className="peek-name">{timedCard.title}</span>
-                    <span className="peek-time">
-                      {formatTimeShort(timedCard.startTime)} – {formatTimeShort(timedCard.endTime)}
-                    </span>
-                  </span>
-                  <span className="peek-cd">
-                    {now < (timedCard.startTime ?? 0)
-                      ? `${formatCountdownCompact((timedCard.startTime ?? 0) - now)} 后`
-                      : now < (timedCard.endTime ?? Infinity)
-                        ? `还剩 ${formatCountdownCompact((timedCard.endTime ?? 0) - now)}`
-                        : '已结束'}
-                  </span>
-                  {pct !== null && (
-                    <span className="peek-progress" aria-hidden="true">
-                      <i style={{ width: `${Math.max(0, Math.min(100, pct))}%`, background: color }} />
-                    </span>
-                  )}
-                </button>
-              );
-            })() : (
-              <div className="peek-empty">今天没有定时的事</div>
-            )}
-
-            {untimedCard ? (
+      {/* ══ 今天的事：常驻可见，有就摆出来，没有就不占位 ══ */}
+      {(timedCard || untimedCard) && (
+        <section className="home-today">
+          {timedCard && (() => {
+            const phase = now < (timedCard.startTime ?? 0) ? 'before' : now < (timedCard.endTime ?? Infinity) ? 'ongoing' : 'ended';
+            const color = getTodoCardColor(timedCard);
+            const pct = (phase === 'ongoing' && timedCard.startTime && timedCard.endTime)
+              ? ((timedCard.endTime - now) / (timedCard.endTime - timedCard.startTime)) * 100
+              : null;
+            return (
               <button
                 type="button"
-                className="peek-item is-untimed"
-                onClick={() => { setTodoPeek(false); navigate(`/todo/${untimedCard.id}/edit`); }}
+                className={`peek-item is-${phase}`}
+                onClick={() => navigate(`/todo/${timedCard.id}/edit`)}
               >
-                <span className="peek-rail" style={{ background: getTodoCardColor(untimedCard) }} />
+                <span className="peek-rail" style={{ background: color }} />
                 <span className="peek-main">
-                  <span className="peek-name">{untimedCard.title}</span>
-                  <span className="peek-time">不设时间</span>
+                  <span className="peek-name">{timedCard.title}</span>
+                  <span className="peek-time">
+                    {formatTimeShort(timedCard.startTime)} – {formatTimeShort(timedCard.endTime)}
+                  </span>
                 </span>
-                <span className="peek-cd">待处理</span>
+                <span className="peek-cd">
+                  {now < (timedCard.startTime ?? 0)
+                    ? `${formatCountdownCompact((timedCard.startTime ?? 0) - now)} 后`
+                    : now < (timedCard.endTime ?? Infinity)
+                      ? `还剩 ${formatCountdownCompact((timedCard.endTime ?? 0) - now)}`
+                      : '已结束'}
+                </span>
+                {pct !== null && (
+                  <span className="peek-progress" aria-hidden="true">
+                    <i style={{ width: `${Math.max(0, Math.min(100, pct))}%`, background: color }} />
+                  </span>
+                )}
               </button>
-            ) : (
-              <div className="peek-empty">没有待处理的事</div>
-            )}
+            );
+          })()}
 
-            <button type="button" className="peek-more" onClick={() => { setTodoPeek(false); navigate('/todo'); }}>
-              打开待办 <span aria-hidden="true">→</span>
+          {untimedCard && (
+            <button
+              type="button"
+              className="peek-item is-untimed"
+              onClick={() => navigate(`/todo/${untimedCard.id}/edit`)}
+            >
+              <span className="peek-rail" style={{ background: getTodoCardColor(untimedCard) }} />
+              <span className="peek-main">
+                <span className="peek-name">{untimedCard.title}</span>
+                <span className="peek-time">不设时间</span>
+              </span>
+              <span className="peek-cd">待处理</span>
             </button>
-          </div>
-        </>
+          )}
+        </section>
       )}
 
       {/* ══ 书写面：整块就是输入，没有"框" ══ */}
@@ -937,41 +916,28 @@ export function HomePage() {
 
         <div className="dock-bar">
           <div className="dock-tools">
+            <button type="button" className="dock-tool" onClick={readClipboard} aria-label="粘贴">
+              <span className="btn-icon">{ClipboardIcon}</span>
+            </button>
             <button
               type="button"
-              className={`tool-plus${trayOpen ? ' on' : ''}`}
-              onClick={() => setTrayOpen(v => !v)}
-              aria-label="更多工具"
-              aria-expanded={trayOpen}
+              className="dock-tool"
+              onClick={handlePickImages}
+              disabled={isPickingImage || isUploading}
+              aria-label="选图"
             >
-              <svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
-                <path d="M9 4v10M4 9h10" />
-              </svg>
+              <span className="btn-icon">{ImageIcon}</span>
             </button>
-
-            {trayOpen && (
-              <>
-                <div className="tray-scrim" onClick={() => setTrayOpen(false)} />
-                <div className="tray">
-                  <button onClick={() => { setTrayOpen(false); readClipboard(); }}>
-                    <span className="btn-icon">{ClipboardIcon}</span>粘贴
-                  </button>
-                  <button
-                    onClick={() => { setTrayOpen(false); handlePickImages(); }}
-                    disabled={isPickingImage || isUploading}
-                  >
-                    <span className="btn-icon">{ImageIcon}</span>选图
-                  </button>
-                  {showCameraButton && (
-                    <button
-                      onClick={() => { setTrayOpen(false); handleTakePhoto(); }}
-                      disabled={isPickingImage || isUploading}
-                    >
-                      <span className="btn-icon">{CameraIcon}</span>拍照
-                    </button>
-                  )}
-                </div>
-              </>
+            {showCameraButton && (
+              <button
+                type="button"
+                className="dock-tool"
+                onClick={handleTakePhoto}
+                disabled={isPickingImage || isUploading}
+                aria-label="拍照"
+              >
+                <span className="btn-icon">{CameraIcon}</span>
+              </button>
             )}
           </div>
 

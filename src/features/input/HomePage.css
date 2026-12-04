@@ -18,17 +18,17 @@
   overflow: hidden;
 }
 
-/* ══════════ 时间脊 ══════════ */
+/* ══════════ 顶栏：此刻 + 待办入口 ══════════ */
 
-.home-ridge {
+.home-head {
   flex: 0 0 auto;
   display: flex;
   align-items: baseline;
-  gap: 7px;
+  gap: 8px;
   padding: var(--mast-pad-top) 0 var(--mast-pad-bottom);
 }
 
-.ridge-hm {
+.head-hm {
   font-size: var(--text-base);
   font-weight: 600;
   letter-spacing: 0.015em;
@@ -36,90 +36,44 @@
   color: var(--color-text-primary);
 }
 
-/* 秒：一个小点，不是一块表 */
-.ridge-s {
-  font-size: var(--text-2xs);
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-  color: var(--color-accent-primary);
-  opacity: 0.85;
-  transform: translateY(-1px);
-}
-
-.ridge-date {
-  margin-left: 6px;
+.head-date {
   font-size: var(--text-xs);
   letter-spacing: 0.05em;
   color: var(--color-text-tertiary);
   margin-right: auto;
 }
 
-.ridge-todo {
+.head-todo {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 11px 0 9px;
+  gap: 3px;
+  height: 28px;
+  padding: 0 10px;
   border-radius: var(--radius-full);
   background: rgba(255, 255, 255, 0.055);
   color: var(--color-text-secondary);
   font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
   letter-spacing: 0.02em;
   cursor: pointer;
-  transition: background var(--duration-fast) var(--ease-out), color var(--duration-fast);
+  transition:
+    background var(--duration-fast) var(--ease-out),
+    transform var(--duration-fast) var(--ease-spring);
 }
 
-.ridge-todo:active,
-.ridge-todo.on {
-  background: rgba(255, 122, 85, 0.16);
-  color: var(--color-text-primary);
+.head-todo:active {
+  background: rgba(255, 255, 255, 0.09);
+  transform: scale(0.97);
 }
 
-.ridge-todo-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--color-accent-primary);
-  opacity: 0.7;
-}
+/* ══════════ 今天的事（常驻，不折叠） ══════════ */
 
-.ridge-todo.on .ridge-todo-dot {
-  opacity: 1;
-  box-shadow: 0 0 0 3px rgba(255, 122, 85, 0.14);
-}
-
-/* ══════════ 今天的事（下拉一叠） ══════════ */
-
-.peek-scrim {
-  position: fixed;
-  inset: 0;
-  z-index: 38;
-}
-
-.peek {
-  position: absolute;
-  top: 52px;
-  left: 20px;
-  right: 20px;
-  z-index: 40;
+.home-today {
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 8px;
-  border-radius: var(--radius-lg);
-  background: #1c1c25;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.07),
-    0 24px 60px -16px rgba(0, 0, 0, 0.85);
-  transform-origin: top right;
-  animation: peekIn 220ms var(--ease-out) both;
-}
-
-@keyframes peekIn {
-  from {
-    opacity: 0;
-    transform: translateY(-6px) scale(0.97);
-  }
+  padding-bottom: 12px;
 }
 
 .peek-item {
@@ -199,29 +153,6 @@
   transition: width 900ms linear;
 }
 
-.peek-empty {
-  padding: 12px 14px;
-  font-size: var(--text-sm);
-  color: var(--color-text-disabled);
-}
-
-.peek-more {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 36px;
-  border-radius: var(--radius-sm);
-  color: var(--color-accent-primary);
-  font-size: var(--text-sm);
-  letter-spacing: 0.03em;
-  cursor: pointer;
-}
-
-.peek-more:active {
-  background: rgba(255, 122, 85, 0.1);
-}
-
 /* ══════════ 书写面 ══════════ */
 
 .home-sheet {
@@ -230,15 +161,13 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  /* 一层极淡的横格：让空白看起来是"纸"，不是"洞" */
-  background-image: repeating-linear-gradient(
-    180deg,
-    transparent 0,
-    transparent 33px,
-    rgba(255, 255, 255, 0.035) 33px,
-    rgba(255, 255, 255, 0.035) 34px
-  );
-  background-position: 0 6px;
+  padding: 14px 16px 10px;
+  border-radius: var(--radius-md);
+  /* 凹陷的书写面：上缘一道暗、下缘一道光，光从上面来 */
+  background: rgba(0, 0, 0, 0.26);
+  box-shadow:
+    inset 0 1px 0 rgba(0, 0, 0, 0.55),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.045);
 }
 
 .content-input {
@@ -270,9 +199,9 @@
 /* 空纸上的第一行字：比正文大一级，是这一页唯一的"招呼" */
 .sheet-prompt {
   position: absolute;
-  top: 4px;
-  left: 0;
-  right: 0;
+  top: 14px;
+  left: 16px;
+  right: 16px;
   pointer-events: none;
   animation: promptIn 420ms var(--ease-out) both;
 }
@@ -283,7 +212,7 @@
   font-weight: 500;
   line-height: 1.45;
   letter-spacing: -0.012em;
-  color: rgba(244, 242, 238, 0.19);
+  color: rgba(244, 242, 238, 0.34);
 }
 
 .sheet-prompt span {
@@ -291,7 +220,7 @@
   margin-top: 7px;
   font-size: var(--text-sm);
   letter-spacing: 0.02em;
-  color: rgba(244, 242, 238, 0.1);
+  color: rgba(244, 242, 238, 0.2);
 }
 
 @keyframes promptIn {
@@ -603,92 +532,46 @@
 }
 
 .dock-tools {
-  position: relative;
   flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
 }
 
-.tool-plus {
-  width: 42px;
+/* 三个工具常驻在动作条上：粘贴 / 选图 / 拍照，一次点击就到 */
+.dock-tool {
+  width: 38px;
   height: 42px;
   display: grid;
   place-items: center;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.05);
+  border-radius: var(--radius-sm);
   color: var(--color-text-secondary);
   cursor: pointer;
-  transition: transform 220ms var(--ease-out), background var(--duration-fast), color var(--duration-fast);
+  transition:
+    background var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out),
+    transform var(--duration-fast) var(--ease-spring);
 }
 
-.tool-plus.on {
-  transform: rotate(45deg);
-  background: rgba(255, 122, 85, 0.16);
-  color: var(--color-accent-primary);
-}
-
-.tray-scrim {
-  position: fixed;
-  inset: 0;
-  z-index: 44;
-}
-
-.tray {
-  position: absolute;
-  left: 0;
-  bottom: calc(100% + 8px);
-  z-index: 45;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  padding: 6px;
-  min-width: 132px;
-  border-radius: var(--radius-md);
-  background: #1c1c25;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.07),
-    0 18px 44px -12px rgba(0, 0, 0, 0.85);
-  transform-origin: bottom left;
-  animation: trayIn 180ms var(--ease-out) both;
-}
-
-@keyframes trayIn {
-  from {
-    opacity: 0;
-    transform: translateY(4px) scale(0.96);
-  }
-}
-
-.tray button {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 10px 11px;
-  border-radius: var(--radius-sm);
-  color: var(--color-text-primary);
-  font-size: var(--text-md);
-  text-align: left;
-  cursor: pointer;
-  transition: background var(--duration-fast);
-}
-
-.tray button:active {
+.dock-tool:active {
   background: rgba(255, 255, 255, 0.07);
+  transform: scale(0.94);
 }
 
-.tray button:disabled {
-  opacity: 0.4;
+.dock-tool:disabled {
+  opacity: 0.35;
 }
 
-.tray .btn-icon {
+.dock-tool .btn-icon {
   display: grid;
   place-items: center;
-  width: 16px;
-  height: 16px;
-  color: var(--color-text-tertiary);
+  width: 18px;
+  height: 18px;
 }
 
-.tray .btn-icon svg {
-  width: 16px;
-  height: 16px;
+.dock-tool .btn-icon svg {
+  width: 18px;
+  height: 18px;
   stroke-width: 1.5;
 }
 
