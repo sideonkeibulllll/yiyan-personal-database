@@ -344,6 +344,9 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
     };
     // 选中即生效：点一下预设，整站当场换色，不等"保存"
     applyTheme(settings.theme);
+    // v5.3.0：桌面组件也要跟着换。动态 import —— widgetService 反过来依赖本 store，
+    // 静态引入会形成循环依赖
+    void import('@/services/widgetService').then(m => m.applyWidgetTheme());
     saveToLocalStorage(settings);
     saveToDatabase(settings);
     set({ settings });

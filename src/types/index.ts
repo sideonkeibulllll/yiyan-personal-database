@@ -162,7 +162,18 @@ export interface NotifySettings {
 export type WidgetStyle = 'default' | 'blend' | 'ultra';
 
 /** 可单独配置样式的小组件种类（键名与原生 WidgetShared 的样式键对齐） */
-export type WidgetStyleTarget = 'memory' | 'memoryRefresh' | 'todo' | 'niko' | 'wheel' | 'clock';
+export type WidgetStyleTarget =
+  | 'memory'
+  | 'memoryRefresh'
+  | 'todo'
+  | 'niko'
+  | 'wheel'
+  | 'clock'
+  /* v5.3.0 新增四件套 */
+  | 'today'
+  | 'week'
+  | 'worry'
+  | 'capture';
 
 /** 各小组件的样式映射（每个组件独立） */
 export type WidgetStyleMap = Record<WidgetStyleTarget, WidgetStyle>;
@@ -1104,6 +1115,10 @@ export const DEFAULT_SETTINGS: Settings = {
       niko: 'default',
       wheel: 'default',
       clock: 'default',
+      today: 'default',
+      week: 'default',
+      worry: 'default',
+      capture: 'default',
     },
     nikoClock: false,
     dailyAutoRefresh: 3,

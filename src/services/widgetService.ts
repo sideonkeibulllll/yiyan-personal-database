@@ -42,6 +42,8 @@ import {
   WIDGET_PLAN_COUNT,
   assemblePlan,
   assembleTodoSnapshot,
+  buildOverview,
+  buildWidgetTheme,
   isValidPlan,
   isValidTodoSnapshot,
   makeTodoNote,
@@ -54,7 +56,9 @@ import {
   toTimeText,
   toTimedRangeText,
 } from '@/utils/widgetPlan';
-import type { TodoSnapshot, WidgetPlan, WidgetPlanItem } from '@/utils/widgetPlan';
+import type { TodoSnapshot, WidgetPlan, WidgetPlanItem, WidgetOverview } from '@/utils/widgetPlan';
+import { normalizeStrength, resolvePreset } from '@/services/themeService';
+import { getCompletedWorries, getDraft } from '@/services/worryDatabase';
 import { appendExposure, recentlyExposedIds } from '@/utils/exposurePool';
 import type { ExposureItem } from '@/utils/exposurePool';
 import type { EntryIndex, Todo } from '@/types';
@@ -70,13 +74,24 @@ interface YiyanWidgetPlugin {
   setTodo(options: { snapshot: string }): Promise<void>;
   /** 读取待办快照（无则 snapshot 为 null） */
   getTodo(): Promise<{ snapshot: string | null }>;
-  /** 查询桌面上的橱窗实例数量 */
-  getStatus(): Promise<{ baseCount: number; refreshCount: number; todoCount: number }>;
+  /** 查询桌面上的橱窗实例数量（v5.3.0 补齐时钟 / niko / 概览四件套） */
+  getStatus(): Promise<WidgetCounts>;
   /**
    * 写入各组件背景样式（JSON 字符串，键见 WidgetStyleTarget），触发全部橱窗重绘（v2.15.0）。
    * v2.16.0 追加 nikoClock：niko 挂件是否在底层叠一个数字时钟。
    */
   setStyles(options: { styles: string; nikoClock?: boolean }): Promise<void>;
+  /**
+   * 写入桌面配色（JSON，结构见 utils/widgetPlan 的 WidgetTheme），触发全量重绘（v5.3.0）。
+   * 只发文字/强调色，背景仍由三档 drawable 决定。
+   */
+  setTheme(options: { theme: string }): Promise<void>;
+  /**
+   * 写入概览快照（JSON，结构见 WidgetOverview），触发「今日 / 周视图 / 怕了么」重绘（v5.3.0）。
+   */
+  setOverview(options: { snapshot: string }): Promise<void>;
+  /** 读取概览快照（无则 snapshot 为 null） */
+  getOverview(): Promise<{ snapshot: string | null }>;
   /** 触发全部橱窗立即重绘（不改数据） */
   refreshAll(): Promise<void>;
 }
@@ -340,8 +355,66 @@ export async function applyWidgetStyles(): Promise<void> {
  * 一键同步两类橱窗数据：待办快照（每次都刷新）+ 记忆卡片计划（余量判断）。
  * App 启动与面板「立即同步」均走这里。
  */
+/* ═══════════════ 桌面配色（v5.3.0） ═══════════════ */
+
+/**
+ * 把 App 当前主题下发到桌面组件。
+ *
+ * 只发文字与强调色 —— 背景保持中性。理由见 utils/widgetPlan 的 WidgetTheme 注释：
+ * 三档样式本身就是"和壁纸的关系"，把底染成主色会让透亮/极致透明失去意义。
+ * 换主题、切配色强度、从云备份恢复设置之后都要调一次。
+ */
+export async function applyWidgetTheme(): Promise<void> {
+  if (!isWidgetSupported()) return;
+  try {
+    const theme = useSettingsStore.getState().settings.theme;
+    const wt = buildWidgetTheme(resolvePreset(theme), normalizeStrength(theme?.strength));
+    await YiyanWidget.setTheme({ theme: JSON.stringify(wt) });
+  } catch (e) {
+    console.warn('[widget] 主题下发失败:', e);
+  }
+}
+
+/**
+ * 概览快照（v5.3.0）：「今日 / 周视图 / 怕了么」三个新组件共用。
+ * 打开 App、待办变动、新增卡片后各写一次 —— 数据量很小，不做余量判断。
+ */
+export async function syncWidgetOverview(): Promise<WidgetSyncReport> {
+  if (!isWidgetSupported()) {
+    return { ok: false, message: '桌面橱窗仅在安卓端可用', scheduled: 0 };
+  }
+  try {
+    const [entries, todos, worries, draft] = await Promise.all([
+      loadPoolEntries(),
+      loadTodoPool(),
+      getCompletedWorries().catch(() => []),
+      getDraft().catch(() => null),
+    ]);
+    const overview: WidgetOverview = buildOverview({
+      now: Date.now(),
+      entryCreatedAt: entries.map(e => e.createdAt),
+      todos: todos.map(t => ({
+        status: t.status,
+        deletedAt: t.deletedAt,
+        folderDate: t.folderDate,
+        isToday: t.isToday,
+      })),
+      worryDraft: draft?.content ?? '',
+      worryTotal: worries.length + (draft ? 1 : 0),
+    });
+    await YiyanWidget.setOverview({ snapshot: JSON.stringify(overview) });
+    return { ok: true, message: `今天记了 ${overview.todayEntries} 条`, scheduled: 0 };
+  } catch (e) {
+    console.warn('[widget] 概览同步失败:', e);
+    return { ok: false, message: '概览同步失败', scheduled: 0 };
+  }
+}
+
 export async function syncAll(force = false): Promise<WidgetSyncReport> {
   await applyWidgetStyles();
+  // 主题先下发：后面的重绘会直接带上正确的颜色，省一次全量刷新
+  await applyWidgetTheme();
+  await syncWidgetOverview();
   const todoRes = await syncTodoSnapshot();
   const planRes = await syncWidgetPlan(force);
   const parts: string[] = [todoRes.message];
@@ -357,15 +430,38 @@ export async function syncAll(force = false): Promise<WidgetSyncReport> {
   };
 }
 
-/** 面板状态查询：桌面实例数量 + 当前计划 + 待办快照 */
-export async function getWidgetStatus(): Promise<{
+/** 桌面上各类组件的实例数（v5.3.0 补齐时钟 / niko / 概览四件套） */
+export interface WidgetCounts {
   baseCount: number;
   refreshCount: number;
   todoCount: number;
-  plan: WidgetPlan | null;
-  todoSnapshot: TodoSnapshot | null;
-}> {
-  const empty = { baseCount: 0, refreshCount: 0, todoCount: 0, plan: null, todoSnapshot: null };
+  wheelCount: number;
+  clockCount: number;
+  nikoCount: number;
+  todayCount: number;
+  weekCount: number;
+  worryCount: number;
+  captureCount: number;
+}
+
+const EMPTY_COUNTS: WidgetCounts = {
+  baseCount: 0,
+  refreshCount: 0,
+  todoCount: 0,
+  wheelCount: 0,
+  clockCount: 0,
+  nikoCount: 0,
+  todayCount: 0,
+  weekCount: 0,
+  worryCount: 0,
+  captureCount: 0,
+};
+
+/** 面板状态查询：桌面实例数量 + 当前计划 + 待办快照 */
+export async function getWidgetStatus(): Promise<
+  WidgetCounts & { plan: WidgetPlan | null; todoSnapshot: TodoSnapshot | null }
+> {
+  const empty = { ...EMPTY_COUNTS, plan: null, todoSnapshot: null };
   if (!isWidgetSupported()) return empty;
   try {
     const [st, pl, td] = await Promise.all([
@@ -395,6 +491,13 @@ export async function getWidgetStatus(): Promise<{
       baseCount: st?.baseCount ?? 0,
       refreshCount: st?.refreshCount ?? 0,
       todoCount: st?.todoCount ?? 0,
+      wheelCount: st?.wheelCount ?? 0,
+      clockCount: st?.clockCount ?? 0,
+      nikoCount: st?.nikoCount ?? 0,
+      todayCount: st?.todayCount ?? 0,
+      weekCount: st?.weekCount ?? 0,
+      worryCount: st?.worryCount ?? 0,
+      captureCount: st?.captureCount ?? 0,
       plan,
       todoSnapshot,
     };

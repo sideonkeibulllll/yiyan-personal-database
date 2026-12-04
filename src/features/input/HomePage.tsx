@@ -3,7 +3,7 @@
  * 极简输入框 + 粘贴/发送按钮
  */
 import { useState, useRef, useCallback, useEffect, useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { Clipboard } from '@capacitor/clipboard';
 import { Capacitor } from '@capacitor/core';
 import { useEntryStore } from '@/stores/entryStore';
@@ -229,6 +229,17 @@ export function HomePage() {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const modeTimerRef = useRef<ReturnType<typeof setTimeout>>();
   const navigate = useNavigate();
+  const location = useLocation();
+
+  /**
+   * v5.3.0 快速记录组件：深链 `#/?focus=1` 进来后直接把光标放进书写面。
+   * 延迟一帧多一点 —— 键盘弹起会改布局，太早聚焦会被滚动打断。
+   */
+  useEffect(() => {
+    if (!location.search.includes('focus=1')) return;
+    const t = setTimeout(() => textareaRef.current?.focus(), 280);
+    return () => clearTimeout(t);
+  }, [location.search]);
   const addEntry = useEntryStore(state => state.addEntry);
   const setEntryTags = useEntryStore(state => state.setEntryTags);
   const addTagToEntry = useTagStore(state => state.addTagToEntry);

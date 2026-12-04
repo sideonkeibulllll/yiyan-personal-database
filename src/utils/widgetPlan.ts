@@ -10,6 +10,9 @@
  *   WidgetPlanItem = { at: number, entryId: string, title: string, body: string }
  *   —— 修改结构时必须同步 Kotlin 侧解析逻辑。
  */
+import type { ThemeStrength } from '@/types';
+import { buildThemeVars, type ThemePreset } from '@/services/themeService';
+
 /**
  * 计划候选条数（v2.16.0）
  * 每天生成一次，一次 N 条候选，全部「今天」生效；桌面默认显示第 1 条，
@@ -134,6 +137,141 @@ export interface TodoSnapshot {
   dateKey: string;
   views: Record<TodoViewId, TodoView>;
 }
+
+/* ═══════════════ 桌面配色（v5.3.0） ═══════════════ */
+
+/**
+ * 桌面组件跟随 App 主题：只下发「文字 + 强调」这几支颜色。
+ *
+ * 背景为什么不跟：三档样式（默认 / 透亮 / 极致透明）本身就是"和壁纸的关系"，
+ * 把底染成主色之后，透亮和极致透明就失去意义了；而且自定义取色无法预生成 drawable，
+ * 只能回落成纯色（丢圆角）。所以底保持中性，颜色全部交给文字和强调件。
+ *
+ * 值一律是 #AARRGGBB —— 原生侧直接 Color.parseColor，不做任何推导。
+ */
+export interface WidgetTheme {
+  version: 1;
+  /** 强调：转盘指针、待办 chip、时钟冒号、今日的日期数字 */
+  accent: string;
+  /** 标题：主色的浅档（不是纯主色 —— 超透明模式下要能压在浅壁纸上） */
+  title: string;
+  /** 正文：主题的文字主色 */
+  body: string;
+  /** 脚注：主题的三级字 */
+  meta: string;
+  /** 分隔线：主色 22% */
+  divider: string;
+  /** chip 底：主色 14% */
+  chipBg: string;
+}
+
+/** #RRGGBB + alpha → #AARRGGBB */
+function withAlpha(hex: string, alpha: number): string {
+  const a = Math.round(Math.max(0, Math.min(1, alpha)) * 255)
+    .toString(16)
+    .padStart(2, '0');
+  const rgb = hex.replace('#', '').slice(-6).padStart(6, '0');
+  return `#${a}${rgb}`;
+}
+
+/** 由 App 当前主题（预设 + 强度）算出一份桌面配色 */
+export function buildWidgetTheme(preset: ThemePreset, strength: ThemeStrength): WidgetTheme {
+  const vars = buildThemeVars(preset, strength);
+  const accent = vars['--color-accent-primary'];
+  return {
+    version: 1,
+    accent,
+    // 标题用主色的浅档：既有颜色，又不会在浅壁纸上糊掉
+    title: vars['--color-accent-tertiary'],
+    body: vars['--color-text-primary'],
+    meta: vars['--color-text-tertiary'],
+    divider: withAlpha(accent, 0.22),
+    chipBg: withAlpha(accent, 0.14),
+  };
+}
+
+/* ═══════════════ 概览快照（v5.3.0：「今日 / 周视图 / 怕了么」用） ═══════════════ */
+
+/** 周视图的天数（含今天） */
+export const OVERVIEW_WEEK_DAYS = 7;
+
+/**
+ * 概览：一份给三个新组件共用的轻量快照。
+ * 与原生 WidgetShared.readOverview 对齐 —— 改结构必须两边同步。
+ */
+export interface WidgetOverview {
+  version: 1;
+  generatedAt: number;
+  /** 生成日（YYYY-MM-DD）：原生跨天时显示「打开应用」，不把昨天的数字挂到今天 */
+  dateKey: string;
+  /** 今天记了几条 */
+  todayEntries: number;
+  /** 今天还有几件待办没做 */
+  todayTodoPending: number;
+  /** 今天一共几件待办 */
+  todayTodoTotal: number;
+  /** 最近 7 天每天的记录条数：下标 0 是 6 天前，最后一个元素是今天 */
+  weekCounts: number[];
+  /** 与 weekCounts 对齐的「日号」（1–31），给网格打标签 */
+  weekDays: number[];
+  /** 正在进行中的那一次担心（空串 = 当前没有）；同一时间最多一条，见 worryDatabase */
+  worryDraft: string;
+  /** 历史上聊过几次（含进行中） */
+  worryTotal: number;
+}
+
+/** 本地日键（YYYY-MM-DD） */
+function dayKeyOf(ts: number): string {
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** 概览的输入（全部由调用方从 store / 数据库取好，本函数不碰任何全局状态） */
+export interface OverviewInput {
+  now: number;
+  /** 所有条目的创建时间 */
+  entryCreatedAt: number[];
+  todos: { status: string; deletedAt?: number; folderDate?: string; isToday?: boolean }[];
+  /** 进行中的担心（没有就是空串） */
+  worryDraft: string;
+  /** 历史上一共聊过几次担心 */
+  worryTotal: number;
+}
+
+/** 组装概览（纯计算） */
+export function buildOverview(input: OverviewInput): WidgetOverview {
+  const { now, entryCreatedAt, todos, worryDraft, worryTotal } = input;
+  const dayStart = startOfDayTs(now);
+  const dayMs = 86_400_000;
+  const todayKey = dayKeyOf(now);
+  const todayEnd = dayStart + dayMs;
+
+  const weekCounts: number[] = [];
+  const weekDays: number[] = [];
+  for (let i = OVERVIEW_WEEK_DAYS - 1; i >= 0; i--) {
+    const from = dayStart - i * dayMs;
+    const to = from + dayMs;
+    weekCounts.push(entryCreatedAt.filter(t => t >= from && t < to).length);
+    weekDays.push(new Date(from).getDate());
+  }
+
+  const todayAll = todos.filter(t => !t.deletedAt && (t.folderDate === todayKey || t.isToday));
+  const todayPending = todayAll.filter(t => t.status === 'pending').length;
+
+  return {
+    version: 1,
+    generatedAt: now,
+    dateKey: todayKey,
+    todayEntries: entryCreatedAt.filter(t => t >= dayStart && t < todayEnd).length,
+    todayTodoPending: todayPending,
+    todayTodoTotal: todayAll.length,
+    weekCounts,
+    weekDays,
+    worryDraft: (worryDraft || '').replace(/\s+/g, ' ').trim().slice(0, 60),
+    worryTotal,
+  };
+}
+
 
 /** 时间文案：「今天 18:00」「明天 9:00」「10-15 18:00」（无 endTime → 空串） */
 export function toTimeText(endTime: number | undefined | null, now: number): string {

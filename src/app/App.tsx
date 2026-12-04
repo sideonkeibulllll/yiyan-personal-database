@@ -385,6 +385,16 @@ export function App() {
         // 转盘组件（无 id）：打开首页转盘入口
         if (/\/\/wheel\b/i.test(url)) {
           window.location.hash = '#/wheel';
+          return;
+        }
+        // v5.3.0 快速记录组件：com.yiyan.memorydb://capture → 首页，并把输入框聚焦起来
+        if (/\/\/capture\b/i.test(url)) {
+          window.location.hash = '#/?focus=1';
+          return;
+        }
+        // v5.3.0 怕了么组件：com.yiyan.memorydb://worries → 怕了么页
+        if (/\/\/worries\b/i.test(url)) {
+          window.location.hash = '#/worries';
         }
       };
       try {

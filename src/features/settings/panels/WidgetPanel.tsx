@@ -33,6 +33,30 @@ function formatTime(ts: number): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
+/** 面板上按"类"统计（记忆卡片两种形态合成一格，其余各算各的） */
+type WidgetGroupKey =
+  | 'memory'
+  | 'todo'
+  | 'today'
+  | 'week'
+  | 'worry'
+  | 'capture'
+  | 'wheel'
+  | 'clock'
+  | 'niko';
+
+const GROUP_LABELS: { key: WidgetGroupKey; label: string }[] = [
+  { key: 'memory', label: '卡片' },
+  { key: 'todo', label: '待办' },
+  { key: 'today', label: '今日' },
+  { key: 'week', label: '这一周' },
+  { key: 'worry', label: '怕了么' },
+  { key: 'capture', label: '记一条' },
+  { key: 'wheel', label: '转盘' },
+  { key: 'clock', label: '时钟' },
+  { key: 'niko', label: 'niko' },
+];
+
 export function WidgetPanel({ markDirty }: WidgetPanelProps) {
   // 本面板的 filter 变更通过 updateWidgetConfig 持久化 + 自动重排
   void markDirty;
@@ -43,9 +67,17 @@ export function WidgetPanel({ markDirty }: WidgetPanelProps) {
   const [busy, setBusy] = useState(false);
   const [filterBusy, setFilterBusy] = useState(false);
   const [toast, setToast] = useState('');
-  const [baseCount, setBaseCount] = useState(0);
-  const [refreshCount, setRefreshCount] = useState(0);
-  const [todoCount, setTodoCount] = useState(0);
+  const [counts, setCounts] = useState<Record<WidgetGroupKey, number>>({
+    memory: 0,
+    todo: 0,
+    today: 0,
+    week: 0,
+    worry: 0,
+    capture: 0,
+    wheel: 0,
+    clock: 0,
+    niko: 0,
+  });
   const [plan, setPlan] = useState<WidgetPlan | null>(null);
   const [todoSnapshot, setTodoSnapshot] = useState<TodoSnapshot | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -62,9 +94,17 @@ export function WidgetPanel({ markDirty }: WidgetPanelProps) {
 
   const refreshStatus = useCallback(async () => {
     const st = await getWidgetStatus();
-    setBaseCount(st.baseCount);
-    setRefreshCount(st.refreshCount);
-    setTodoCount(st.todoCount);
+    setCounts({
+      memory: st.baseCount + st.refreshCount,
+      todo: st.todoCount,
+      today: st.todayCount,
+      week: st.weekCount,
+      worry: st.worryCount,
+      capture: st.captureCount,
+      wheel: st.wheelCount,
+      clock: st.clockCount,
+      niko: st.nikoCount,
+    });
     setPlan(st.plan);
     setTodoSnapshot(st.todoSnapshot);
   }, []);
@@ -137,7 +177,11 @@ export function WidgetPanel({ markDirty }: WidgetPanelProps) {
     );
   }
 
-  const totalWidgets = baseCount + refreshCount + todoCount;
+  const totalWidgets = GROUP_LABELS.reduce((sum, g) => sum + counts[g.key], 0);
+  const breakdown = GROUP_LABELS
+    .filter(g => counts[g.key] > 0)
+    .map(g => `${g.label} ${counts[g.key]}`)
+    .join(' · ');
   const planCount = plan ? plan.items.length : 0;
 
   return (
@@ -156,7 +200,7 @@ export function WidgetPanel({ markDirty }: WidgetPanelProps) {
             <span>桌面上的橱窗</span>
             <span>
               {totalWidgets > 0
-                ? `${totalWidgets} 个（卡片 ${baseCount} · 换一张 ${refreshCount} · 待办 ${todoCount}）`
+                ? `${totalWidgets} 个（${breakdown}）`
                 : '还没有添加'}
             </span>
           </div>
