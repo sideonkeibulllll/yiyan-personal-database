@@ -817,3 +817,20 @@
   font-size: var(--text-xs);
   line-height: 1.5;
 }
+
+/* 搜索分页：加载更多 */
+.sp-load-more {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  margin: 10px 0 18px;
+  border: 1px solid var(--color-border-secondary);
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  cursor: pointer;
+  transition: background var(--duration-fast) var(--ease-out);
+}
+.sp-load-more:active { background: rgba(255, 255, 255, 0.05); }
+.sp-load-more:disabled { opacity: 0.55; cursor: default; }

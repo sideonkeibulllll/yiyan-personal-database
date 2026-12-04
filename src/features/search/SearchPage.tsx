@@ -129,13 +129,17 @@ function groupEntriesByTime(list: Entry[]): TimeGroup[] {
   ].filter(g => g.items.length > 0);
 }
 
-/** 单次搜索最多展示多少条：先挡住大结果集的渲染与跨桥，再提示用户收窄条件 */
-const SEARCH_RESULT_LIMIT = 500;
+/** 搜索分页大小：先挡住大结果集的渲染与跨桥，「加载更多」再继续取 */
+const SEARCH_PAGE_SIZE = 500;
 
 export function SearchPage() {
   const [keyword, setKeyword] = useState('');
   const [results, setResults] = useState<Entry[]>([]);
   const [isSearching, setIsSearching] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  // 搜索序号：输入/筛选变化后，旧的「加载更多」结果直接丢弃，避免拼到新结果上
+  const searchSeqRef = useRef(0);
   // v2.6.3: 轻提示改为可自定义文案（原实现硬编码「已复制」，其它场景复用时会显示错误文案）
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout>>();
@@ -173,6 +177,7 @@ export function SearchPage() {
   const inputRef = useRef<HTMLInputElement>(null);
   const search = useEntryStore(state => state.search);
   const markAsUsed = useEntryStore(state => state.markAsUsed);
+  const setEntryTags = useEntryStore(state => state.setEntryTags);
   const entries = useEntryStore(state => state.entries);
   const entriesFullyLoaded = useEntryStore(state => state.isFullyLoaded);
   const tags = useTagStore(state => state.tags);
@@ -248,6 +253,8 @@ export function SearchPage() {
   // 执行搜索
   const handleSearch = useCallback(async () => {
     if (todoMode) {
+      searchSeqRef.current += 1;
+      setHasMore(false);
       if (!keyword.trim()) {
         setTodoResults([]);
         return;
@@ -263,26 +270,58 @@ export function SearchPage() {
     }
 
     if (!keyword.trim() && selectedTagIds.length === 0 && filterStarred === undefined && filterHasAttachment === undefined && !timeFilter.preset) {
+      searchSeqRef.current += 1;
       setResults([]);
+      setHasMore(false);
       return;
     }
 
+    const seq = ++searchSeqRef.current;
     setIsSearching(true);
     try {
-      const searchResults = await search(keyword.trim(), {
+      // 多取 1 条用来判断「后面还有没有」，避免总数正好是 500 的倍数时多点一次
+      const rawResults = await search(keyword.trim(), {
         tagIds: selectedTagIds.length > 0 ? selectedTagIds : undefined,
         isStarred: filterStarred,
         hasAttachment: filterHasAttachment,
         // v2.10.0: 修改时间范围（近1/3/7天 或 自定义日期）
         ...resolveTimeRange(timeFilter),
-        // 大结果集只返回前 500 条，避免渲染/跨桥被 2 万条拖死
-        limit: SEARCH_RESULT_LIMIT,
+        // 大结果集先返回前 500 条，避免渲染/跨桥被 2 万条拖死；底部可继续加载
+        limit: SEARCH_PAGE_SIZE + 1,
       });
-      setResults(searchResults);
+      if (seq !== searchSeqRef.current) return;
+      setResults(rawResults.slice(0, SEARCH_PAGE_SIZE));
+      setHasMore(rawResults.length > SEARCH_PAGE_SIZE);
     } finally {
       setIsSearching(false);
     }
   }, [keyword, selectedTagIds, filterStarred, filterHasAttachment, timeFilter, search, todoMode, todoTimeFilter, searchTodos]);
+
+  // 继续加载下一批（语义与首屏搜索完全一致，只是换 offset）
+  const handleLoadMore = useCallback(async () => {
+    if (isLoadingMore || !hasMore) return;
+    const seq = searchSeqRef.current;
+    setIsLoadingMore(true);
+    try {
+      const rawPage = await search(keyword.trim(), {
+        tagIds: selectedTagIds.length > 0 ? selectedTagIds : undefined,
+        isStarred: filterStarred,
+        hasAttachment: filterHasAttachment,
+        ...resolveTimeRange(timeFilter),
+        limit: SEARCH_PAGE_SIZE + 1,
+        offset: results.length,
+      });
+      if (seq !== searchSeqRef.current) return;
+      const nextPage = rawPage.slice(0, SEARCH_PAGE_SIZE);
+      setResults(prev => {
+        const seen = new Set(prev.map(e => e.id));
+        return [...prev, ...nextPage.filter(e => !seen.has(e.id))];
+      });
+      setHasMore(rawPage.length > SEARCH_PAGE_SIZE);
+    } finally {
+      setIsLoadingMore(false);
+    }
+  }, [isLoadingMore, hasMore, search, keyword, selectedTagIds, filterStarred, filterHasAttachment, timeFilter, results.length]);
 
   // 防抖搜索
   useEffect(() => {
@@ -637,13 +676,14 @@ export function SearchPage() {
               </div>
             )
           ) : results.length > 0 ? (
-            <div className="sp-timeline">
-              {results.length >= SEARCH_RESULT_LIMIT && (
-                <div className="sp-limit-hint">
-                  匹配很多，先显示前 {SEARCH_RESULT_LIMIT} 条；加个关键词或标签再收窄。
-                </div>
-              )}
-              {groups.map(group => (
+            <>
+              <div className="sp-timeline">
+                {hasMore && (
+                  <div className="sp-limit-hint">
+                    匹配很多，已显示 {results.length} 条；点底部「加载更多」继续。
+                  </div>
+                )}
+                {groups.map(group => (
                 <section key={group.key} className="sp-group">
                   <h2 className="sp-group-title">{group.label}</h2>
                   {group.items.map((entry, i) => {
@@ -696,9 +736,19 @@ export function SearchPage() {
                       </div>
                     );
                   })}
-                </section>
-              ))}
-            </div>
+                  </section>
+                ))}
+              </div>
+              {hasMore && (
+                <button
+                  className="sp-load-more"
+                  onClick={handleLoadMore}
+                  disabled={isLoadingMore}
+                >
+                  {isLoadingMore ? '加载中…' : '加载更多'}
+                </button>
+              )}
+            </>
           ) : hasAnyCondition ? (
             <div className="s-empty">
               <b>{keyword ? `没找到「${keyword}」` : '这些条件下一片空白'}</b>
@@ -776,6 +826,7 @@ export function SearchPage() {
                     tags: tagIds.map(id => tags.find(t => t.id === id)).filter(Boolean) as Tag[],
                   };
                   setTagSelectorEntry(updatedEntry);
+                  setEntryTags(updatedEntry.id, updatedEntry.tags || []);
                   setResults(prev => prev.map(e => e.id === updatedEntry.id ? updatedEntry : e));
                 } catch (err) {
                   console.error('[SearchPage] 保存标签失败:', err);

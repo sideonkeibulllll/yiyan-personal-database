@@ -230,6 +230,7 @@ export function HomePage() {
   const modeTimerRef = useRef<ReturnType<typeof setTimeout>>();
   const navigate = useNavigate();
   const addEntry = useEntryStore(state => state.addEntry);
+  const setEntryTags = useEntryStore(state => state.setEntryTags);
   const addTagToEntry = useTagStore(state => state.addTagToEntry);
   const removeTagFromEntry = useTagStore(state => state.removeTagFromEntry);
   const getTagsByEntryId = useTagStore(state => state.getTagsByEntryId);
@@ -649,13 +650,19 @@ export function HomePage() {
         }
       }
 
+      // 同步 store 里的 tags 快照，随机页/搜索页的标签筛选不用等下次全量加载
+      const tagPool = useTagStore.getState().tags;
+      setEntryTags(
+        lastEntryId,
+        pendingTagIds.map(id => tagPool.find(t => t.id === id)).filter((t): t is NonNullable<typeof t> => !!t),
+      );
       setShowTagSelector(false);
       showToastMessage('标签已保存');
     } catch (err) {
       console.error('保存标签失败:', err);
       showToastMessage('保存失败');
     }
-  }, [lastEntryId, pendingTagIds, getTagsByEntryId, addTagToEntry, removeTagFromEntry, showToastMessage]);
+  }, [lastEntryId, pendingTagIds, getTagsByEntryId, addTagToEntry, removeTagFromEntry, setEntryTags, showToastMessage]);
 
   // 选择添加信息
   const handleAddInfo = useCallback(() => {

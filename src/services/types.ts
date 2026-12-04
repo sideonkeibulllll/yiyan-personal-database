@@ -38,6 +38,8 @@ export interface IDatabaseService {
     modifiedBefore?: number;
     /** 只返回前 N 条（排序后截断），用于搜索页/大结果集；不传则返回全部 */
     limit?: number;
+    /** 分页偏移（配合 limit 使用，用于搜索页「加载更多」） */
+    offset?: number;
   }): Promise<Entry[]>;
   getRecentEntries(limit: number): Promise<Entry[]>;
   /** 条目总数 + 正文字节数（数据管理仪表用，避免把全量正文读进 JS） */

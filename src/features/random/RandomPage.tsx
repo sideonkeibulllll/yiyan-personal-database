@@ -72,6 +72,7 @@ export function RandomPage() {
   const entries = useEntryStore(state => state.entries);
   const markAsUsed = useEntryStore(state => state.markAsUsed);
   const toggleStar = useEntryStore(state => state.toggleStar);
+  const setEntryTags = useEntryStore(state => state.setEntryTags);
   const tags = useTagStore(state => state.tags);
   const settings = useSettingsStore(state => state.settings);
   const cardsPerPage = settings.random?.cardsPerPage ?? 7;
@@ -798,6 +799,7 @@ export function RandomPage() {
                   // 更新本地状态
                   const updatedEntry = { ...tagSelectorEntry, tags: tagIds.map(id => tags.find(t => t.id === id)).filter(Boolean) as any };
                   setTagSelectorEntry(updatedEntry);
+                  setEntryTags(updatedEntry.id, updatedEntry.tags || []);
                   setCurrentEntries(prev => prev.map(e => e.id === updatedEntry.id ? updatedEntry : e));
                 } catch (err) {
                   console.error('保存标签失败:', err);

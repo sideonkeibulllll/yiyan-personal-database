@@ -363,7 +363,7 @@ class NativeDatabaseService implements IDatabaseService {
     });
   }
 
-  async searchEntries(keyword: string, options?: { tagIds?: string[]; isStarred?: boolean; hasAttachment?: boolean; modifiedAfter?: number; modifiedBefore?: number; limit?: number }): Promise<Entry[]> {
+  async searchEntries(keyword: string, options?: { tagIds?: string[]; isStarred?: boolean; hasAttachment?: boolean; modifiedAfter?: number; modifiedBefore?: number; limit?: number; offset?: number }): Promise<Entry[]> {
     if (!this.db) throw new Error('Database not initialized');
     let sql = 'SELECT DISTINCT e.* FROM entries e';
     const conditions: string[] = [];
@@ -408,8 +408,11 @@ class NativeDatabaseService implements IDatabaseService {
         { starred: e.isStarred, timestamp: e.updatedAt || e.createdAt },
       ));
     }
+    const offset = options?.offset !== undefined && options.offset > 0 ? options.offset : 0;
     if (options?.limit !== undefined && options.limit > 0) {
-      entries = entries.slice(0, options.limit);
+      entries = entries.slice(offset, offset + options.limit);
+    } else if (offset > 0) {
+      entries = entries.slice(offset);
     }
     if (entries.length === 0) return entries;
 

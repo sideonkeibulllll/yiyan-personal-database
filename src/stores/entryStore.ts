@@ -2,7 +2,7 @@
  * 条目状态管理
  */
 import { create } from 'zustand';
-import type { Entry } from '@/types';
+import type { Attachment, Entry, Tag } from '@/types';
 import { getDatabase } from '@/services/database';
 
 interface EntryStore {
@@ -22,8 +22,12 @@ interface EntryStore {
   deleteEntry: (id: string) => Promise<void>;
   toggleStar: (id: string) => Promise<void>;
   markAsUsed: (id: string) => Promise<void>;
+  /** 仅同步 store 里的附件列表（编辑页加/删图片后调用，不重复写库） */
+  setEntryAttachments: (id: string, attachments: Attachment[]) => void;
+  /** 仅同步 store 里的标签列表（就地打标签后调用，不重复写库） */
+  setEntryTags: (id: string, tags: Tag[]) => void;
   setCurrentEntry: (entry: Entry | null) => void;
-  search: (keyword: string, options?: { tagIds?: string[]; isStarred?: boolean; hasAttachment?: boolean; modifiedAfter?: number; modifiedBefore?: number; limit?: number }) => Promise<Entry[]>;
+  search: (keyword: string, options?: { tagIds?: string[]; isStarred?: boolean; hasAttachment?: boolean; modifiedAfter?: number; modifiedBefore?: number; limit?: number; offset?: number }) => Promise<Entry[]>;
   importEntries: (jsonText: string) => Promise<{ imported: number; skipped: number; total: number; errors: string[] }>;
 }
 
@@ -141,6 +145,20 @@ export const useEntryStore = create<EntryStore>((set, get) => ({
       currentEntry: state.currentEntry?.id === id ? { ...state.currentEntry, lastUsedAt: now, copyCount: newCount } : state.currentEntry,
     }));
   },
+
+  setEntryAttachments: (id, attachments) => set(state => ({
+    entries: state.entries.map(e => e.id === id ? { ...e, attachments } : e),
+    currentEntry: state.currentEntry?.id === id
+      ? { ...state.currentEntry, attachments }
+      : state.currentEntry,
+  })),
+
+  setEntryTags: (id, tags) => set(state => ({
+    entries: state.entries.map(e => e.id === id ? { ...e, tags } : e),
+    currentEntry: state.currentEntry?.id === id
+      ? { ...state.currentEntry, tags }
+      : state.currentEntry,
+  })),
 
   setCurrentEntry: (entry) => set({ currentEntry: entry }),
 

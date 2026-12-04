@@ -85,7 +85,7 @@ class WebDatabaseService implements IDatabaseService {
     return { count: entries.length, bytes };
   }
 
-  async searchEntries(keyword: string, options?: { tagIds?: string[]; isStarred?: boolean; hasAttachment?: boolean; modifiedAfter?: number; modifiedBefore?: number; limit?: number }): Promise<Entry[]> {
+  async searchEntries(keyword: string, options?: { tagIds?: string[]; isStarred?: boolean; hasAttachment?: boolean; modifiedAfter?: number; modifiedBefore?: number; limit?: number; offset?: number }): Promise<Entry[]> {
     let entries = this.getEntriesFromStorage();
     // 搜索词：空格分隔为多关键词（AND 语义），命中范围 = 正文 / 来源 / 补充
     const keywords = keyword ? splitKeywords(keyword) : [];
@@ -135,8 +135,11 @@ class WebDatabaseService implements IDatabaseService {
         { starred: e.isStarred, timestamp: e.updatedAt || e.createdAt },
       ));
     }
+    const offset = options?.offset !== undefined && options.offset > 0 ? options.offset : 0;
     if (options?.limit !== undefined && options.limit > 0) {
-      entries = entries.slice(0, options.limit);
+      entries = entries.slice(offset, offset + options.limit);
+    } else if (offset > 0) {
+      entries = entries.slice(offset);
     }
     return entries;
   }

@@ -119,6 +119,8 @@ export function EntryEditPage() {
   const loadTags = useTagStore(state => state.loadTags);
   const updateEntry = useEntryStore(state => state.updateEntry);
   const loadEntries = useEntryStore(state => state.loadEntries);
+  const setEntryAttachments = useEntryStore(state => state.setEntryAttachments);
+  const setEntryTagsInStore = useEntryStore(state => state.setEntryTags);
   const deleteEntry = useEntryStore(state => state.deleteEntry);
 
   // 纸面正文自动长高
@@ -262,12 +264,21 @@ export function EntryEditPage() {
         }
       }
 
+      // 同步 store 里的 tags 快照（含刚创建的新标签）
+      const tagPool = useTagStore.getState().tags;
+      setEntryTagsInStore(
+        id,
+        selectedTagIds
+          .map(tagId => tagPool.find(t => t.id === tagId))
+          .filter((t): t is NonNullable<typeof t> => !!t),
+      );
+
       navigate(-1);
     } catch (err) {
       console.error('保存失败:', err);
       setSaving(false);
     }
-  }, [entry, id, content, source, supplement, groupId, isStarred, selectedTagIds, entryTags, updateEntry, navigate, loadEntries]);
+  }, [entry, id, content, source, supplement, groupId, isStarred, selectedTagIds, entryTags, updateEntry, navigate, loadEntries, setEntryTagsInStore]);
 
   // 标签删除
   const handleRemoveTag = useCallback((tagId: string) => {
@@ -293,13 +304,15 @@ export function EntryEditPage() {
         const src = await readThumbAsSrc(saved.thumbPath);
         setThumbSrcs(prev => ({ ...prev, [saved.id]: src }));
       }
-      setAttachments(prev => [...prev, ...newAtts]);
+      const nextAttachments = [...attachments, ...newAtts];
+      setAttachments(nextAttachments);
+      if (id) setEntryAttachments(id, nextAttachments);
     } catch (err) {
       console.error('添加图片失败:', err);
     } finally {
       setIsPickingImage(false);
     }
-  }, [id, attachments.length]);
+  }, [id, attachments, setEntryAttachments]);
 
   // 删除单张图片
   const handleDeleteImage = useCallback(async (att: Attachment) => {
@@ -307,7 +320,9 @@ export function EntryEditPage() {
       const db = await getDatabase();
       await deleteAttachmentFiles(att);
       await db.deleteAttachment(att.id);
-      setAttachments(prev => prev.filter(a => a.id !== att.id));
+      const nextAttachments = attachments.filter(a => a.id !== att.id);
+      setAttachments(nextAttachments);
+      if (id) setEntryAttachments(id, nextAttachments);
       setThumbSrcs(prev => {
         const next = { ...prev };
         delete next[att.id];
@@ -316,7 +331,7 @@ export function EntryEditPage() {
     } catch (err) {
       console.error('删除图片失败:', err);
     }
-  }, []);
+  }, [attachments, id, setEntryAttachments]);
 
   // b.8: 智能标签 — AI 推荐标签
   const handleSmartTagSuggest = useCallback(async () => {
