@@ -134,10 +134,8 @@ export function LinkPage() {
     try {
       const db = await getDatabase();
       const count = settings.ai.connectionSuggestion?.recentEntryCount ?? 100;
-      const allEntries = await db.getAllEntries();
-      const recent = allEntries
-        .sort((a, b) => b.createdAt - a.createdAt)
-        .slice(0, count);
+      // 只要最近 N 条：直接 LIMIT，别为 100 条把整个库读进内存
+      const recent = await db.getRecentEntries(count);
       setRecentEntries(recent);
 
       // 构建提示词

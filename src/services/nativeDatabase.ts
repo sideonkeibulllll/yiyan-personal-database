@@ -10,6 +10,22 @@ import type { IDatabaseService, ChatSession } from './types';
 import { getSharedSQLiteConnection } from './sharedSQLite';
 import { splitKeywords, escapeLike, rankAndFilter, relevanceScore } from '@/utils/searchRank';
 
+/**
+ * 单条 SQL 的参数上限保护。
+ * SQLite < 3.32（老 Android）只有 999 个变量，这里按 400 切，给多参数语句留余量。
+ */
+const SQL_PARAM_CHUNK = 400;
+/** 小集合走 `IN (...)`，大集合直接全表读一次（避免几十次跨桥往返） */
+const IN_FILTER_THRESHOLD = 2000;
+/** 孤儿清理只跑一次（Electron 的 sql.js 默认不开外键） */
+const ORPHAN_CLEANUP_FLAG = 'yiyan_entry_orphan_cleanup_v1';
+
+function chunkArray<T>(list: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
+  return out;
+}
+
 class NativeDatabaseService implements IDatabaseService {
   private sqlite: SQLiteConnection;
   private db: SQLiteDBConnection | null = null;
@@ -40,6 +56,8 @@ class NativeDatabaseService implements IDatabaseService {
     await this.initConnection();
     await this.createTables();
     await this.migrateSchema();
+    await this.enableForeignKeys();
+    await this.cleanupOrphans();
     this.isInitialized = true;
   }
 
@@ -233,6 +251,44 @@ class NativeDatabaseService implements IDatabaseService {
     }
   }
 
+  /**
+   * SQLite 默认关闭外键；Android 插件 open 时会自动打开，但 Electron 的 sql.js 不会。
+   * 这里显式补一次，保证 ON DELETE CASCADE 在三端一致生效。
+   */
+  private async enableForeignKeys(): Promise<void> {
+    if (!this.db) return;
+    try {
+      await this.db.run('PRAGMA foreign_keys = ON');
+    } catch (err) {
+      console.warn('[NativeDatabase] enable foreign_keys failed:', err);
+    }
+  }
+
+  /**
+   * 一次性清理历史孤儿关联（Electron 旧版本删除条目/标签留下的）。
+   * 用 localStorage 旗标避免每次启动都扫全表；失败则不写旗标，下次再试。
+   */
+  private async cleanupOrphans(): Promise<void> {
+    if (!this.db) return;
+    try {
+      if (localStorage.getItem(ORPHAN_CLEANUP_FLAG) === '1') return;
+    } catch {
+      // localStorage 不可用就每次跑一遍（幂等）
+    }
+    try {
+      await this.db.execute(
+        `DELETE FROM entry_tags WHERE entry_id NOT IN (SELECT id FROM entries) OR tag_id NOT IN (SELECT id FROM tags);
+         DELETE FROM attachments WHERE entry_id NOT IN (SELECT id FROM entries);
+         DELETE FROM links WHERE source_id NOT IN (SELECT id FROM entries) OR target_id NOT IN (SELECT id FROM entries);`
+      );
+      try {
+        localStorage.setItem(ORPHAN_CLEANUP_FLAG, '1');
+      } catch { /* 忽略 */ }
+    } catch (err) {
+      console.warn('[NativeDatabase] cleanup orphan relations failed:', err);
+    }
+  }
+
   async createEntry(entry: Omit<Entry, 'tags'>): Promise<Entry> {
     if (!this.db) throw new Error('Database not initialized');
     const sql = `INSERT INTO entries (id, content, source, group_id, supplement, is_starred, created_at, updated_at, last_used_at, copy_count)
@@ -248,13 +304,10 @@ class NativeDatabaseService implements IDatabaseService {
   async getAllEntries(): Promise<Entry[]> {
     if (!this.db) throw new Error('Database not initialized');
     const result = await this.db.query('SELECT * FROM entries ORDER BY created_at DESC');
-    const tagsMap = await this.getTagsForEntries();
-    const entries: Entry[] = [];
-    if (result.values) {
-      for (const row of result.values) {
-        entries.push(this.rowToEntry(row, tagsMap.get(row.id as string) || []));
-      }
-    }
+    const entries = (result.values || []).map(row => this.rowToEntry(row, []));
+    if (entries.length === 0) return entries;
+    const tagsMap = await this.getTagsForEntries(entries.map(e => e.id));
+    for (const entry of entries) entry.tags = tagsMap.get(entry.id) || [];
     await this.fillAttachmentsForEntries(entries);
     return entries;
   }
@@ -285,11 +338,32 @@ class NativeDatabaseService implements IDatabaseService {
   }
 
   async deleteEntry(id: string): Promise<void> {
-    if (!this.db) throw new Error('Database not initialized');
-    await this.db.run('DELETE FROM entries WHERE id = ?', [id]);
+    await this.deleteEntries([id]);
   }
 
-  async searchEntries(keyword: string, options?: { tagIds?: string[]; isStarred?: boolean; hasAttachment?: boolean; modifiedAfter?: number; modifiedBefore?: number }): Promise<Entry[]> {
+  /**
+   * 批量删除条目 + 显式清理子表。
+   * 不依赖 SQLite 外键开关（Electron 的 sql.js 默认关闭），
+   * 按 300 一批切分，保证老 Android 的 999 参数上限也不会被击穿。
+   */
+  async deleteEntries(ids: string[]): Promise<void> {
+    if (!this.db) throw new Error('Database not initialized');
+    if (ids.length === 0) return;
+    await this.inTransaction(async () => {
+      for (const chunk of chunkArray(ids, 300)) {
+        const ph = chunk.map(() => '?').join(',');
+        await this.db!.run(`DELETE FROM entry_tags WHERE entry_id IN (${ph})`, chunk);
+        await this.db!.run(`DELETE FROM attachments WHERE entry_id IN (${ph})`, chunk);
+        await this.db!.run(
+          `DELETE FROM links WHERE source_id IN (${ph}) OR target_id IN (${ph})`,
+          [...chunk, ...chunk],
+        );
+        await this.db!.run(`DELETE FROM entries WHERE id IN (${ph})`, chunk);
+      }
+    });
+  }
+
+  async searchEntries(keyword: string, options?: { tagIds?: string[]; isStarred?: boolean; hasAttachment?: boolean; modifiedAfter?: number; modifiedBefore?: number; limit?: number }): Promise<Entry[]> {
     if (!this.db) throw new Error('Database not initialized');
     let sql = 'SELECT DISTINCT e.* FROM entries e';
     const conditions: string[] = [];
@@ -320,17 +394,11 @@ class NativeDatabaseService implements IDatabaseService {
     if (conditions.length > 0) sql += ' WHERE ' + conditions.join(' AND ');
     sql += ' ORDER BY e.created_at DESC';
     const result = await this.db.query(sql, values);
-    const tagsMap = await this.getTagsForEntries();
-    const entries: Entry[] = [];
-    if (result.values) {
-      for (const row of result.values) {
-        entries.push(this.rowToEntry(row, tagsMap.get(row.id as string) || []));
-      }
-    }
-    await this.fillAttachmentsForEntries(entries);
-    // 相关度排序（有搜索词时）：位置 / 次数 / 字段权重 + 星标与新鲜度微调
+    let entries = (result.values || []).map(row => this.rowToEntry(row, []));
+
+    // 先排序/截断，再补标签与附件：大结果集不再为前 500 条之外的数据付跨桥成本
     if (keywords.length > 0) {
-      return rankAndFilter(entries, e => relevanceScore(
+      entries = rankAndFilter(entries, e => relevanceScore(
         [
           { text: e.content, weight: 100 },
           { text: e.source, weight: 45 },
@@ -340,21 +408,38 @@ class NativeDatabaseService implements IDatabaseService {
         { starred: e.isStarred, timestamp: e.updatedAt || e.createdAt },
       ));
     }
+    if (options?.limit !== undefined && options.limit > 0) {
+      entries = entries.slice(0, options.limit);
+    }
+    if (entries.length === 0) return entries;
+
+    const tagsMap = await this.getTagsForEntries(entries.map(e => e.id));
+    for (const entry of entries) entry.tags = tagsMap.get(entry.id) || [];
+    await this.fillAttachmentsForEntries(entries);
     return entries;
   }
 
   async getRecentEntries(limit: number): Promise<Entry[]> {
     if (!this.db) throw new Error('Database not initialized');
     const result = await this.db.query('SELECT * FROM entries ORDER BY created_at DESC LIMIT ?', [limit]);
-    const tagsMap = await this.getTagsForEntries();
-    const entries: Entry[] = [];
-    if (result.values) {
-      for (const row of result.values) {
-        entries.push(this.rowToEntry(row, tagsMap.get(row.id as string) || []));
-      }
-    }
+    const entries = (result.values || []).map(row => this.rowToEntry(row, []));
+    if (entries.length === 0) return entries;
+    const tagsMap = await this.getTagsForEntries(entries.map(e => e.id));
+    for (const entry of entries) entry.tags = tagsMap.get(entry.id) || [];
     await this.fillAttachmentsForEntries(entries);
     return entries;
+  }
+
+  async getEntryStats(): Promise<{ count: number; bytes: number }> {
+    if (!this.db) throw new Error('Database not initialized');
+    const result = await this.db.query(
+      'SELECT COUNT(*) AS count, COALESCE(SUM(LENGTH(CAST(content AS BLOB))), 0) AS bytes FROM entries'
+    );
+    const row = result.values?.[0];
+    return {
+      count: Number(row?.count ?? 0),
+      bytes: Number(row?.bytes ?? 0),
+    };
   }
 
   async createTag(name: string, options?: { id?: string; isSmart?: boolean; searchCriteria?: { keyword?: string; tagIds?: string[]; isStarred?: boolean } }): Promise<Tag> {
@@ -400,25 +485,48 @@ class NativeDatabaseService implements IDatabaseService {
   }
 
   /**
-   * 批量获取多个条目的标签（一次全量查询 + 内存 join，消除 N+1）
-   * 不传 ids 时返回全部条目的标签映射
+   * 批量获取多个条目的标签。
+   * - 小集合：按 900 一批走 `WHERE et.entry_id IN (...)`，只为用到的条目付跨桥成本；
+   * - 大集合（≥2000）：退回一次全量 join + 内存过滤，避免几十次原生桥往返。
    */
   private async getTagsForEntries(ids?: string[]): Promise<Map<string, Tag[]>> {
     if (!this.db) throw new Error('Database not initialized');
     const map = new Map<string, Tag[]>();
-    const filter = ids && ids.length > 0 ? new Set(ids) : null;
-    const result = await this.db.query(
-      'SELECT et.entry_id, t.id AS tag_id, t.name, t.created_at FROM entry_tags et JOIN tags t ON t.id = et.tag_id'
-    );
-    if (result.values) {
-      for (const row of result.values) {
+    if (ids && ids.length === 0) return map;
+
+    const appendRows = (rows: Record<string, unknown>[] | undefined, filter: Set<string> | null) => {
+      for (const row of rows || []) {
         const entryId = row.entry_id as string;
         if (filter && !filter.has(entryId)) continue;
-        const tag: Tag = { id: row.tag_id as string, name: row.name as string, createdAt: row.created_at as number };
+        const tag: Tag = {
+          id: row.tag_id as string,
+          name: row.name as string,
+          createdAt: row.created_at as number,
+        };
         const list = map.get(entryId) || [];
         list.push(tag);
         map.set(entryId, list);
       }
+    };
+
+    if (!ids || ids.length >= IN_FILTER_THRESHOLD) {
+      const result = await this.db.query(
+        'SELECT et.entry_id, t.id AS tag_id, t.name, t.created_at FROM entry_tags et JOIN tags t ON t.id = et.tag_id'
+      );
+      appendRows(result.values, ids ? new Set(ids) : null);
+      return map;
+    }
+
+    // 900 一批：老 Android 的 999 参数上限也安全
+    for (const chunk of chunkArray(ids, 900)) {
+      const placeholders = chunk.map(() => '?').join(',');
+      const result = await this.db.query(
+        `SELECT et.entry_id, t.id AS tag_id, t.name, t.created_at
+         FROM entry_tags et JOIN tags t ON t.id = et.tag_id
+         WHERE et.entry_id IN (${placeholders})`,
+        chunk,
+      );
+      appendRows(result.values, null);
     }
     return map;
   }
@@ -435,7 +543,11 @@ class NativeDatabaseService implements IDatabaseService {
 
   async deleteTag(tagId: string): Promise<void> {
     if (!this.db) throw new Error('Database not initialized');
-    await this.db.run('DELETE FROM tags WHERE id = ?', [tagId]);
+    await this.inTransaction(async () => {
+      // 先清关联，再删标签：Electron 没开外键时也不会留孤儿
+      await this.db!.run('DELETE FROM entry_tags WHERE tag_id = ?', [tagId]);
+      await this.db!.run('DELETE FROM tags WHERE id = ?', [tagId]);
+    });
   }
 
   async renameTag(tagId: string, newName: string): Promise<void> {
@@ -507,7 +619,11 @@ class NativeDatabaseService implements IDatabaseService {
 
   async deleteGroup(groupId: string): Promise<void> {
     if (!this.db) throw new Error('Database not initialized');
-    await this.db.run('DELETE FROM groups WHERE id = ?', [groupId]);
+    await this.inTransaction(async () => {
+      // 组没有外键，删组前先把条目的 group_id 清空，避免悬空引用
+      await this.db!.run('UPDATE entries SET group_id = NULL WHERE group_id = ?', [groupId]);
+      await this.db!.run('DELETE FROM groups WHERE id = ?', [groupId]);
+    });
   }
 
   async getEntriesByTagId(tagId: string): Promise<Entry[]> {
@@ -516,13 +632,10 @@ class NativeDatabaseService implements IDatabaseService {
       'SELECT DISTINCT e.* FROM entries e JOIN entry_tags et ON e.id = et.entry_id WHERE et.tag_id = ? ORDER BY e.created_at DESC',
       [tagId]
     );
-    const tagsMap = await this.getTagsForEntries();
-    const entries: Entry[] = [];
-    if (result.values) {
-      for (const row of result.values) {
-        entries.push(this.rowToEntry(row, tagsMap.get(row.id as string) || []));
-      }
-    }
+    const entries = (result.values || []).map(row => this.rowToEntry(row, []));
+    if (entries.length === 0) return entries;
+    const tagsMap = await this.getTagsForEntries(entries.map(e => e.id));
+    for (const entry of entries) entry.tags = tagsMap.get(entry.id) || [];
     await this.fillAttachmentsForEntries(entries);
     return entries;
   }
@@ -533,15 +646,104 @@ class NativeDatabaseService implements IDatabaseService {
       'SELECT * FROM entries WHERE group_id = ? ORDER BY created_at DESC',
       [groupId]
     );
-    const tagsMap = await this.getTagsForEntries();
-    const entries: Entry[] = [];
-    if (result.values) {
-      for (const row of result.values) {
-        entries.push(this.rowToEntry(row, tagsMap.get(row.id as string) || []));
-      }
-    }
+    const entries = (result.values || []).map(row => this.rowToEntry(row, []));
+    if (entries.length === 0) return entries;
+    const tagsMap = await this.getTagsForEntries(entries.map(e => e.id));
+    for (const entry of entries) entry.tags = tagsMap.get(entry.id) || [];
     await this.fillAttachmentsForEntries(entries);
     return entries;
+  }
+
+  async getTagCounts(): Promise<Map<string, number>> {
+    if (!this.db) throw new Error('Database not initialized');
+    const result = await this.db.query(
+      'SELECT tag_id, COUNT(*) AS count FROM entry_tags GROUP BY tag_id'
+    );
+    const counts = new Map<string, number>();
+    for (const row of result.values || []) {
+      counts.set(row.tag_id as string, Number(row.count));
+    }
+    return counts;
+  }
+
+  async getGroupCounts(): Promise<Map<string, number>> {
+    if (!this.db) throw new Error('Database not initialized');
+    const result = await this.db.query(
+      'SELECT group_id, COUNT(*) AS count FROM entries WHERE group_id IS NOT NULL GROUP BY group_id'
+    );
+    const counts = new Map<string, number>();
+    for (const row of result.values || []) {
+      counts.set(row.group_id as string, Number(row.count));
+    }
+    return counts;
+  }
+
+  async getEntryIdsByTagId(tagId: string): Promise<string[]> {
+    if (!this.db) throw new Error('Database not initialized');
+    const result = await this.db.query(
+      'SELECT entry_id FROM entry_tags WHERE tag_id = ?',
+      [tagId]
+    );
+    return (result.values || []).map(row => row.entry_id as string);
+  }
+
+  async addTagsToEntries(entryIds: string[], tagId: string): Promise<void> {
+    if (!this.db) throw new Error('Database not initialized');
+    if (entryIds.length === 0) return;
+    await this.inTransaction(async () => {
+      for (const chunk of chunkArray(entryIds, SQL_PARAM_CHUNK)) {
+        const ph = chunk.map(() => '?').join(',');
+        await this.db!.run(
+          `INSERT OR IGNORE INTO entry_tags (entry_id, tag_id)
+           SELECT id, ? FROM entries WHERE id IN (${ph})`,
+          [tagId, ...chunk],
+        );
+      }
+    });
+  }
+
+  async removeTagFromEntries(entryIds: string[], tagId: string): Promise<void> {
+    if (!this.db) throw new Error('Database not initialized');
+    if (entryIds.length === 0) return;
+    await this.inTransaction(async () => {
+      for (const chunk of chunkArray(entryIds, SQL_PARAM_CHUNK)) {
+        const ph = chunk.map(() => '?').join(',');
+        await this.db!.run(
+          `DELETE FROM entry_tags WHERE tag_id = ? AND entry_id IN (${ph})`,
+          [tagId, ...chunk],
+        );
+      }
+    });
+  }
+
+  async setGroupForEntries(entryIds: string[], groupId: string | null): Promise<void> {
+    if (!this.db) throw new Error('Database not initialized');
+    if (entryIds.length === 0) return;
+    const now = Date.now();
+    await this.inTransaction(async () => {
+      for (const chunk of chunkArray(entryIds, SQL_PARAM_CHUNK)) {
+        const ph = chunk.map(() => '?').join(',');
+        await this.db!.run(
+          `UPDATE entries SET group_id = ?, updated_at = ? WHERE id IN (${ph})`,
+          [groupId, now, ...chunk],
+        );
+      }
+    });
+  }
+
+  private async inTransaction<T>(fn: () => Promise<T>): Promise<T> {
+    if (!this.db) throw new Error('Database not initialized');
+    await this.db.run('BEGIN TRANSACTION');
+    try {
+      const result = await fn();
+      await this.db.run('COMMIT');
+      return result;
+    } catch (err) {
+      try {
+        await this.db.run('ROLLBACK');
+      } catch { /* 忽略回滚失败 */ }
+      throw err;
+    }
   }
 
   async getAllContentHashes(): Promise<Set<string>> {
@@ -666,24 +868,40 @@ class NativeDatabaseService implements IDatabaseService {
     };
   }
 
-  /** 批量为 entries 填充 attachments（避免 N+1 查询） */
+  /**
+   * 批量为 entries 填充 attachments（避免 N+1 查询）。
+   * 小集合按 900 一批 `IN`；大集合（≥2000）一次读全表再按 id 分配，
+   * 既绕开 SQLite 变量上限，也避免 2 万条时拆成几十次原生桥往返。
+   */
   private async fillAttachmentsForEntries(entries: Entry[]): Promise<void> {
     if (!this.db || entries.length === 0) return;
     const ids = entries.map(e => e.id);
-    const placeholders = ids.map(() => '?').join(',');
-    const result = await this.db.query(
-      `SELECT * FROM attachments WHERE entry_id IN (${placeholders}) ORDER BY sort_order ASC, created_at ASC`,
-      ids
-    );
     const map = new Map<string, Attachment[]>();
-    if (result.values) {
-      for (const row of result.values) {
+    const appendRows = (rows: Record<string, unknown>[] | undefined) => {
+      for (const row of rows || []) {
         const att = this.rowToAttachment(row);
         const list = map.get(att.entryId) || [];
         list.push(att);
         map.set(att.entryId, list);
       }
+    };
+
+    if (ids.length >= IN_FILTER_THRESHOLD) {
+      const result = await this.db.query(
+        'SELECT * FROM attachments ORDER BY sort_order ASC, created_at ASC'
+      );
+      appendRows(result.values);
+    } else {
+      for (const chunk of chunkArray(ids, 900)) {
+        const placeholders = chunk.map(() => '?').join(',');
+        const result = await this.db.query(
+          `SELECT * FROM attachments WHERE entry_id IN (${placeholders}) ORDER BY sort_order ASC, created_at ASC`,
+          chunk,
+        );
+        appendRows(result.values);
+      }
     }
+
     for (const e of entries) {
       e.attachments = map.get(e.id) || [];
     }
@@ -713,6 +931,30 @@ class NativeDatabaseService implements IDatabaseService {
     return result.values.map(row => this.rowToAttachment(row));
   }
 
+  async getAttachmentsByEntryIds(entryIds: string[]): Promise<Attachment[]> {
+    if (!this.db) throw new Error('Database not initialized');
+    if (entryIds.length === 0) return [];
+    const out: Attachment[] = [];
+    if (entryIds.length >= IN_FILTER_THRESHOLD) {
+      const result = await this.db.query('SELECT * FROM attachments ORDER BY created_at ASC', []);
+      const wanted = new Set(entryIds);
+      for (const row of result.values || []) {
+        const att = this.rowToAttachment(row);
+        if (wanted.has(att.entryId)) out.push(att);
+      }
+      return out;
+    }
+    for (const chunk of chunkArray(entryIds, 900)) {
+      const placeholders = chunk.map(() => '?').join(',');
+      const result = await this.db.query(
+        `SELECT * FROM attachments WHERE entry_id IN (${placeholders}) ORDER BY created_at ASC`,
+        chunk,
+      );
+      for (const row of result.values || []) out.push(this.rowToAttachment(row));
+    }
+    return out;
+  }
+
   async getAllAttachments(): Promise<Attachment[]> {
     if (!this.db) throw new Error('Database not initialized');
     const result = await this.db.query('SELECT * FROM attachments ORDER BY created_at ASC', []);
@@ -735,12 +977,14 @@ class NativeDatabaseService implements IDatabaseService {
     if (attachmentIds.length !== sortOrder.length) {
       throw new Error('attachmentIds 和 sortOrder 长度不一致');
     }
-    for (let i = 0; i < attachmentIds.length; i++) {
-      await this.db.run(
-        'UPDATE attachments SET sort_order = ? WHERE id = ?',
-        [sortOrder[i], attachmentIds[i]]
-      );
-    }
+    await this.inTransaction(async () => {
+      for (let i = 0; i < attachmentIds.length; i++) {
+        await this.db!.run(
+          'UPDATE attachments SET sort_order = ? WHERE id = ?',
+          [sortOrder[i], attachmentIds[i]]
+        );
+      }
+    });
   }
 }
 

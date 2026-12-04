@@ -104,6 +104,8 @@ export function TagManagePage() {
   const handleConfirmDelete = useCallback(async (tagId: string) => {
     await removeTag(tagId);
     setShowDeleteConfirm(null);
+    // 条目的 tags 是 store 里的快照，删完标签后刷新一次，计数/筛选不会留旧标签
+    await useEntryStore.getState().loadEntries();
   }, [removeTag]);
 
   // 合并标签：将 sourceTag 上的所有条目引用转移到 targetTag，然后删除 sourceTag
@@ -113,17 +115,16 @@ export function TagManagePage() {
     try {
       const { getDatabase } = await import('@/services/database');
       const db = await getDatabase();
-      // 获取源标签下所有条目
-      const sourceEntries = await db.getEntriesByTagId(sourceTagId);
-      for (const entry of sourceEntries) {
-        const currentTagIds = (entry.tags || []).map((t: any) => t.id);
-        if (!currentTagIds.includes(targetTagId)) {
-          await db.addTagToEntry(entry.id, targetTagId);
-        }
-        await db.removeTagFromEntry(entry.id, sourceTagId);
+      // 只取 id，批量写：原来逐条两次原生桥往返，热门标签合并要跑几千次
+      const entryIds = await db.getEntryIdsByTagId(sourceTagId);
+      if (entryIds.length > 0) {
+        await db.addTagsToEntries(entryIds, targetTagId);
+        await db.removeTagFromEntries(entryIds, sourceTagId);
       }
       // 删除源标签
       await removeTag(sourceTagId);
+      // 条目 store 里的 tags 快照同步刷新
+      await useEntryStore.getState().loadEntries();
       // 重置状态
       setMergeMode(false);
       setSourceTagId(null);

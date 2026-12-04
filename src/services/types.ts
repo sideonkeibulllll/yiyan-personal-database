@@ -28,8 +28,20 @@ export interface IDatabaseService {
   getEntryById(id: string): Promise<Entry | null>;
   updateEntry(id: string, updates: Partial<Entry>): Promise<void>;
   deleteEntry(id: string): Promise<void>;
-  searchEntries(keyword: string, options?: { tagIds?: string[]; isStarred?: boolean; hasAttachment?: boolean; modifiedAfter?: number; modifiedBefore?: number }): Promise<Entry[]>;
+  /** 批量删除条目并显式清理关联表（不依赖 SQLite 外键开关） */
+  deleteEntries(ids: string[]): Promise<void>;
+  searchEntries(keyword: string, options?: {
+    tagIds?: string[];
+    isStarred?: boolean;
+    hasAttachment?: boolean;
+    modifiedAfter?: number;
+    modifiedBefore?: number;
+    /** 只返回前 N 条（排序后截断），用于搜索页/大结果集；不传则返回全部 */
+    limit?: number;
+  }): Promise<Entry[]>;
   getRecentEntries(limit: number): Promise<Entry[]>;
+  /** 条目总数 + 正文字节数（数据管理仪表用，避免把全量正文读进 JS） */
+  getEntryStats(): Promise<{ count: number; bytes: number }>;
 
   // 标签操作
   createTag(name: string, options?: { id?: string; isSmart?: boolean; searchCriteria?: { keyword?: string; tagIds?: string[]; isStarred?: boolean; hasAttachment?: boolean } }): Promise<Tag>;
@@ -39,6 +51,18 @@ export interface IDatabaseService {
   removeTagFromEntry(entryId: string, tagId: string): Promise<void>;
   deleteTag(tagId: string): Promise<void>;
   renameTag(tagId: string, newName: string): Promise<void>;
+  /** 每个标签下的条目数（一次 GROUP BY，替代逐标签全量查询） */
+  getTagCounts(): Promise<Map<string, number>>;
+  /** 每个分组下的条目数 */
+  getGroupCounts(): Promise<Map<string, number>>;
+  /** 某标签下的条目 id（合并标签用，不读正文/标签/附件） */
+  getEntryIdsByTagId(tagId: string): Promise<string[]>;
+  /** 批量给条目加同一个标签 */
+  addTagsToEntries(entryIds: string[], tagId: string): Promise<void>;
+  /** 批量从条目移除同一个标签 */
+  removeTagFromEntries(entryIds: string[], tagId: string): Promise<void>;
+  /** 批量设置条目分组（null = 清空分组） */
+  setGroupForEntries(entryIds: string[], groupId: string | null): Promise<void>;
 
   // 连线操作
   createLink(sourceId: string, targetId: string, description?: string, options?: { id?: string }): Promise<Link>;
@@ -57,6 +81,8 @@ export interface IDatabaseService {
   // id 可选传入：导入/同步场景下复用源设备 id，便于跨设备按需拉取原图
   addAttachment(attachment: Omit<Attachment, 'id'> & { id?: string }): Promise<Attachment>;
   getAttachmentsByEntryId(entryId: string): Promise<Attachment[]>;
+  /** 批量取多个条目的附件（删除条目时清理文件用） */
+  getAttachmentsByEntryIds(entryIds: string[]): Promise<Attachment[]>;
   getAllAttachments(): Promise<Attachment[]>;
   deleteAttachment(attachmentId: string): Promise<void>;
   deleteAttachmentsByEntryId(entryId: string): Promise<void>;

@@ -230,11 +230,8 @@ export function ChatPage() {
     if (enabled) {
       const count = settings.ai.recentPickerCount ?? 30;
       const db = await getDatabase();
-      const allEntries = await db.getAllEntries();
-      const recentIds = allEntries
-        .sort((a, b) => b.createdAt - a.createdAt)
-        .slice(0, count)
-        .map(e => e.id);
+      // 最近 N 条直接走 LIMIT 查询
+      const recentIds = (await db.getRecentEntries(count)).map(e => e.id);
       setPickerSelectedIds(new Set(recentIds));
     } else {
       setPickerSelectedIds(new Set());

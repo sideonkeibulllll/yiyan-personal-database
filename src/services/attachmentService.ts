@@ -17,6 +17,7 @@ import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from './filesystemAdapter';
 import { isElectron } from './electronAdapter';
 import { mirrorChatImageToDocuments } from './chatMediaExport';
+import { getDatabase } from './database';
 import type { Attachment } from '@/types';
 
 /** 选中的图片（未压缩的原始 base64，不含 data: 前缀） */
@@ -614,6 +615,21 @@ export async function deleteAttachmentFiles(att: Attachment): Promise<void> {
     );
   }
   await Promise.all(tasks);
+}
+
+/**
+ * 批量删除条目：先把附件文件删掉，再让数据层清条目 + 关联表。
+ * 数据管理页的批量删除走这里，避免「记录没了、图片还留在磁盘」。
+ */
+export async function deleteEntriesWithFiles(entryIds: string[]): Promise<void> {
+  if (entryIds.length === 0) return;
+  const db = await getDatabase();
+  const attachments = await db.getAttachmentsByEntryIds(entryIds);
+  // 文件删除按 4 个一批，避免一次开太多原生文件句柄
+  for (let i = 0; i < attachments.length; i += 4) {
+    await Promise.all(attachments.slice(i, i + 4).map(deleteAttachmentFiles));
+  }
+  await db.deleteEntries(entryIds);
 }
 
 /* ============================================================

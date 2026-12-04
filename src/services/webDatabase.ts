@@ -63,15 +63,29 @@ class WebDatabaseService implements IDatabaseService {
   }
 
   async deleteEntry(id: string): Promise<void> {
-    const entries = this.getEntriesFromStorage();
-    const filtered = entries.filter(e => e.id !== id);
-    this.saveEntriesToStorage(filtered);
-    // 级联删除附件记录
-    const attachments = this.getAttachmentsFromStorage();
-    this.saveAttachmentsToStorage(attachments.filter(a => a.entryId !== id));
+    await this.deleteEntries([id]);
   }
 
-  async searchEntries(keyword: string, options?: { tagIds?: string[]; isStarred?: boolean; hasAttachment?: boolean; modifiedAfter?: number; modifiedBefore?: number }): Promise<Entry[]> {
+  async deleteEntries(ids: string[]): Promise<void> {
+    if (ids.length === 0) return;
+    const wanted = new Set(ids);
+    this.saveEntriesToStorage(this.getEntriesFromStorage().filter(e => !wanted.has(e.id)));
+    this.saveAttachmentsToStorage(
+      this.getAttachmentsFromStorage().filter(a => !wanted.has(a.entryId))
+    );
+    this.saveLinksToStorage(
+      this.getLinksFromStorage().filter(l => !wanted.has(l.sourceId) && !wanted.has(l.targetId))
+    );
+  }
+
+  async getEntryStats(): Promise<{ count: number; bytes: number }> {
+    const entries = this.getEntriesFromStorage();
+    let bytes = 0;
+    for (const entry of entries) bytes += new Blob([entry.content || '']).size;
+    return { count: entries.length, bytes };
+  }
+
+  async searchEntries(keyword: string, options?: { tagIds?: string[]; isStarred?: boolean; hasAttachment?: boolean; modifiedAfter?: number; modifiedBefore?: number; limit?: number }): Promise<Entry[]> {
     let entries = this.getEntriesFromStorage();
     // 搜索词：空格分隔为多关键词（AND 语义），命中范围 = 正文 / 来源 / 补充
     const keywords = keyword ? splitKeywords(keyword) : [];
@@ -111,7 +125,7 @@ class WebDatabaseService implements IDatabaseService {
 
     // 相关度排序（有搜索词时）：位置 / 次数 / 字段权重 + 星标与新鲜度微调
     if (keywords.length > 0) {
-      return rankAndFilter(entries, e => relevanceScore(
+      entries = rankAndFilter(entries, e => relevanceScore(
         [
           { text: e.content, weight: 100 },
           { text: e.source, weight: 45 },
@@ -120,6 +134,9 @@ class WebDatabaseService implements IDatabaseService {
         keywords,
         { starred: e.isStarred, timestamp: e.updatedAt || e.createdAt },
       ));
+    }
+    if (options?.limit !== undefined && options.limit > 0) {
+      entries = entries.slice(0, options.limit);
     }
     return entries;
   }
@@ -144,6 +161,12 @@ class WebDatabaseService implements IDatabaseService {
     return this.getAttachmentsFromStorage()
       .filter(a => a.entryId === entryId)
       .sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt - b.createdAt);
+  }
+
+  async getAttachmentsByEntryIds(entryIds: string[]): Promise<Attachment[]> {
+    if (entryIds.length === 0) return [];
+    const wanted = new Set(entryIds);
+    return this.getAttachmentsFromStorage().filter(a => wanted.has(a.entryId));
   }
 
   async getAllAttachments(): Promise<Attachment[]> {
@@ -244,6 +267,70 @@ class WebDatabaseService implements IDatabaseService {
     this.saveEntriesToStorage(entries);
   }
 
+  async getTagCounts(): Promise<Map<string, number>> {
+    const counts = new Map<string, number>();
+    for (const entry of this.getEntriesFromStorage()) {
+      for (const tag of entry.tags || []) {
+        counts.set(tag.id, (counts.get(tag.id) || 0) + 1);
+      }
+    }
+    return counts;
+  }
+
+  async getGroupCounts(): Promise<Map<string, number>> {
+    const counts = new Map<string, number>();
+    for (const entry of this.getEntriesFromStorage()) {
+      if (entry.groupId) counts.set(entry.groupId, (counts.get(entry.groupId) || 0) + 1);
+    }
+    return counts;
+  }
+
+  async getEntryIdsByTagId(tagId: string): Promise<string[]> {
+    return this.getEntriesFromStorage()
+      .filter(e => e.tags?.some(t => t.id === tagId))
+      .map(e => e.id);
+  }
+
+  async addTagsToEntries(entryIds: string[], tagId: string): Promise<void> {
+    if (entryIds.length === 0) return;
+    const wanted = new Set(entryIds);
+    const tags = this.getTagsFromStorage();
+    const tag = tags.find(t => t.id === tagId);
+    if (!tag) return;
+    const entries = this.getEntriesFromStorage();
+    for (const entry of entries) {
+      if (!wanted.has(entry.id)) continue;
+      if (!entry.tags?.some(t => t.id === tagId)) {
+        entry.tags = [...(entry.tags || []), tag];
+      }
+    }
+    this.saveEntriesToStorage(entries);
+  }
+
+  async removeTagFromEntries(entryIds: string[], tagId: string): Promise<void> {
+    if (entryIds.length === 0) return;
+    const wanted = new Set(entryIds);
+    const entries = this.getEntriesFromStorage();
+    for (const entry of entries) {
+      if (!wanted.has(entry.id)) continue;
+      entry.tags = entry.tags?.filter(t => t.id !== tagId) || [];
+    }
+    this.saveEntriesToStorage(entries);
+  }
+
+  async setGroupForEntries(entryIds: string[], groupId: string | null): Promise<void> {
+    if (entryIds.length === 0) return;
+    const wanted = new Set(entryIds);
+    const now = Date.now();
+    const entries = this.getEntriesFromStorage();
+    for (const entry of entries) {
+      if (!wanted.has(entry.id)) continue;
+      entry.groupId = groupId ?? undefined;
+      entry.updatedAt = now;
+    }
+    this.saveEntriesToStorage(entries);
+  }
+
   async renameTag(tagId: string, newName: string): Promise<void> {
     const tags = this.getTagsFromStorage();
     const tag = tags.find(t => t.id === tagId);
@@ -322,8 +409,16 @@ class WebDatabaseService implements IDatabaseService {
 
   async deleteGroup(groupId: string): Promise<void> {
     const groups = this.getGroupsFromStorage();
-    const filtered = groups.filter(g => g.id !== groupId);
-    this.saveGroupsToStorage(filtered);
+    this.saveGroupsToStorage(groups.filter(g => g.id !== groupId));
+    const entries = this.getEntriesFromStorage();
+    let changed = false;
+    for (const entry of entries) {
+      if (entry.groupId === groupId) {
+        entry.groupId = undefined;
+        changed = true;
+      }
+    }
+    if (changed) this.saveEntriesToStorage(entries);
   }
 
   async getEntriesByTagId(tagId: string): Promise<Entry[]> {

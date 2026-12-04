@@ -89,6 +89,13 @@
   flex-direction: column;
 }
 
+/* 虚拟列表：行高必须与 FileManagerWindow.tsx 的 FM_ROW_HEIGHT 保持一致 */
+.fm-list--virtual .fm-list-item {
+  height: 56px;
+  min-height: 0;
+  box-sizing: border-box;
+}
+
 .fm-list-item {
   display: flex;
   align-items: center;

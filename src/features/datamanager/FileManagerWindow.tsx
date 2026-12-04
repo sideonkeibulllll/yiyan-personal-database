@@ -7,8 +7,15 @@ import type { Entry } from '@/types';
 import type { WindowState, PathSegment, ListItem, SortBy } from './types';
 import { getDatabase } from '@/services/database';
 import { readThumbAsSrc } from '@/services/attachmentService';
+import { useEntryStore } from '@/stores/entryStore';
 import { ImageViewer } from '@/components/ImageViewer/ImageViewer';
 import './FileManagerWindow.css';
+
+/** 虚拟列表：固定行高（与 CSS 的 --fm-row-height 一致） */
+const FM_ROW_HEIGHT = 56;
+const FM_OVERSCAN = 8;
+/** 超过这个条数才启用虚拟化，短列表保持原样 */
+const FM_VIRTUAL_THRESHOLD = 80;
 
 interface FileManagerWindowProps {
   side: 'left' | 'right';
@@ -67,6 +74,10 @@ export function FileManagerWindow({
   const [multiSelectMode, setMultiSelectMode] = useState(false);
   const [viewerImages, setViewerImages] = useState<string[] | null>(null);
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // 虚拟列表状态
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(480);
 
   // 点击附件小按钮：读取该条目的所有附件缩略图，打开浏览模式
   const handleAttachmentView = useCallback(async (e: React.MouseEvent, entryId: string) => {
@@ -93,30 +104,30 @@ export function FileManagerWindow({
       if (isRoot) {
         // 根路径：显示文件夹列表
         if (mode === 'tags') {
-          const tags = await db.getAllTags();
-          const allEntries = await db.getAllEntries();
+          // 一次 GROUP BY 拿全部计数，不再为每个标签扫一遍全量条目
+          const [tags, counts] = await Promise.all([db.getAllTags(), db.getTagCounts()]);
           const list: ListItem[] = tags.map(tag => ({
             id: tag.id,
             type: 'folder',
             title: tag.name,
             subtitle: '标签',
-            meta: `${allEntries.filter(e => e.tags?.some(t => t.id === tag.id)).length} 条`,
+            meta: `${counts.get(tag.id) ?? 0} 条`,
           }));
           setItems(sortItems(list, state.sortBy));
         } else if (mode === 'groups') {
-          const groups = await db.getAllGroups();
-          const allEntries = await db.getAllEntries();
+          const [groups, counts] = await Promise.all([db.getAllGroups(), db.getGroupCounts()]);
           const list: ListItem[] = groups.map(group => ({
             id: group.id,
             type: 'folder',
             title: group.name,
             subtitle: '组',
-            meta: `${allEntries.filter(e => e.groupId === group.id).length} 条`,
+            meta: `${counts.get(group.id) ?? 0} 条`,
           }));
           setItems(sortItems(list, state.sortBy));
         } else {
-          // 数据模式根路径直接显示所有条目
-          const entries = await db.getAllEntries();
+          // 数据模式根路径直接显示所有条目：优先用 store 已加载的，避免重复全量读库
+          const cached = useEntryStore.getState().entries;
+          const entries = cached.length > 0 ? cached : await db.getAllEntries();
           setItems(entriesToItems(entries, state.sortBy));
         }
       } else {
@@ -140,6 +151,24 @@ export function FileManagerWindow({
   useEffect(() => {
     loadItems();
   }, [loadItems]);
+
+  // 路径/排序/刷新变化时回到顶部
+  useEffect(() => {
+    setScrollTop(0);
+    scrollRef.current?.scrollTo({ top: 0 });
+  }, [state.path, state.sortBy, state.refreshKey]);
+
+  // 视口高度变化（软键盘、窗口缩放）时重新计算窗口
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const update = () => setViewportHeight(el.clientHeight || 480);
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   // 重置多选模式当路径变化
   useEffect(() => {
@@ -192,6 +221,16 @@ export function FileManagerWindow({
     window.dispatchEvent(event);
   };
 
+  // 虚拟列表窗口：只渲染视口内 + 少量缓冲的行
+  const virtual = items.length > FM_VIRTUAL_THRESHOLD;
+  const startIndex = virtual
+    ? Math.max(0, Math.floor(scrollTop / FM_ROW_HEIGHT) - FM_OVERSCAN)
+    : 0;
+  const endIndex = virtual
+    ? Math.min(items.length, Math.ceil((scrollTop + viewportHeight) / FM_ROW_HEIGHT) + FM_OVERSCAN)
+    : items.length;
+  const visibleItems = virtual ? items.slice(startIndex, endIndex) : items;
+
   return (
     <div className={`fm-window ${isActive ? 'active' : ''} ${side}`}>
       {/* 32px 拖拽条：三个圆点 + 路径，给窗口一个「窗口」身份 */}
@@ -209,7 +248,11 @@ export function FileManagerWindow({
           <button className="fm-multi-exit" onClick={handleExitMultiSelect}><XSvg /> 退出多选</button>
         )}
       </div>
-      <div className="fm-window-content">
+      <div
+        className="fm-window-content"
+        ref={scrollRef}
+        onScroll={e => setScrollTop(e.currentTarget.scrollTop)}
+      >
         {loading ? (
           <div className="fm-loading"><i />读取中</div>
         ) : items.length === 0 ? (
@@ -218,8 +261,14 @@ export function FileManagerWindow({
             <span>换一层看看，或者长按窗口里的文件夹新建。</span>
           </div>
         ) : (
-          <ul className="fm-list">
-            {items.map(item => {
+          <ul
+            className={`fm-list${virtual ? ' fm-list--virtual' : ''}`}
+            style={virtual ? {
+              paddingTop: startIndex * FM_ROW_HEIGHT,
+              paddingBottom: (items.length - endIndex) * FM_ROW_HEIGHT,
+            } : undefined}
+          >
+            {visibleItems.map(item => {
               const isSelected = state.selectedIds.has(item.id);
               return (
                 <li

@@ -129,6 +129,9 @@ function groupEntriesByTime(list: Entry[]): TimeGroup[] {
   ].filter(g => g.items.length > 0);
 }
 
+/** 单次搜索最多展示多少条：先挡住大结果集的渲染与跨桥，再提示用户收窄条件 */
+const SEARCH_RESULT_LIMIT = 500;
+
 export function SearchPage() {
   const [keyword, setKeyword] = useState('');
   const [results, setResults] = useState<Entry[]>([]);
@@ -170,6 +173,7 @@ export function SearchPage() {
   const inputRef = useRef<HTMLInputElement>(null);
   const search = useEntryStore(state => state.search);
   const markAsUsed = useEntryStore(state => state.markAsUsed);
+  const entries = useEntryStore(state => state.entries);
   const tags = useTagStore(state => state.tags);
   const searchTodos = useTodoStore(state => state.searchTodos);
 
@@ -178,27 +182,22 @@ export function SearchPage() {
     inputRef.current?.focus();
   }, []);
 
-  // 修复7：加载关联标签推荐 — 找出拥有该标签的数据还链接了哪些其他标签
-  const loadLinkedTags = useCallback(async (tagId: string) => {
+  // 修复7：加载关联标签推荐 — 直接扫 store 里的条目，不再点一次标签查一次库
+  const loadLinkedTags = useCallback((tagId: string) => {
     try {
-      const db = await getDatabase();
-      const entriesWithTag = await db.getEntriesByTagId(tagId);
+      const tagById = new Map(tags.map(tag => [tag.id, tag]));
       const linkedTagCount = new Map<string, number>();
 
-      for (const entry of entriesWithTag) {
-        if (entry.tags) {
-          for (const tag of entry.tags) {
-            if (tag.id !== tagId) {
-              linkedTagCount.set(tag.id, (linkedTagCount.get(tag.id) || 0) + 1);
-            }
-          }
+      for (const entry of entries) {
+        if (!entry.tags?.some(t => t.id === tagId)) continue;
+        for (const tag of entry.tags) {
+          if (tag.id === tagId) continue;
+          linkedTagCount.set(tag.id, (linkedTagCount.get(tag.id) || 0) + 1);
         }
       }
 
-      // 获取关联标签的完整信息并按数量排序
-      const allTags = await db.getAllTags();
       const linked = Array.from(linkedTagCount.entries())
-        .map(([id, count]) => ({ tag: allTags.find(t => t.id === id)!, count }))
+        .map(([id, count]) => ({ tag: tagById.get(id)!, count }))
         .filter(item => item.tag)
         .sort((a, b) => b.count - a.count);
 
@@ -207,7 +206,7 @@ export function SearchPage() {
       console.error('加载关联标签失败:', err);
       setLinkedTags([]);
     }
-  }, []);
+  }, [entries, tags]);
 
   // 修复7：标签搜索 — 关键字匹配标签
   const handleTagSearch = useCallback(async (kw: string) => {
@@ -270,6 +269,8 @@ export function SearchPage() {
         hasAttachment: filterHasAttachment,
         // v2.10.0: 修改时间范围（近1/3/7天 或 自定义日期）
         ...resolveTimeRange(timeFilter),
+        // 大结果集只返回前 500 条，避免渲染/跨桥被 2 万条拖死
+        limit: SEARCH_RESULT_LIMIT,
       });
       setResults(searchResults);
     } finally {
@@ -631,6 +632,11 @@ export function SearchPage() {
             )
           ) : results.length > 0 ? (
             <div className="sp-timeline">
+              {results.length >= SEARCH_RESULT_LIMIT && (
+                <div className="sp-limit-hint">
+                  匹配很多，先显示前 {SEARCH_RESULT_LIMIT} 条；加个关键词或标签再收窄。
+                </div>
+              )}
               {groups.map(group => (
                 <section key={group.key} className="sp-group">
                   <h2 className="sp-group-title">{group.label}</h2>

@@ -91,9 +91,12 @@ export async function readCoverDataUrl(
  */
 export async function loadWorkCovers(works: WorkInfo[]): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
-  await Promise.all(works.map(async work => {
-    const url = await readCoverDataUrl(work.name, work.cover, work.coverSize);
-    if (url) out[work.name] = url;
-  }));
+  // 封面读盘按 4 个一批：作品多 + 封面大时，一次性 Promise.all 会把内存顶起来
+  for (let i = 0; i < works.length; i += 4) {
+    await Promise.all(works.slice(i, i + 4).map(async work => {
+      const url = await readCoverDataUrl(work.name, work.cover, work.coverSize);
+      if (url) out[work.name] = url;
+    }));
+  }
   return out;
 }

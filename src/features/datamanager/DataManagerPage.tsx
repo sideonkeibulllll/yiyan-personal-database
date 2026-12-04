@@ -5,6 +5,7 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getDatabase } from '@/services/database';
+import { deleteEntriesWithFiles } from '@/services/attachmentService';
 import { useEntryStore } from '@/stores/entryStore';
 import { useTagStore } from '@/stores/tagStore';
 import { incrementalImport } from '@/utils/import';
@@ -71,17 +72,18 @@ export function DataManagerPage() {
     void (async () => {
       try {
         const db = await getDatabase();
-        const [entries, tags, groups] = await Promise.all([
-          db.getAllEntries(),
+        const [entryStats, tags, groups] = await Promise.all([
+          db.getEntryStats(),
           db.getAllTags(),
           db.getAllGroups(),
         ]);
         if (cancelled) return;
-        const bytes = entries.reduce(
-          (sum, entry) => sum + (entry.content ? new Blob([entry.content]).size : 0),
-          0,
-        );
-        setStats({ entries: entries.length, tags: tags.length, groups: groups.length, bytes });
+        setStats({
+          entries: entryStats.count,
+          tags: tags.length,
+          groups: groups.length,
+          bytes: entryStats.bytes,
+        });
       } catch {
         /* 统计失败不影响浏览 */
       }
@@ -308,12 +310,11 @@ export function DataManagerPage() {
       const db = await getDatabase();
       const targetFolderId = targetWindow.path[targetWindow.path.length - 1].id;
 
-      for (const entryId of selectedIds) {
-        if (targetWindow.mode === 'tags') {
-          await db.addTagToEntry(entryId, targetFolderId);
-        } else if (targetWindow.mode === 'groups') {
-          await db.updateEntry(entryId, { groupId: targetFolderId });
-        }
+      const ids = Array.from(selectedIds);
+      if (targetWindow.mode === 'tags') {
+        await db.addTagsToEntries(ids, targetFolderId);
+      } else if (targetWindow.mode === 'groups') {
+        await db.setGroupForEntries(ids, targetFolderId);
       }
 
       const action = targetWindow.mode === 'tags' ? '添加标签' : '修改分组';
@@ -355,19 +356,18 @@ export function DataManagerPage() {
       const targetFolderId = targetWindow.path[targetWindow.path.length - 1].id;
       const sourceFolderId = sourceWindow.path.length >= 2 ? sourceWindow.path[sourceWindow.path.length - 1].id : null;
 
-      for (const entryId of selectedIds) {
-        // 移除当前窗口路径对应的属性
-        if (sourceWindow.mode === 'tags' && sourceFolderId) {
-          await db.removeTagFromEntry(entryId, sourceFolderId);
-        } else if (sourceWindow.mode === 'groups' && sourceFolderId) {
-          await db.updateEntry(entryId, { groupId: undefined });
-        }
-        // 添加目标窗口路径对应的属性
-        if (targetWindow.mode === 'tags') {
-          await db.addTagToEntry(entryId, targetFolderId);
-        } else if (targetWindow.mode === 'groups') {
-          await db.updateEntry(entryId, { groupId: targetFolderId });
-        }
+      const ids = Array.from(selectedIds);
+      // 移除当前窗口路径对应的属性
+      if (sourceWindow.mode === 'tags' && sourceFolderId) {
+        await db.removeTagFromEntries(ids, sourceFolderId);
+      } else if (sourceWindow.mode === 'groups' && sourceFolderId) {
+        await db.setGroupForEntries(ids, null);
+      }
+      // 添加目标窗口路径对应的属性
+      if (targetWindow.mode === 'tags') {
+        await db.addTagsToEntries(ids, targetFolderId);
+      } else if (targetWindow.mode === 'groups') {
+        await db.setGroupForEntries(ids, targetFolderId);
       }
 
       showToast(`已移动 ${selectedIds.size} 条到另一窗口`);
@@ -497,12 +497,11 @@ export function DataManagerPage() {
       const db = await getDatabase();
       const targetFolderId = targetWindow.path[targetWindow.path.length - 1].id;
 
-      for (const entryId of ids) {
-        if (targetWindow.mode === 'tags') {
-          await db.addTagToEntry(entryId, targetFolderId);
-        } else if (targetWindow.mode === 'groups') {
-          await db.updateEntry(entryId, { groupId: targetFolderId });
-        }
+      const idList = Array.from(ids);
+      if (targetWindow.mode === 'tags') {
+        await db.addTagsToEntries(idList, targetFolderId);
+      } else if (targetWindow.mode === 'groups') {
+        await db.setGroupForEntries(idList, targetFolderId);
       }
 
       const action = targetWindow.mode === 'tags' ? '添加标签' : '修改分组';
@@ -555,18 +554,16 @@ export function DataManagerPage() {
       const targetFolderId = targetPath[targetPath.length - 1].id;
       const sourceFolderId = sourcePath.length >= 2 ? sourcePath[sourcePath.length - 1].id : null;
 
-      for (const entryId of ids) {
-        if (sourceWindow.mode === 'tags' && sourceFolderId) {
-          await db.removeTagFromEntry(entryId, sourceFolderId);
-        }
-        if (sourceWindow.mode === 'groups' && sourceFolderId) {
-          await db.updateEntry(entryId, { groupId: undefined });
-        }
-        if (targetWindow.mode === 'tags') {
-          await db.addTagToEntry(entryId, targetFolderId);
-        } else if (targetWindow.mode === 'groups') {
-          await db.updateEntry(entryId, { groupId: targetFolderId });
-        }
+      const idList = Array.from(ids);
+      if (sourceWindow.mode === 'tags' && sourceFolderId) {
+        await db.removeTagFromEntries(idList, sourceFolderId);
+      } else if (sourceWindow.mode === 'groups' && sourceFolderId) {
+        await db.setGroupForEntries(idList, null);
+      }
+      if (targetWindow.mode === 'tags') {
+        await db.addTagsToEntries(idList, targetFolderId);
+      } else if (targetWindow.mode === 'groups') {
+        await db.setGroupForEntries(idList, targetFolderId);
       }
 
       showToast(`已移动 ${ids.size} 条到另一窗口`);
@@ -606,9 +603,7 @@ export function DataManagerPage() {
           setShowActionMenu(false);
           return;
         }
-        for (const entryId of ids) {
-          await db.deleteEntry(entryId);
-        }
+        await deleteEntriesWithFiles(Array.from(ids));
         showToast(`已删除 ${ids.size} 条条目`);
       } else if (sourceWindow.mode === 'tags' && sourceFolderId) {
         // 标签模式：移除标签
@@ -616,9 +611,7 @@ export function DataManagerPage() {
           setShowActionMenu(false);
           return;
         }
-        for (const entryId of ids) {
-          await db.removeTagFromEntry(entryId, sourceFolderId);
-        }
+        await db.removeTagFromEntries(Array.from(ids), sourceFolderId);
         showToast(`已移除 ${ids.size} 条条目的标签`);
       } else if (sourceWindow.mode === 'groups' && sourceFolderId) {
         // 组模式：清除 groupId
@@ -626,9 +619,7 @@ export function DataManagerPage() {
           setShowActionMenu(false);
           return;
         }
-        for (const entryId of ids) {
-          await db.updateEntry(entryId, { groupId: undefined });
-        }
+        await db.setGroupForEntries(Array.from(ids), null);
         showToast(`已移除 ${ids.size} 条条目的组归属`);
       }
 

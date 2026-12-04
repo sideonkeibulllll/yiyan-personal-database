@@ -1361,14 +1361,18 @@ export async function executeToolCall(
           const searched = await db.searchEntries(query, {
             isStarred: isStarred,
           });
-          results = results.length > 0
-            ? results.filter(e => searched.some(s => s.id === e.id))
-            : searched;
+          if (results.length > 0) {
+            // 用 Set 求交集：原来 searched.some(...) 在两边都大时是 O(N×M)
+            const searchedIds = new Set(searched.map(s => s.id));
+            results = results.filter(e => searchedIds.has(e.id));
+          } else {
+            results = searched;
+          }
         } else if (isStarred !== undefined) {
-          const all = await db.getAllEntries();
+          const starred = await db.searchEntries('', { isStarred });
           results = results.length > 0
             ? results.filter(e => e.isStarred === isStarred)
-            : all.filter(e => e.isStarred === isStarred);
+            : starred;
         }
 
         // 按标签筛选
@@ -1376,12 +1380,17 @@ export async function executeToolCall(
           const allTags = await db.getAllTags();
           const tagIds = tagNames.map(name => allTags.find(t => t.name === name)?.id).filter(Boolean) as string[];
           if (tagIds.length > 0) {
-            const taggedEntries = new Set<string>();
-            for (const tagId of tagIds) {
-              const entries = await db.getEntriesByTagId(tagId);
-              entries.forEach(e => taggedEntries.add(e.id));
+            if (results.length === 0) {
+              // 只有标签条件时，直接按标签查；原实现会得到空结果
+              results = await db.searchEntries('', { tagIds });
+            } else {
+              // 只取 id 做交集，不读正文/标签/附件
+              const taggedIds = new Set<string>();
+              for (const tagId of tagIds) {
+                for (const id of await db.getEntryIdsByTagId(tagId)) taggedIds.add(id);
+              }
+              results = results.filter(e => taggedIds.has(e.id));
             }
-            results = results.filter(e => taggedEntries.has(e.id));
           }
         }
 
@@ -1414,12 +1423,13 @@ export async function executeToolCall(
       }
 
       case 'list_tags': {
-        const allTags = await db.getAllTags();
-        const counts: { id: string; name: string; count: number }[] = [];
-        for (const tag of allTags) {
-          const entries = await db.getEntriesByTagId(tag.id);
-          counts.push({ id: tag.id, name: tag.name, count: entries.length });
-        }
+        // 一次 GROUP BY 拿全部计数；原实现是「每个标签一次全量条目查询」
+        const [allTags, countMap] = await Promise.all([db.getAllTags(), db.getTagCounts()]);
+        const counts = allTags.map(tag => ({
+          id: tag.id,
+          name: tag.name,
+          count: countMap.get(tag.id) ?? 0,
+        }));
         counts.sort((a, b) => b.count - a.count);
         return {
           success: true,
