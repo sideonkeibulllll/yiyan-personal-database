@@ -49,12 +49,14 @@ export interface WorkInfo {
   cover: string | null;
   /** 封面来源：manifest=mod.json 声明，file=约定文件名，null=没声明 */
   coverSource: 'manifest' | 'file' | null;
+  /** 封面图字节数（list 顺手带的，别为它多读一次）；无封面时为 null */
+  coverSize: number | null;
 }
 
 /** 约定封面文件名（根目录或 assets/ 下） */
 const CONVENTIONAL_COVER_RE = /^(?:assets\/)?cover\.(?:jpe?g|png|webp)$/i;
 
-/** 从文件清单里挑约定封面（v4.2.1：给 listWorks / extractWorkCover 共用） */
+/** 从文件清单里挑约定封面（v4.2.1：listWorks 用它填 cover / coverSize） */
 export function findConventionalCover(paths: string[]): string | null {
   return paths.find(path => CONVENTIONAL_COVER_RE.test(path)) ?? null;
 }
@@ -255,6 +257,8 @@ async function writeRaw(name: string, rel: string, base64: string): Promise<void
     directory: Directory.Data,
     recursive: true,
   });
+  // 任何写入（含 AI 工具的 write_file / 导入包）都要让列表缓存作废
+  invalidateWorksCache();
 }
 
 // ===== 列表 =====
@@ -291,8 +295,31 @@ export async function listWorkFiles(rawName: string): Promise<WorkFile[]> {
   return out.sort((a, b) => a.path.localeCompare(b.path));
 }
 
-/** 列出全部作品（按修改时间倒序，新改的排前面） */
-export async function listWorks(): Promise<WorkInfo[]> {
+/**
+ * listWorks 结果缓存（2026-12-04）
+ *
+ * 「打开列表 ≠ 打开文件」：反复进出「文件与作品」不该重复深走目录。
+ * 41MB / 9 作品的场景下，一次重扫约 300~600ms —— Android 每个 readdir
+ * 都是一次原生桥往返，而 listWorkFiles 是串行递归，耗时正比于目录数。
+ * 写盘 / 删除 / 改名 / 迁移都会 invalidateWorksCache()，同端内不会读到旧结构；
+ * TTL 只是给「别的进程动了文件」兜底。
+ */
+const WORKS_CACHE_TTL = 5 * 60_000;
+let worksCacheVersion = 0;
+let worksCache: { version: number; at: number; data: WorkInfo[] } | null = null;
+
+/** 缓存令牌：封面 data URL 缓存靠它判断自己是否过期 */
+export function worksCacheToken(): number {
+  return worksCacheVersion;
+}
+
+function invalidateWorksCache(): void {
+  worksCacheVersion += 1;
+  worksCache = null;
+}
+
+/** 真正扫盘：递归走每个作品的目录 + 读一次 mod.json */
+async function computeWorks(): Promise<WorkInfo[]> {
   let entries: Array<{ name: string; type?: string }> = [];
   // mkdir 必须单独吞错：web 端对已存在目录会抛，混进同一个 try 会让 readdir 永远走不到
   try {
@@ -320,6 +347,9 @@ export async function listWorks(): Promise<WorkInfo[]> {
       // v4.2.1：清单声明的封面色必须真的在文件里（用户可能删了图），否则退到约定名
       const declared = manifest?.cover && paths.includes(manifest.cover) ? manifest.cover : null;
       const conventional = declared ? null : findConventionalCover(paths);
+      const cover = declared ?? conventional;
+      // 顺手把封面体积带出来：列表页据此挡掉超大图，避免为判断大小再读一次目录
+      const coverSize = cover ? (files.find(f => f.path === cover)?.size ?? null) : null;
       out.push({
         name: base,
         entry: pickEntry(paths, manifest?.entry),
@@ -327,8 +357,9 @@ export async function listWorks(): Promise<WorkInfo[]> {
         size: files.reduce((sum, f) => sum + f.size, 0),
         mtime: files.reduce((max, f) => Math.max(max, f.mtime), 0),
         fileCount: files.length,
-        cover: declared ?? conventional,
+        cover,
         coverSource: declared ? 'manifest' : (conventional ? 'file' : null),
+        coverSize,
       });
     } else {
       // 容错：works/ 下散落的旧式单文件，也包装成单文件作品展示
@@ -341,10 +372,28 @@ export async function listWorks(): Promise<WorkInfo[]> {
         fileCount: 1,
         cover: null,
         coverSource: null,
+        coverSize: null,
       });
     }
   }
   return out.sort((a, b) => (b.mtime || 0) - (a.mtime || 0) || a.name.localeCompare(b.name));
+}
+
+/**
+ * 列出全部作品（按修改时间倒序，新改的排前面）。
+ * 走内存缓存，写操作会自增令牌让缓存作废 —— 详见上面的 WORKS_CACHE_TTL 注释。
+ */
+export async function listWorks(): Promise<WorkInfo[]> {
+  if (worksCache && worksCache.version === worksCacheVersion && Date.now() - worksCache.at < WORKS_CACHE_TTL) {
+    return worksCache.data.slice();
+  }
+  const startVersion = worksCacheVersion;
+  const data = await computeWorks();
+  // 扫盘期间若有写入，这份结果已经旧了：存进去会被当成新缓存，宁可丢掉
+  if (startVersion === worksCacheVersion) {
+    worksCache = { version: startVersion, at: Date.now(), data };
+  }
+  return data.slice();
 }
 
 export async function workExists(rawName: string): Promise<boolean> {
@@ -461,9 +510,15 @@ export async function deleteWorkFile(rawName: string, rel: string): Promise<void
   } catch {
     /* 已不存在就算了 */
   }
+  invalidateWorksCache();
 }
 
 // ===== 作品生命周期 =====
+//
+// ⚠️ 缓存失效规则：`writeRaw` / `deleteWorkFile` 各自会调 invalidateWorksCache()，
+// 所以「经过它们」的写路径都是自动覆盖的。但目录级操作（rmdir）、直接调 Filesystem
+// 的地方绕过了这两个函数 —— 那种路径必须在函数末尾自己补一次（下面 deleteWork /
+// migrateLegacyFlatFiles 就是这么补的）。新增写路径时先问一句：它经过 writeRaw 吗？
 
 /** 新建作品（默认建入口文件） */
 export async function createWork(rawName: string, entryFile?: string, content = ''): Promise<string> {
@@ -471,6 +526,7 @@ export async function createWork(rawName: string, entryFile?: string, content = 
   await ensureWorkDir(name);
   const entry = sanitizeRelPath(entryFile || 'index.html');
   await writeWorkText(name, entry, content, { reason: 'system' });
+  invalidateWorksCache();
   return name;
 }
 
@@ -491,6 +547,8 @@ export async function renameWork(rawOld: string, rawNew: string): Promise<string
   } catch {
     /* 资产迁移失败不拦改名 */
   }
+  // 改名是结构变化：作品名（缓存键）整体换了，显式失效一次最稳
+  invalidateWorksCache();
   return to;
 }
 
@@ -510,6 +568,7 @@ export async function duplicateWork(rawName: string): Promise<string> {
     const raw = await readRaw(name, file.path);
     if (raw !== null) await writeRaw(candidate, file.path, raw);
   }
+  invalidateWorksCache();
   return candidate;
 }
 
@@ -550,6 +609,8 @@ export async function deleteWork(rawName: string): Promise<void> {
   } catch {
     /* ignore */
   }
+  // 上面那条 rmdir / deleteFile 是目录级删除，不经过 deleteWorkFile，必须自己补失效
+  invalidateWorksCache();
 }
 
 /** 重名自动加序号（导入用）：`demo.html` → `demo.html-2` */
@@ -605,6 +666,8 @@ export async function migrateLegacyFlatFiles(): Promise<number> {
     }
   }
   localStorage.setItem(MIGRATED_FLAG, '1');
+  // 迁移会新建作品文件夹（writeRaw 已失效），这里再兜一次：整个结构都变了
+  if (migrated > 0) invalidateWorksCache();
   return migrated;
 }
 

@@ -1,16 +1,20 @@
 /**
- * 作品封面提取（v4.2.0 起三级优先）
+ * 作品封面加载（2026-12-04 收敛为「只读一张图」）
  *
- * 优先级（越靠前越「显式」）：
- *   1. `mod.json` 的 `cover` 字段 —— 平台/UI/AI 都能写，**完全不用动 html**
- *   2. 入口 html `<head>` 里的 `<meta name="cover" content="cover.jpg">`（v3.8.0 老约定）
- *   3. 约定文件名 `cover.jpg / cover.png / cover.webp`（根目录或 assets/ 下）
+ * 封面来源只认两条**不用读正文**的通道：
+ *   1. `mod.json` 的 `cover` 字段 —— 平台 / UI / AI 都能写，完全不用动 html
+ *   2. 约定文件名 `cover.jpg / cover.png / cover.webp`（根目录或 assets/ 下）
  *
- * 为什么加第 1 条：v3.8.0 只有第 2 条，导致「加个封面」= 重写整份 html；
- * 而且 build_catalog 生成的目录页作品会把 cover 写进 mod.json，列表页却读不到。
- * 现在 mod.json 是主通道，meta 是兼容通道。
+ * 两者都由 `listWorks()` 扫盘时顺手算好了（`cover` + `coverSize`），
+ * 所以列表页在这里**只需要读那一张图**。
+ *
+ * 为什么砍掉 v3.8.0 的老通道（入口 html 的 `<meta name="cover">`）：
+ * 它要为此把整份入口 html 读出来（还得跨原生桥搬一次全量 base64），只为抠一个属性；
+ * 而「打开列表 ≠ 打开文件」，列表页不该碰正文。老作品的 meta 由 MCP 的 `set_cover`
+ * 一次性固化进 mod.json，代码里不留兼容分支。
+ * （AI 工具 `list_works` 的 `with_cover_meta` 仍会自己读 html 探测，那是显式请求，另算。）
  */
-import { findConventionalCover, isImagePath, listWorkFiles, readWorkBinary, readWorkManifest, readWorkText, sanitizeRelPath } from '@/services/workLibrary';
+import { isImagePath, readWorkBinary, sanitizeRelPath, worksCacheToken, type WorkInfo } from '@/services/workLibrary';
 
 const EXT_MIME: Record<string, string> = {
   png: 'image/png',
@@ -22,7 +26,21 @@ const EXT_MIME: Record<string, string> = {
   bmp: 'image/bmp',
 };
 
-/** 从 html 文本里抠 meta name="cover" 的 content（兼容属性顺序颠倒） */
+/**
+ * 列表页封面加载上限（2 MB）。
+ * 超过就不在列表解码 —— 防的是「有人拿 4000px 长截图当封面」，
+ * 那种图一张解码就是几十 MB 位图，比读盘更致命。详情页不受此限制。
+ */
+export const COVER_LIST_MAX_BYTES = 2 * 1024 * 1024;
+
+/** 封面 data URL 缓存：键 `<作品>/<封面路径>`，令牌变了（有写入）就整批作废 */
+interface CoverCacheEntry {
+  token: number;
+  dataUrl: string;
+}
+const coverCache = new Map<string, CoverCacheEntry>();
+
+/** 从 html 文本里抠 meta name="cover" 的 content（AI 工具的 with_cover_meta 用；列表页不用） */
 export function parseCoverMeta(html: string): string | null {
   const re = /<meta\b[^>]*?(?:name=["']cover["'][^>]*?content=["']([^"']+)["']|content=["']([^"']+)["'][^>]*?name=["']cover["'])[^>]*?>/i;
   const m = html.match(re);
@@ -30,58 +48,52 @@ export function parseCoverMeta(html: string): string | null {
   return value ? value.trim() : null;
 }
 
-/** 约定文件名交给 workLibrary 的 findConventionalCover 判定（与列表页同一套规则，v4.2.1） */
-
 async function toDataUrl(workName: string, rel: string): Promise<string | null> {
   if (!isImagePath(rel)) return null;
-  const path = sanitizeRelPath(rel);
-  const base64 = await readWorkBinary(workName, path);
+  const base64 = await readWorkBinary(workName, rel);
   if (!base64) return null;
-  const ext = (path.split('.').pop() || '').toLowerCase();
+  const ext = (rel.split('.').pop() || '').toLowerCase();
   const mime = EXT_MIME[ext] ?? 'image/png';
   return `data:${mime};base64,${base64}`;
 }
 
 /**
- * 提取作品封面 → dataURL（无封面 / 不是 html 作品 / 图缺失都返回 null）。
+ * 读一个作品的封面 → data URL（无封面 / 图缺失 / 超上限都返回 null）。
+ *
+ * @param coverBytes `listWorks` 带出来的封面字节数；传了就先做体积判断，省一次读盘
  */
-export async function extractWorkCover(workName: string, entryPath: string | null): Promise<string | null> {
-  // 1) 清单声明（AI set_cover / UI「设为封面」写的就是它）
-  try {
-    const manifest = await readWorkManifest(workName);
-    if (manifest?.cover) {
-      const hit = await toDataUrl(workName, manifest.cover);
-      if (hit) return hit;
-    }
-  } catch {
-    /* 清单坏了继续走下一条 */
-  }
+export async function readCoverDataUrl(
+  workName: string,
+  coverPath: string | null,
+  coverBytes?: number | null,
+): Promise<string | null> {
+  if (!coverPath || !isImagePath(coverPath)) return null;
+  if (typeof coverBytes === 'number' && coverBytes > COVER_LIST_MAX_BYTES) return null;
 
-  // 2) 入口 html 里的 meta（v3.8.0 兼容通道）
-  if (entryPath && /\.html?$/i.test(entryPath)) {
-    try {
-      const entry = await readWorkText(workName, entryPath);
-      const rel = entry ? parseCoverMeta(entry.text) : null;
-      if (rel) {
-        const hit = await toDataUrl(workName, rel);
-        if (hit) return hit;
-      }
-    } catch {
-      /* 继续走第 3 条 */
-    }
-  }
+  const rel = sanitizeRelPath(coverPath);
+  const key = `${workName}/${rel}`;
+  const token = worksCacheToken();
+  const cached = coverCache.get(key);
+  if (cached && cached.token === token) return cached.dataUrl;
 
-  // 3) 约定文件名兜底（只在这一步才列目录，常见路径省一次 readdir）
-  try {
-    const paths = (await listWorkFiles(workName)).map(file => file.path);
-    const conventional = findConventionalCover(paths);
-    if (conventional) {
-      const hit = await toDataUrl(workName, conventional);
-      if (hit) return hit;
-    }
-  } catch {
-    /* ignore */
+  const dataUrl = await toDataUrl(workName, rel);
+  if (!dataUrl) return null;
+  // 读图期间若有写入，令牌已变：这份数据不缓存，避免拿旧图当新图
+  if (token === worksCacheToken() && dataUrl.length <= COVER_LIST_MAX_BYTES * 1.4) {
+    coverCache.set(key, { token, dataUrl });
   }
+  return dataUrl;
+}
 
-  return null;
+/**
+ * 列表页批量取封面：只读封面那一张图，不碰入口 html、不重复扫目录。
+ * 拿不到封面的作品不出现在结果里（卡片走 fallback 图标）。
+ */
+export async function loadWorkCovers(works: WorkInfo[]): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  await Promise.all(works.map(async work => {
+    const url = await readCoverDataUrl(work.name, work.cover, work.coverSize);
+    if (url) out[work.name] = url;
+  }));
+  return out;
 }

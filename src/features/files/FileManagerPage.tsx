@@ -39,7 +39,7 @@ import {
   updateFileMeta,
   type FileMeta,
 } from '@/services/fileAssets';
-import { extractWorkCover } from '@/utils/workCover';
+import { loadWorkCovers } from '@/utils/workCover';
 import { bytesToBase64 } from '@/services/traeImage';
 import { describeBundleResult, importBundle, looksLikeZip } from '@/services/workBundle';
 import { localDateKey } from '@/utils/localDate';
@@ -141,11 +141,9 @@ export function FileManagerPage({ embedded = false }: FileManagerPageProps) {
     try {
       await migrateLegacyFlatFiles();
       const [list, meta] = await Promise.all([listWorks(), getMetaMap()]);
-      const covers: Record<string, string> = {};
-      await Promise.all(list.map(async item => {
-        const cover = await extractWorkCover(item.name, item.entry);
-        if (cover) covers[item.name] = cover;
-      }));
+      // 「打开列表 ≠ 打开文件」：这里只加载作品信息 + 一张封面，入口 html 一律不读。
+      // 单次进入的原生 IO ≈ 1 遍目录扫描（首次）/ 0 次（会话缓存命中）+ 每个作品 1 张封面。
+      const covers = await loadWorkCovers(list);
       setWorks(list);
       setMetaMap(meta);
       setCoverMap(covers);
