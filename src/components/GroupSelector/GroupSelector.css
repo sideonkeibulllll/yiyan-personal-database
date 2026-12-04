@@ -74,7 +74,7 @@
 }
 
 .group-item.selected .group-icon {
-  color: var(--color-copper-primary);
+  color: var(--color-accent-primary);
 }
 
 .group-name {
@@ -85,7 +85,7 @@
 }
 
 .group-check {
-  color: var(--color-copper-primary);
+  color: var(--color-accent-primary);
   font-weight: 600;
 }
 
@@ -125,7 +125,7 @@
 .create-trigger .btn-icon {
   display: flex;
   align-items: center;
-  color: var(--color-copper-primary);
+  color: var(--color-accent-primary);
 }
 
 .create-form {

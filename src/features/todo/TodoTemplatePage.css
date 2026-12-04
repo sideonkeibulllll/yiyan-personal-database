@@ -19,12 +19,12 @@
 
 .tp-bar {
   flex: 0 0 auto;
-  height: calc(44px + var(--safe-top));
+  height: calc(var(--bar-h) + var(--safe-top));
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 0 8px;
+  padding: 0 var(--bar-pad-x);
   padding-top: var(--safe-top);
 }
 
@@ -49,7 +49,7 @@
 
 .tp-bar-title {
   min-width: 0;
-  font-size: 14px;
+  font-size: var(--text-md);
   font-weight: 550;
   letter-spacing: 0.02em;
   color: var(--color-text-primary);
@@ -65,7 +65,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: flex-end;
-  font-size: 14px;
+  font-size: var(--text-md);
   font-weight: 600;
   color: var(--color-accent-primary);
   cursor: pointer;
@@ -136,7 +136,7 @@
 .tp-card-name {
   flex: 1;
   min-width: 0;
-  font-size: 15px;
+  font-size: var(--text-base);
   font-weight: 550;
   letter-spacing: -0.01em;
   color: var(--color-text-primary);
@@ -147,13 +147,13 @@
 
 .tp-card-auto {
   flex: 0 0 auto;
-  font-size: 10.5px;
+  font-size: var(--text-2xs);
   letter-spacing: 0.02em;
   color: var(--color-accent-primary);
 }
 
 .tp-card-meta {
-  font-size: 11px;
+  font-size: var(--text-xs);
   letter-spacing: 0.02em;
   font-variant-numeric: tabular-nums;
   color: var(--color-text-tertiary);
@@ -161,7 +161,7 @@
 
 .tp-card-summary {
   margin-top: 3px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   line-height: 1.5;
   color: var(--color-text-secondary);
   white-space: nowrap;
@@ -181,9 +181,9 @@
   margin-left: auto;
   height: 26px;
   padding: 0 13px;
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   box-shadow: inset 0 0 0 1px rgba(255, 122, 85, 0.36);
-  font-size: 12px;
+  font-size: var(--text-sm);
   letter-spacing: 0.02em;
   color: var(--color-accent-primary);
   cursor: pointer;
@@ -200,7 +200,7 @@
   height: 27px;
   display: grid;
   place-items: center;
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   color: var(--color-text-tertiary);
   cursor: pointer;
   transition: color var(--duration-fast), background var(--duration-fast);
@@ -238,9 +238,9 @@
 
 .tp-card-menu button {
   padding: 10px 12px;
-  border-radius: 9px;
+  border-radius: var(--radius-xs);
   text-align: left;
-  font-size: 13px;
+  font-size: var(--text-md);
   color: var(--color-text-primary);
   cursor: pointer;
 }
@@ -263,7 +263,7 @@
 
 .tp-empty b {
   display: block;
-  font-size: 17px;
+  font-size: var(--text-lg);
   font-weight: 500;
   letter-spacing: -0.01em;
   color: var(--color-text-secondary);
@@ -272,7 +272,7 @@
 .tp-empty span {
   display: block;
   margin-top: 9px;
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   line-height: 1.75;
   color: var(--color-text-disabled);
 }
@@ -281,10 +281,10 @@
   margin-top: 20px;
   height: 38px;
   padding: 0 18px;
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   background: var(--color-accent-subtle);
   box-shadow: inset 0 0 0 1px rgba(255, 122, 85, 0.24);
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   color: var(--color-accent-primary);
   cursor: pointer;
   transition: transform var(--duration-fast) var(--ease-spring);
@@ -320,13 +320,13 @@
 }
 
 .tp-auto-title {
-  font-size: 13px;
+  font-size: var(--text-md);
   font-weight: 550;
   color: var(--color-text-primary);
 }
 
 .tp-auto-hint {
-  font-size: 11px;
+  font-size: var(--text-xs);
   letter-spacing: 0.02em;
   color: var(--color-accent-primary);
 }
@@ -339,9 +339,9 @@
 .tp-day {
   flex: 1;
   height: 36px;
-  border-radius: 11px;
+  border-radius: var(--radius-sm);
   background: rgba(255, 255, 255, 0.045);
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   color: var(--color-text-secondary);
   cursor: pointer;
   transition: background var(--duration-fast), color var(--duration-fast), transform var(--duration-fast) var(--ease-spring);
@@ -367,9 +367,9 @@
 .tp-auto-presets button {
   height: 26px;
   padding: 0 11px;
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--color-text-tertiary);
   cursor: pointer;
   transition: color var(--duration-fast);
@@ -381,7 +381,7 @@
 
 .tp-auto-note {
   margin-top: 11px;
-  font-size: 11px;
+  font-size: var(--text-xs);
   line-height: 1.7;
   color: var(--color-text-disabled);
 }
@@ -407,7 +407,7 @@
   opacity: 0.85;
   transform: scale(1.02);
   background: rgba(255, 122, 85, 0.06);
-  border-radius: 12px;
+  border-radius: var(--radius-sm);
   box-shadow: var(--shadow-md);
 }
 
@@ -441,7 +441,7 @@ body.template-dragging {
   flex: 1;
   min-width: 0;
   padding: 6px 0;
-  font-size: 14px;
+  font-size: var(--text-md);
   font-weight: 500;
   color: var(--color-text-primary);
   background: none;
@@ -474,9 +474,9 @@ body.template-dragging {
 .tp-item-note {
   width: 100%;
   padding: 7px 10px;
-  border-radius: 9px;
+  border-radius: var(--radius-xs);
   background: rgba(255, 255, 255, 0.035);
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--color-text-secondary);
   outline: none;
 }
@@ -500,7 +500,7 @@ body.template-dragging {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 10.5px;
+  font-size: var(--text-2xs);
   letter-spacing: 0.04em;
   color: var(--color-text-tertiary);
 }
@@ -509,10 +509,10 @@ body.template-dragging {
   height: 28px;
   width: 70px;
   padding: 0 7px;
-  border-radius: 8px;
+  border-radius: var(--radius-xs);
   background: rgba(255, 255, 255, 0.05);
   color: var(--color-text-primary);
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
   color-scheme: dark;
 }
@@ -521,7 +521,7 @@ body.template-dragging {
   margin-left: auto;
   gap: 5px;
   color: var(--color-text-secondary);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
 }
 
 .tp-item-today input[type='checkbox'] {
@@ -544,9 +544,9 @@ body.template-dragging {
   gap: 5px;
   height: 26px;
   padding: 0 5px 0 9px;
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   background: rgba(255, 255, 255, 0.05);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--color-text-secondary);
 }
 
@@ -568,7 +568,7 @@ body.template-dragging {
   display: grid;
   place-items: center;
   border-radius: 50%;
-  font-size: 13px;
+  font-size: var(--text-md);
   line-height: 1;
   color: var(--color-text-tertiary);
   cursor: pointer;
@@ -581,9 +581,9 @@ body.template-dragging {
 .tp-tag-add {
   height: 26px;
   padding: 0 10px;
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--color-text-tertiary);
   cursor: pointer;
 }
@@ -597,7 +597,7 @@ body.template-dragging {
   flex-wrap: wrap;
   gap: 6px;
   padding: 9px;
-  border-radius: 10px;
+  border-radius: var(--radius-sm);
   background: rgba(255, 255, 255, 0.035);
   animation: riseIn 200ms var(--ease-out) both;
 }
@@ -608,9 +608,9 @@ body.template-dragging {
   gap: 5px;
   height: 28px;
   padding: 0 11px;
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   background: rgba(255, 255, 255, 0.05);
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--color-text-secondary);
   cursor: pointer;
 }
@@ -622,16 +622,16 @@ body.template-dragging {
 }
 
 .tp-tag-empty {
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--color-text-disabled);
 }
 
 .tp-item-add {
   margin-top: 4px;
   height: 44px;
-  border-radius: 12px;
+  border-radius: var(--radius-sm);
   border: 1px dashed rgba(255, 255, 255, 0.14);
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   color: var(--color-text-tertiary);
   cursor: pointer;
   transition: color var(--duration-fast), border-color var(--duration-fast);
@@ -645,7 +645,7 @@ body.template-dragging {
 .tp-delete {
   margin: 4px 0 8px;
   padding: 10px 0;
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   letter-spacing: 0.02em;
   color: var(--color-error);
   cursor: pointer;
@@ -660,7 +660,7 @@ body.template-dragging {
 .tp-dialog-overlay {
   position: fixed;
   inset: 0;
-  z-index: 120;
+  z-index: var(--z-nav);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -685,7 +685,7 @@ body.template-dragging {
 }
 
 .tp-dialog-content h3 {
-  font-size: 15px;
+  font-size: var(--text-base);
   font-weight: 600;
   letter-spacing: 0.01em;
   color: var(--color-text-primary);
@@ -693,7 +693,7 @@ body.template-dragging {
 
 .tp-dialog-sub {
   margin-top: -6px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--color-text-tertiary);
 }
 
@@ -705,7 +705,7 @@ body.template-dragging {
   background: rgba(0, 0, 0, 0.32);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
   color: var(--color-text-primary);
-  font-size: 14px;
+  font-size: var(--text-md);
   font-variant-numeric: tabular-nums;
   color-scheme: dark;
 }
@@ -725,7 +725,7 @@ body.template-dragging {
   height: 42px;
   border-radius: var(--radius-md);
   background: rgba(255, 255, 255, 0.06);
-  font-size: 13.5px;
+  font-size: var(--text-md);
   color: var(--color-text-secondary);
   cursor: pointer;
   transition: transform var(--duration-fast) var(--ease-spring);

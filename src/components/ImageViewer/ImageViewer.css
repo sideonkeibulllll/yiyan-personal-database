@@ -1,7 +1,7 @@
 .image-viewer {
   position: fixed;
   inset: 0;
-  z-index: 9999;
+  z-index: var(--z-float);
   background: rgba(0, 0, 0, 0.95);
   display: flex;
   align-items: center;
@@ -17,11 +17,11 @@
   left: 50%;
   transform: translateX(-50%);
   color: rgba(255, 255, 255, 0.85);
-  font-size: 14px;
+  font-size: var(--text-md);
   font-weight: 500;
   background: rgba(0, 0, 0, 0.4);
   padding: 4px 12px;
-  border-radius: 12px;
+  border-radius: var(--radius-sm);
   pointer-events: none;
   z-index: 2;
 }
@@ -98,7 +98,7 @@
   left: 50%;
   transform: translateX(-50%);
   color: rgba(255, 255, 255, 0.6);
-  font-size: 12px;
+  font-size: var(--text-sm);
   pointer-events: none;
   z-index: 2;
 }
@@ -148,10 +148,10 @@
   transform: translateX(-50%);
   max-width: 86vw;
   padding: 9px 14px;
-  border-radius: 12px;
+  border-radius: var(--radius-sm);
   background: rgba(0, 0, 0, 0.78);
   color: rgba(255, 255, 255, 0.92);
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   line-height: 1.5;
   text-align: center;
   word-break: break-all;

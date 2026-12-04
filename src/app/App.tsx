@@ -415,23 +415,23 @@ export function App() {
         alignItems: 'center',
         justifyContent: 'center',
         minHeight: '100dvh',
-        padding: '20px',
+        padding: 'var(--space-5)',
         textAlign: 'center',
-        background: '#131416',
+        background: 'var(--color-bg-primary)',
       }}>
-        <div style={{ marginBottom: 16, color: 'var(--color-error, #fa5252)' }}><TriangleAlertSvg /></div>
-        <div style={{ fontSize: 16, color: '#fa5252', marginBottom: 8 }}>数据库初始化失败</div>
-        <div style={{ fontSize: 13, color: '#868e96' }}>{error}</div>
+        <div style={{ marginBottom: 16, color: 'var(--color-error)' }}><TriangleAlertSvg /></div>
+        <div style={{ fontSize: 'var(--text-base)', color: 'var(--color-error)', marginBottom: 8 }}>数据库初始化失败</div>
+        <div style={{ fontSize: 'var(--text-md)', color: 'var(--color-text-secondary)' }}>{error}</div>
         <button
           onClick={() => window.location.reload()}
           style={{
             marginTop: 24,
-            padding: '10px 24px',
-            borderRadius: 8,
-            background: '#f76707',
-            color: '#ffffff',
+            padding: 'var(--space-3) var(--space-6)',
+            borderRadius: 'var(--radius-xs)',
+            background: 'var(--color-accent-primary)',
+            color: 'var(--color-accent-ink)',
             border: 'none',
-            fontSize: 14,
+            fontSize: 'var(--text-md)',
             fontWeight: 600,
             cursor: 'pointer',
           }}

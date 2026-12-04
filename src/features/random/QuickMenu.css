@@ -9,7 +9,7 @@
 .qm-overlay {
   position: fixed;
   inset: 0;
-  z-index: 300;
+  z-index: var(--z-modal);
   display: flex;
   align-items: flex-end;
   justify-content: center;
@@ -46,7 +46,7 @@
   width: 34px;
   height: 4px;
   margin: 0 auto 10px;
-  border-radius: 2px;
+  border-radius: var(--radius-xs);
   background: rgba(255, 255, 255, 0.16);
 }
 
@@ -93,7 +93,7 @@
 .qm-head-title {
   flex: 1;
   text-align: center;
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   letter-spacing: 0.1em;
   color: var(--color-text-tertiary);
   white-space: nowrap;
@@ -144,7 +144,7 @@
 }
 
 .qm-action-label {
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   letter-spacing: 0.01em;
   color: var(--color-text-secondary);
   white-space: nowrap;
@@ -169,7 +169,7 @@
   margin-top: 12px;
   padding-top: 12px;
   border-top: 1px solid rgba(255, 255, 255, 0.05);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--color-text-tertiary);
 }
 
@@ -259,7 +259,7 @@
 .qm-group-name {
   flex: 1;
   min-width: 0;
-  font-size: 14px;
+  font-size: var(--text-md);
   color: var(--color-text-primary);
   white-space: nowrap;
   overflow: hidden;
@@ -268,14 +268,14 @@
 
 .qm-group-check {
   flex: 0 0 auto;
-  font-size: 13px;
+  font-size: var(--text-md);
   color: var(--color-accent-primary);
 }
 
 .qm-group-note {
   padding: 22px 0;
   text-align: center;
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   color: var(--color-text-disabled);
 }
 
@@ -289,7 +289,7 @@
   flex: 1;
   height: 46px;
   border-radius: var(--radius-md);
-  font-size: 13.5px;
+  font-size: var(--text-md);
   cursor: pointer;
   transition: transform var(--duration-fast) var(--ease-spring);
 }
@@ -364,14 +364,14 @@
 }
 
 .qm-chat-title {
-  font-size: 14px;
+  font-size: var(--text-md);
   font-weight: 500;
   letter-spacing: -0.01em;
   color: var(--color-text-primary);
 }
 
 .qm-chat-desc {
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   line-height: 1.6;
   color: var(--color-text-tertiary);
 }

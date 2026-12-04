@@ -162,7 +162,7 @@
 /* === v3.5.0: ⋮ 弹出菜单（Portal → body，fixed 定位） === */
 .history-more-menu {
   position: fixed;
-  z-index: 1000;
+  z-index: var(--z-float);
   display: flex;
   flex-direction: column;
   gap: 1px;
@@ -231,7 +231,7 @@
   background: var(--color-accent-subtle);
   color: var(--color-accent-primary);
   cursor: pointer;
-  font-size: 14px;
+  font-size: var(--text-md);
 }
 
 .history-empty {
@@ -477,7 +477,7 @@
 }
 
 .chat-message.user .message-content {
-  background: var(--color-copper-glow);
+  background: var(--color-accent-glow);
   border: 1px solid rgba(232, 89, 12, 0.2);
   color: var(--color-text-primary);
   border-top-right-radius: var(--radius-xs);
@@ -662,23 +662,7 @@
 }
 
 /* === 加载动画 === */
-.loading-dots {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding: var(--space-3) var(--space-4) !important;
-}
-
-.loading-dots .dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--color-text-tertiary);
-  animation: pulse 1.4s ease-in-out infinite;
-}
-
-.loading-dots .dot:nth-child(2) { animation-delay: 0.2s; }
-.loading-dots .dot:nth-child(3) { animation-delay: 0.4s; }
+/* 三点指示器由 theme.css 统一定义 */
 
 /* === 底部输入区 === */
 .chat-input-area {
@@ -930,7 +914,7 @@
   border-radius: var(--radius-full);
   background: var(--color-accent-subtle);
   color: var(--color-accent-primary);
-  font-size: 10px;
+  font-size: var(--text-2xs);
   text-transform: uppercase;
   letter-spacing: 0.05em;
 }
@@ -945,7 +929,7 @@
   border-radius: var(--radius-full);
   background: transparent;
   color: var(--color-text-tertiary);
-  font-size: 10px;
+  font-size: var(--text-2xs);
   line-height: 1.4;
   cursor: pointer;
   user-select: none;
@@ -961,8 +945,8 @@
   margin-left: 0;
 }
 .turn-delete-btn:hover {
-  color: var(--color-error, #ef4444);
-  border-color: var(--color-error, #ef4444);
+  color: var(--color-error, var(--color-error));
+  border-color: var(--color-error, var(--color-error));
 }
 .turn-delete-btn.holding {
   color: #ffd7d7;
@@ -981,7 +965,7 @@
   border-radius: var(--radius-full);
   background: transparent;
   color: var(--color-text-tertiary);
-  font-size: 10px;
+  font-size: var(--text-2xs);
   line-height: 1.4;
   cursor: pointer;
   user-select: none;
@@ -1065,7 +1049,7 @@
   border: 1px solid var(--color-border-primary);
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-lg);
-  z-index: 100;
+  z-index: var(--z-nav);
   overflow: hidden;
 }
 
@@ -1096,7 +1080,7 @@
 /* === v2.5.1: 提供商分组标题 === */
 .model-picker-group {
   padding: var(--space-2) var(--space-3) var(--space-1);
-  font-size: 10px;
+  font-size: var(--text-2xs);
   letter-spacing: 0.06em;
   color: var(--color-text-disabled);
   text-transform: uppercase;
@@ -1114,7 +1098,7 @@
 /* === v3: 消息模型标签 === */
 .message-model-tag {
   display: inline-block;
-  font-size: 10px;
+  font-size: var(--text-2xs);
   color: var(--color-text-disabled);
   padding: 0 var(--space-1);
   margin-left: var(--space-1);
@@ -1192,7 +1176,7 @@
 .toolbar-btn.effort-btn {
   font-weight: 600;
   text-transform: uppercase;
-  font-size: 10px;
+  font-size: var(--text-2xs);
   letter-spacing: 0.05em;
 }
 
@@ -1428,7 +1412,7 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--color-accent-primary);
   font-weight: 600;
 }
@@ -1457,7 +1441,7 @@
   display: flex;
   gap: var(--space-2);
   margin-top: 2px;
-  font-size: 10px;
+  font-size: var(--text-2xs);
   color: var(--color-text-tertiary);
 }
 
@@ -1568,7 +1552,7 @@
   max-width: 80px;
 }
 
-/* === ���� 2��������˳���ť === */
+/* === 消息操作按钮 === */
 .sidebar-footer {
   padding: var(--space-3) var(--space-4);
   border-top: 1px solid var(--color-border-secondary);
@@ -1595,7 +1579,7 @@
   color: var(--color-text-secondary);
 }
 
-/* === ����״̬�� === */
+/* === 特殊状态条 === */
 .chat-special-bar {
   display: flex;
   align-items: center;
@@ -1616,13 +1600,13 @@
   cursor: pointer;
 }
 
-/* === �ϴ���ť����̬ === */
+/* === 上传按钮激活态 === */
 .toolbar-btn.active.upload {
   color: var(--color-accent-primary);
   background: var(--color-accent-subtle);
 }
 
-/* === MCP ����ѡ����� === */
+/* === MCP 工具选择面板 === */
 .mcp-picker-panel {
   position: absolute;
   bottom: calc(100% + 8px);
@@ -1631,7 +1615,7 @@
   width: min(320px, 90vw);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-lg);
-  z-index: 200;
+  z-index: var(--z-sheet);
   animation: fadeIn 0.3s var(--ease-out);
 }
 
@@ -1690,7 +1674,7 @@
 }
 
 .mcp-picker-icon {
-  font-size: 24px;
+  font-size: var(--text-2xl);
   flex-shrink: 0;
 }
 
@@ -1728,7 +1712,7 @@
   width: 18px;
   height: 18px;
   flex-shrink: 0;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   border: 1.5px solid var(--color-border-primary);
   background: var(--color-bg-primary);
   display: flex;
@@ -1932,7 +1916,7 @@
 }
 
 .balance-refresh-hint {
-  font-size: 10px;
+  font-size: var(--text-2xs);
   color: var(--color-text-tertiary);
 }
 
@@ -2073,7 +2057,7 @@
   position: fixed;
   inset: 0;
   background: rgba(0, 0, 0, 0.4);
-  z-index: 1000;
+  z-index: var(--z-float);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2104,9 +2088,7 @@
   animation: spin 0.8s linear infinite;
 }
 
-@keyframes spin {
-  to { transform: rotate(360deg); }
-}
+/* 转圈动效由 theme.css 统一定义 */
 
 /* 移动端：导出按钮稍大便于点按 */
 .chat-page.mobile .chat-export-btn {
@@ -2221,7 +2203,7 @@
   display: block;
 }
 
-.pending-image-remove {
+.chat-page .pending-image-remove {
   position: absolute;
   top: 2px;
   right: 2px;
@@ -2284,7 +2266,7 @@
   align-items: center;
   justify-content: center;
   padding: 4px;
-  font-size: 10px;
+  font-size: var(--text-2xs);
   line-height: 1.3;
   text-align: center;
   color: var(--color-text-tertiary);
@@ -2361,7 +2343,7 @@
 
 .mcp-picker-hint {
   margin: 2px 0 0;
-  font-size: 11px;
+  font-size: var(--text-xs);
   line-height: 1.5;
   color: var(--color-text-tertiary);
   opacity: 0.85;
@@ -2401,7 +2383,7 @@
   min-width: 0;
   margin: 0;
   text-align: center;
-  font-size: 15px;
+  font-size: var(--text-base);
   font-weight: 550;
   letter-spacing: -0.01em;
   color: var(--color-text-primary);
@@ -2451,7 +2433,7 @@
   border-radius: var(--radius-full);
   background: var(--color-accent-subtle);
   color: var(--color-accent-primary);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   font-weight: 500;
   cursor: pointer;
   transition: transform var(--duration-fast) var(--ease-spring);
@@ -2501,9 +2483,9 @@
   width: 100%;
   min-height: 42px;
   padding: 0 11px;
-  border-radius: 11px;
+  border-radius: var(--radius-sm);
   text-align: left;
-  font-size: 13.5px;
+  font-size: var(--text-md);
   color: var(--color-text-primary);
   cursor: pointer;
   transition: background var(--duration-fast) var(--ease-out);
@@ -2532,7 +2514,7 @@
 }
 
 .chat5-menu-value {
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--color-text-tertiary);
   max-width: 86px;
   white-space: nowrap;
@@ -2572,7 +2554,7 @@
 }
 
 .chat5-day span {
-  font-size: 11px;
+  font-size: var(--text-xs);
   letter-spacing: 0.08em;
   color: var(--color-text-disabled);
 }
@@ -2601,7 +2583,7 @@
   max-width: 78%;
   margin: 10px 20px 4px auto;
   padding: 11px 15px;
-  border-radius: 18px 18px 6px 18px;
+  border-radius: var(--radius-md) var(--radius-md) var(--radius-xs) var(--radius-md);
   background: rgba(255, 122, 85, 0.12);
   text-align: left;
 }
@@ -2625,7 +2607,7 @@
   height: 26px;
   padding: 0 11px;
   border-radius: var(--radius-full);
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--color-text-tertiary);
   background: rgba(255, 255, 255, 0.05);
   cursor: pointer;
@@ -2682,7 +2664,7 @@
 .chat-msg-image {
   width: 88px;
   height: 88px;
-  border-radius: 12px;
+  border-radius: var(--radius-sm);
   object-fit: cover;
   background: var(--color-bg-tertiary);
   cursor: pointer;
@@ -2697,7 +2679,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 10px;
+  font-size: var(--text-2xs);
   color: var(--color-text-disabled);
   cursor: default;
 }
@@ -2750,7 +2732,7 @@
 
 .chat5-undo-text {
   flex: 1;
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   color: var(--color-text-secondary);
 }
 
@@ -2758,7 +2740,7 @@
   height: 28px;
   padding: 0 14px;
   border-radius: var(--radius-full);
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   font-weight: 600;
   color: var(--color-accent-primary);
   background: var(--color-accent-subtle);
@@ -2797,7 +2779,7 @@
 
 .chat5-chips-hint,
 .chat5-attach-hint {
-  font-size: 10.5px;
+  font-size: var(--text-2xs);
   color: var(--color-text-disabled);
 }
 
@@ -2811,7 +2793,7 @@
   border-radius: var(--radius-full);
   background: rgba(255, 255, 255, 0.055);
   color: var(--color-text-secondary);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
 }
 
 .prompt-chip-name,
@@ -2823,27 +2805,27 @@
 }
 
 .pending-file-meta {
-  font-size: 10px;
+  font-size: var(--text-2xs);
   color: var(--color-text-disabled);
 }
 
 .prompt-chip-x,
 .pending-file-remove,
-.pending-image-remove {
+.chat-page .pending-image-remove {
   width: 20px;
   height: 20px;
   display: flex;
   align-items: center;
   justify-content: center;
   border-radius: 50%;
-  font-size: 10px;
+  font-size: var(--text-2xs);
   color: var(--color-text-tertiary);
   cursor: pointer;
 }
 
 .prompt-chip-x:active,
 .pending-file-remove:active,
-.pending-image-remove:active {
+.chat-page .pending-image-remove:active {
   background: rgba(255, 255, 255, 0.1);
   color: var(--color-text-primary);
 }
@@ -2857,11 +2839,11 @@
 .chat-pending-image img {
   width: 100%;
   height: 100%;
-  border-radius: 11px;
+  border-radius: var(--radius-sm);
   object-fit: cover;
 }
 
-.chat-pending-image .pending-image-remove {
+.chat-pending-image .chat-page .pending-image-remove {
   position: absolute;
   top: -5px;
   right: -5px;
@@ -2878,7 +2860,7 @@
   gap: 8px;
   min-height: 52px;
   padding: 7px 7px 7px 7px;
-  border-radius: 22px;
+  border-radius: var(--radius-lg);
   background: var(--color-bg-tertiary);
   box-shadow: var(--edge-top), 0 10px 30px -14px rgba(0, 0, 0, 0.75);
 }
@@ -2917,7 +2899,7 @@
   padding: 8px 2px;
   resize: none;
   overflow-y: auto;
-  font-size: 15.5px;
+  font-size: var(--text-base);
   line-height: 1.55;
   color: var(--color-text-primary);
   background: transparent;
@@ -2998,7 +2980,7 @@
   width: 34px;
   height: 4px;
   margin: 0 auto 10px;
-  border-radius: 2px;
+  border-radius: var(--radius-xs);
   background: rgba(255, 255, 255, 0.16);
 }
 
@@ -3043,14 +3025,14 @@
 }
 
 .chat5-sheet-titles b {
-  font-size: 16px;
+  font-size: var(--text-base);
   font-weight: 600;
   letter-spacing: -0.015em;
   color: var(--color-text-primary);
 }
 
 .chat5-sheet-titles span {
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--color-text-tertiary);
 }
 
@@ -3067,7 +3049,7 @@
 
 .chat5-sheet-label {
   margin: 16px 2px 7px;
-  font-size: 10.5px;
+  font-size: var(--text-2xs);
   font-weight: 500;
   letter-spacing: 0.16em;
   text-transform: uppercase;
@@ -3110,7 +3092,7 @@
   width: 32px;
   height: 32px;
   flex-shrink: 0;
-  border-radius: 10px;
+  border-radius: var(--radius-sm);
   background: rgba(255, 255, 255, 0.05);
   color: var(--color-text-secondary);
 }
@@ -3129,13 +3111,13 @@
 }
 
 .chat5-sheet-text b {
-  font-size: 13.5px;
+  font-size: var(--text-md);
   font-weight: 550;
   color: var(--color-text-primary);
 }
 
 .chat5-sheet-text i {
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-style: normal;
   line-height: 1.5;
   color: var(--color-text-tertiary);
@@ -3150,7 +3132,7 @@
   justify-content: center;
   border-radius: var(--radius-full);
   background: rgba(255, 255, 255, 0.07);
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   color: var(--color-text-secondary);
@@ -3216,7 +3198,7 @@
   border-radius: var(--radius-md);
   background: rgba(255, 255, 255, 0.05);
   color: var(--color-text-secondary);
-  font-size: 13px;
+  font-size: var(--text-md);
   cursor: pointer;
   transition:
     background var(--duration-fast) var(--ease-out),
@@ -3260,7 +3242,7 @@
 }
 
 .chat5-model-name {
-  font-size: 13.5px;
+  font-size: var(--text-md);
   color: var(--color-text-primary);
 }
 
@@ -3273,7 +3255,7 @@
   margin-left: 6px;
   border-radius: var(--radius-full);
   background: rgba(255, 255, 255, 0.06);
-  font-size: 10.5px;
+  font-size: var(--text-2xs);
   font-variant-numeric: tabular-nums;
   color: var(--color-text-tertiary);
 }
@@ -3308,7 +3290,7 @@
   height: 30px;
   padding: 0 14px;
   border-radius: var(--radius-full);
-  font-size: 12px;
+  font-size: var(--text-sm);
   cursor: pointer;
 }
 
@@ -3323,6 +3305,6 @@
 }
 
 .chat5-msg .tool-json-fold-summary {
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--color-text-tertiary);
 }

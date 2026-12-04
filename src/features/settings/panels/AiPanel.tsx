@@ -633,7 +633,7 @@ export function AiPanel({ markDirty }: AiPanelProps) {
         <label className="form-label">Chat Soul 提示词</label>
         <textarea
           className="form-input glass"
-          style={{ minHeight: '100px', fontFamily: 'monospace', fontSize: '12px', resize: 'vertical' }}
+          style={{ minHeight: '100px', fontFamily: 'monospace', fontSize: 'var(--text-sm)', resize: 'vertical' }}
           value={settings.ai.chatSoul ?? ''}
           onChange={e => { updateAIConfig({ chatSoul: e.target.value }); markDirty('ai.chatSoul'); }}
           placeholder="对话系统提示词，定义 AI 的角色和风格"

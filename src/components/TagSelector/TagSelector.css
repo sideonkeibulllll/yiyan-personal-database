@@ -166,7 +166,7 @@
 .create-trigger .btn-icon {
   display: flex;
   align-items: center;
-  color: var(--color-copper-primary);
+  color: var(--color-accent-primary);
 }
 
 .create-form {
@@ -263,12 +263,13 @@
   color: var(--color-text-tertiary);
 }
 
-.loading-dots {
+.tag-selector .loading-dots {
   display: inline-flex;
   gap: 2px;
+  padding: 0;
 }
 
-.loading-dots .dot {
+.tag-selector .loading-dots .dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
@@ -276,8 +277,8 @@
   animation: dot-pulse 1.2s infinite ease-in-out;
 }
 
-.loading-dots .dot:nth-child(2) { animation-delay: 0.15s; }
-.loading-dots .dot:nth-child(3) { animation-delay: 0.3s; }
+.tag-selector .loading-dots .dot:nth-child(2) { animation-delay: 0.15s; }
+.tag-selector .loading-dots .dot:nth-child(3) { animation-delay: 0.3s; }
 
 @keyframes dot-pulse {
   0%, 80%, 100% { opacity: 0.3; transform: scale(0.8); }

@@ -7,7 +7,10 @@
  * - 底色是深蓝黑（有温度的黑），唯一的强调色是珊瑚橙，只出现在"动作/完成/进度"上
  * - 暗色层级靠明度差，不靠边框和阴影
  *
- * 兼容：保留 v4 的全部变量名，只换值，老页面自动跟随。
+ * 2026-11-28 收口（UI 重构 P0）：
+ * - 字号、圆角、层级都改成封闭刻度，页面 CSS 里不再允许写裸数值
+ * - 刻度是按现有用量统计出来的，不是拍脑袋定的：取的都是真实高频值
+ * - 兼容：变量名没动，只把取值收紧，老页面自动跟随
  */
 
 :root {
@@ -25,13 +28,6 @@
   --color-accent-glow: rgba(255, 122, 85, 0.18);
   --color-accent-subtle: rgba(255, 122, 85, 0.09);
   --color-accent-ink: #1a0a04; /* 主色上的文字，永远用这个 */
-
-  /* === 兼容旧别名（若干页面仍在引用） === */
-  --color-copper-primary: #e8663f;
-  --color-copper-secondary: #c9502c;
-  --color-copper-glow: rgba(232, 102, 63, 0.18);
-  --color-ochre-primary: #ffc14d;
-  --color-ochre-glow: rgba(255, 193, 77, 0.10);
 
   /* === 次要色 === */
   --color-secondary-primary: #3a3a44;
@@ -60,15 +56,10 @@
   /* === 收藏 === */
   --color-star: #ffc14d;
   --color-star-glow: rgba(255, 193, 77, 0.22);
-  --color-star-primary: #ffc14d;
 
   /* === 兼容 === */
-  --color-accent: #ff7a55;
-  --color-bg-base: #0f0f14;
   /* 老样式里的别名：给它们一个正确的去处，避免 var() 失效后整块塌掉 */
   --color-primary: var(--color-accent-primary);
-  --color-danger: var(--color-error);
-  --color-text-on-accent: var(--color-accent-ink);
   --color-bg-hover: rgba(255, 255, 255, 0.04);
   --color-border-strong: rgba(255, 255, 255, 0.12);
 
@@ -83,14 +74,16 @@
   --edge-top: inset 0 1px 0 rgba(255, 255, 255, 0.06);
   --edge-top-strong: inset 0 1px 0 rgba(255, 255, 255, 0.10);
 
-  /* === 圆角：软，但不软塌 === */
-  --radius-xs: 6px;
-  --radius-sm: 10px;
-  --radius-md: 14px;
-  --radius-lg: 18px;
-  --radius-xl: 24px;
-  --radius-2xl: 30px;
-  --radius-full: 9999px;
+  /* === 圆角：五档，软但不软塌 ===
+     控件 8 / 卡片 12 / 面板 16 / 抽屉顶 20 / 胶囊 999
+     页面里出现的 2·4·6·9·10·11·13·14·18 一律归到最近一档 */
+  --radius-xs: 8px;
+  --radius-sm: 12px;
+  --radius-md: 16px;
+  --radius-lg: 20px;
+  --radius-xl: 20px;
+  --radius-2xl: 20px;
+  --radius-full: 999px;
 
   /* === 间距 === */
   --space-1: 4px;
@@ -109,9 +102,14 @@
   --font-display: var(--font-sans);
   --font-serif: var(--font-sans);
 
-  /* === 字号：正文提到 16，读起来松一口 === */
-  --text-xs: 11px;
-  --text-sm: 13px;
+  /* === 字号：八档封闭刻度 ===
+     10.5 角标 / 11.5 元信息 / 12.5 注释 / 13.5 次要正文 / 16 正文
+     18 小标题 / 21 页标题 / 26 区块大标题 / 34 首屏数字
+     页面里写死的 10·11·12·13·14·15·17 一律落到这里 */
+  --text-2xs: 10.5px;
+  --text-xs: 11.5px;
+  --text-sm: 12.5px;
+  --text-md: 13.5px;
   --text-base: 16px;
   --text-lg: 18px;
   --text-xl: 21px;
@@ -123,16 +121,39 @@
   --duration-fast: 140ms;
   --duration-normal: 240ms;
   --duration-slow: 360ms;
+  --duration-pane: 380ms; /* 换页/换 Tab 的位移时长，和指示器共用 */
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
   --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-pane: cubic-bezier(0.32, 0.72, 0, 1);
+
+  /* === 层级：六层封顶，页面里不再手写数字 === */
+  --z-sticky: 10;
+  --z-nav: 100;
+  --z-sheet: 200;
+  --z-modal: 300;
+  --z-toast: 400;
+  --z-float: 500;
 
   /* === 安全区域 === */
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
 
   /* 底栏占位高度，页面统一引用，避免各页自算 */
-  --nav-h: 62px;
+  --nav-h: 64px;
+  /* 底栏是浮起来的，离屏幕底还有 10px，页面留白必须把这段算进去 */
+  --nav-offset: 10px;
+  --nav-space: calc(var(--nav-h) + var(--nav-offset) + var(--safe-bottom));
+
+  /* 页面留白：左右统一 20，底部给底栏让位 */
+  --page-pad-x: 20px;
+  --page-pad-bottom: calc(var(--nav-space) + var(--space-4));
+  /* 四个 Tab 页的顶部标题区：上 16（含状态栏安全区）、下 12，横向各自决定 */
+  --mast-pad-top: calc(var(--space-4) + var(--safe-top));
+  --mast-pad-bottom: var(--space-3);
+  /* 所有页面顶条：统一 56 高 + 16 左右，子页和 Tab 页不再各写一套 */
+  --bar-h: 56px;
+  --bar-pad-x: var(--space-4);
 }
 
 /* === 全局基础 === */
@@ -248,6 +269,24 @@ a {
   50% { opacity: 0.45; }
 }
 
+/* 抽屉从底部升起：全站只留这一份定义，页面里不要再写同名 keyframes */
+@keyframes sheetUp {
+  from { transform: translateY(100%); }
+}
+
+/* 下拉菜单浮入 */
+@keyframes menuIn {
+  from {
+    opacity: 0;
+    transform: scale(0.94) translateY(-4px);
+  }
+}
+
+/* 转圈：加载指示器共用 */
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
 /* === 材质：一张"面" === */
 .plane {
   background: var(--color-bg-tertiary);
@@ -323,6 +362,26 @@ a {
   color: var(--color-accent-ink);
   background: var(--color-accent-primary);
 }
+
+/* === 三点加载指示器 ===
+   聊天、轮盘、怕了么都用它，定义只留这一份；各页不要再重复写 */
+.loading-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
+}
+
+.loading-dots .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-text-tertiary);
+  animation: pulse 1.4s ease-in-out infinite;
+}
+
+.loading-dots .dot:nth-child(2) { animation-delay: 0.2s; }
+.loading-dots .dot:nth-child(3) { animation-delay: 0.4s; }
 
 /* === 触摸优化 === */
 * {

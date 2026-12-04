@@ -166,7 +166,7 @@ export function CloudPanel({
               {moduleLoading ? '加载中...' : '初始化云端备份模块'}
             </button>
           </div>
-          <div className="form-hint" style={{ fontSize: '11px', color: 'var(--color-text-tertiary)' }}>
+          <div className="form-hint" style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-tertiary)' }}>
             ℹ️ 点击按钮后才会加载云端备份模块，避免影响启动速度
           </div>
           {message && (

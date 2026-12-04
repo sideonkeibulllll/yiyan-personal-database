@@ -125,7 +125,7 @@
 }
 
 .fm-list-item.selected .fm-item-icon {
-  color: var(--color-copper-primary);
+  color: var(--color-accent-primary);
 }
 
 .fm-item-info {
@@ -168,7 +168,7 @@
 }
 
 .fm-att-count {
-  font-size: 10px;
+  font-size: var(--text-2xs);
   font-weight: 600;
   line-height: 1;
 }
@@ -189,7 +189,7 @@
 }
 
 .fm-item-check {
-  color: var(--color-copper-primary);
+  color: var(--color-accent-primary);
   font-size: var(--text-base);
   flex-shrink: 0;
 }

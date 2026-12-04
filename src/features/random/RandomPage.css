@@ -15,7 +15,7 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  padding-bottom: calc(var(--nav-h) + 78px + var(--safe-bottom));
+  padding-bottom: calc(var(--nav-space) + 78px);
   animation: fadeIn var(--duration-normal) var(--ease-out) both;
 }
 
@@ -27,7 +27,7 @@
   align-items: flex-end;
   justify-content: space-between;
   gap: 14px;
-  padding: calc(16px + var(--safe-top)) 20px 6px;
+  padding: var(--mast-pad-top) var(--page-pad-x) var(--mast-pad-bottom);
 }
 
 .rp-mast-id {
@@ -36,7 +36,7 @@
 
 .rp-mast-eyebrow {
   display: block;
-  font-size: 11px;
+  font-size: var(--text-xs);
   letter-spacing: 0.18em;
   text-transform: uppercase;
   color: var(--color-text-tertiary);
@@ -45,7 +45,7 @@
 .rp-mast-sub {
   display: block;
   margin-top: 5px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   letter-spacing: 0.02em;
   color: var(--color-text-secondary);
   font-variant-numeric: tabular-nums;
@@ -144,7 +144,7 @@
   display: flex;
   flex-direction: column;
   padding: 18px 22px 12px;
-  border-radius: 24px;
+  border-radius: var(--radius-lg);
   background: var(--color-bg-tertiary);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.07),
@@ -213,7 +213,7 @@
   align-items: center;
   gap: 6px;
   max-width: 62%;
-  font-size: 11px;
+  font-size: var(--text-xs);
   letter-spacing: 0.04em;
   color: var(--color-text-tertiary);
   white-space: nowrap;
@@ -249,7 +249,7 @@
 }
 
 .rp-text {
-  font-size: 17px;
+  font-size: var(--text-lg);
   line-height: 1.85;
   letter-spacing: 0.004em;
   color: var(--color-text-primary);
@@ -320,7 +320,7 @@
 
 .rp-time {
   flex: 0 0 auto;
-  font-size: 11px;
+  font-size: var(--text-xs);
   letter-spacing: 0.02em;
   color: var(--color-text-tertiary);
   font-variant-numeric: tabular-nums;
@@ -340,7 +340,7 @@
   padding: 3px 7px;
   border-radius: var(--radius-full);
   background: rgba(255, 255, 255, 0.045);
-  font-size: 10.5px;
+  font-size: var(--text-2xs);
   line-height: 1.3;
   color: var(--color-text-tertiary);
   white-space: nowrap;
@@ -355,7 +355,7 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--color-text-tertiary);
   cursor: pointer;
 }
@@ -366,7 +366,7 @@
   border-radius: var(--radius-full);
   background: rgba(255, 255, 255, 0.045);
   color: var(--color-text-secondary);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   letter-spacing: 0.02em;
   cursor: pointer;
   transition:
@@ -407,7 +407,7 @@
   position: fixed;
   left: 0;
   right: 0;
-  bottom: calc(var(--nav-h) + 16px + var(--safe-bottom));
+  bottom: calc(var(--nav-space) + 16px);
   z-index: 25;
   display: flex;
   align-items: center;
@@ -467,7 +467,7 @@
 }
 
 .rp-dock-count {
-  font-size: 11px;
+  font-size: var(--text-xs);
   letter-spacing: 0.06em;
   color: var(--color-text-tertiary);
   font-variant-numeric: tabular-nums;
@@ -485,7 +485,7 @@
 
 .rp-page .s-empty b {
   display: block;
-  font-size: 17px;
+  font-size: var(--text-lg);
   font-weight: 500;
   letter-spacing: -0.01em;
   color: var(--color-text-secondary);
@@ -494,7 +494,7 @@
 .rp-page .s-empty span {
   display: block;
   margin-top: 8px;
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   line-height: 1.7;
   color: var(--color-text-disabled);
 }
@@ -513,7 +513,7 @@
   border-radius: var(--radius-full);
   background: var(--color-accent-primary);
   color: var(--color-accent-ink);
-  font-size: 13.5px;
+  font-size: var(--text-md);
   font-weight: 600;
   letter-spacing: 0.01em;
   cursor: pointer;
@@ -530,7 +530,7 @@
   padding: 0 18px;
   border-radius: var(--radius-full);
   color: var(--color-text-secondary);
-  font-size: 13px;
+  font-size: var(--text-md);
   cursor: pointer;
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
   transition: transform var(--duration-fast) var(--ease-spring);
@@ -568,9 +568,9 @@
 .rp-toast {
   position: fixed;
   left: 50%;
-  bottom: calc(var(--nav-h) + 88px + var(--safe-bottom));
+  bottom: calc(var(--nav-space) + 88px);
   transform: translateX(-50%);
-  z-index: 130;
+  z-index: var(--z-nav);
   padding: 9px 16px;
   border-radius: var(--radius-full);
   background: rgba(40, 40, 50, 0.94);
@@ -578,7 +578,7 @@
   -webkit-backdrop-filter: blur(20px);
   box-shadow: var(--edge-top), 0 10px 28px -10px rgba(0, 0, 0, 0.85);
   color: var(--color-text-primary);
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   white-space: nowrap;
   animation: popIn var(--duration-normal) var(--ease-spring) both;
 }
@@ -594,7 +594,7 @@
     padding: 16px 18px 10px;
   }
   .rp-text {
-    font-size: 16px;
+    font-size: var(--text-base);
   }
 }
 

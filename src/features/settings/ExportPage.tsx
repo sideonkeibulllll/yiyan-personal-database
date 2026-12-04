@@ -3,20 +3,14 @@
  * 支持 JSON/Markdown 格式，支持选择范围
  */
 import { useState, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { useEntryStore } from '@/stores/entryStore';
 import { useTagStore } from '@/stores/tagStore';
 import { exportAndDownload, type ExportOptions } from '@/utils/export';
 import { getDatabase } from '@/services/database';
+import { PageHeader } from '@/components/ui/PageHeader';
 import './ExportPage.css';
 
 /* SVG Icon Components */
-const IconArrowLeft = () => (
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-    <path d="m12 19-7-7 7-7" /><path d="M19 12H5" />
-  </svg>
-);
-
 const IconFile = () => (
   <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
     <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" /><path d="M14 2v4a2 2 0 0 0 2 2h4" />
@@ -42,7 +36,6 @@ const IconTag = () => (
 );
 
 export function ExportPage() {
-  const navigate = useNavigate();
   const entries = useEntryStore(state => state.entries);
   const tags = useTagStore(state => state.tags);
 
@@ -98,11 +91,7 @@ export function ExportPage() {
 
   return (
     <div className="export-page">
-      <header className="page-header">
-        <button className="back-btn" onClick={() => navigate(-1)}><IconArrowLeft /></button>
-        <h1 className="page-title">数据导出</h1>
-        <div className="header-spacer" />
-      </header>
+      <PageHeader title="数据导出" showBack />
 
       <main className="page-content">
         {/* 格式选择 */}

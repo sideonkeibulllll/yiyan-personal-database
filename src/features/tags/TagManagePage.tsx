@@ -3,17 +3,12 @@
  * 支持合并、重命名、删除标签
  */
 import { useState, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { useTagStore } from '@/stores/tagStore';
+import { PageHeader } from '@/components/ui/PageHeader';
+import { EmptyState } from '@/components/ui/EmptyState';
 import './TagManagePage.css';
 
 /* SVG Icon Components */
-const IconArrowLeft = () => (
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-    <path d="m12 19-7-7 7-7" /><path d="M19 12H5" />
-  </svg>
-);
-
 const IconSearch = () => (
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
     <circle cx="11" cy="11" r="8" /><path d="m21 21-4.3-4.3" />
@@ -27,7 +22,6 @@ const IconTag = () => (
 );
 
 export function TagManagePage() {
-  const navigate = useNavigate();
   const tags = useTagStore(state => state.tags);
   const renameTag = useTagStore(state => state.renameTag);
   const removeTag = useTagStore(state => state.removeTag);
@@ -105,11 +99,7 @@ export function TagManagePage() {
 
   return (
     <div className="tag-manage-page">
-      <header className="page-header">
-        <button className="back-btn" onClick={() => navigate(-1)}><IconArrowLeft /></button>
-        <h1 className="page-title">标签管理</h1>
-        <div className="header-spacer" />
-      </header>
+      <PageHeader title="标签管理" showBack />
 
       <main className="page-content">
         {/* 搜索框 */}
@@ -221,12 +211,11 @@ export function TagManagePage() {
               </div>
             ))
           ) : (
-            <div className="empty-state">
-              <span className="empty-icon"><IconTag /></span>
-              <p className="empty-text">
-                {searchKeyword ? '没有找到匹配的标签' : '还没有创建标签'}
-              </p>
-            </div>
+            <EmptyState
+              className="tag-empty"
+              icon={<IconTag />}
+              title={searchKeyword ? '没有找到匹配的标签' : '还没有创建标签'}
+            />
           )}
         </div>
       </main>

@@ -46,7 +46,7 @@
 
 .mcpg-icon {
   flex-shrink: 0;
-  font-size: 16px;
+  font-size: var(--text-base);
 }
 
 .mcpg-text {
@@ -66,7 +66,7 @@
 }
 
 .mcpg-badge {
-  font-size: 10px;
+  font-size: var(--text-2xs);
   line-height: 1;
   padding: 2px 4px;
   border-radius: var(--radius-xs);
@@ -84,7 +84,7 @@
 
 .mcpg-chev {
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--color-text-tertiary);
 }
 
@@ -107,7 +107,7 @@
   background: var(--color-bg-elevated);
   color: var(--color-text-tertiary);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-sm);
   line-height: 1;
   cursor: pointer;
 }

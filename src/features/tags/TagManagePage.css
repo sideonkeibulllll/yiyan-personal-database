@@ -2,53 +2,14 @@
   display: flex;
   flex-direction: column;
   min-height: 100dvh;
-  padding-bottom: calc(80px + var(--safe-bottom));
+  padding-bottom: var(--page-pad-bottom);
 }
 
-.page-header {
-  display: flex;
-  align-items: center;
-  padding: var(--space-4) var(--space-5);
-  gap: var(--space-3);
-}
-
-.back-btn {
-  width: 36px;
-  height: 36px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--radius-sm);
-  background: rgba(40, 41, 47, 0.6);
-  border: 1px solid var(--color-border-primary);
-  color: var(--color-text-secondary);
-  cursor: pointer;
-  transition: all var(--duration-fast) var(--ease-out);
-}
-
-.back-btn:active {
-  transform: scale(0.9);
-  border-color: var(--color-border-accent);
-}
-
-.page-title {
-  flex: 1;
-  font-size: var(--text-xl);
-  font-weight: 600;
-  color: var(--color-text-primary);
-  text-align: center;
-  font-family: inherit;
-}
-
-.header-spacer {
-  width: 36px;
-}
-
-.page-content {
+.tag-manage-page .page-content {
   flex: 1;
   display: flex;
   flex-direction: column;
-  padding: 0 var(--space-5);
+  padding: 0 var(--page-pad-x);
   gap: var(--space-4);
 }
 
@@ -116,23 +77,22 @@
   gap: var(--space-2);
 }
 
-.action-btn {
+.tag-manage-page .action-btn {
   flex: 1;
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-sm);
   font-size: var(--text-xs);
   color: var(--color-text-secondary);
-  background: rgba(40, 41, 47, 0.6);
-  border: 1px solid var(--color-border-primary);
+  background: var(--color-bg-elevated);
   cursor: pointer;
   transition: all var(--duration-fast) var(--ease-out);
 }
 
-.action-btn:active {
+.tag-manage-page .action-btn:active {
   transform: scale(0.98);
 }
 
-.action-btn.danger {
+.tag-manage-page .action-btn.danger {
   color: var(--color-error);
 }
 
@@ -175,28 +135,9 @@
   background: transparent;
 }
 
-/* === 空状态 === */
-.empty-state {
+/* === 空状态交给 components/ui/EmptyState === */
+.tag-empty {
   flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-3);
-  padding: var(--space-12) 0;
-}
-
-.empty-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--color-accent-primary);
-  opacity: 0.5;
-}
-
-.empty-text {
-  font-size: var(--text-sm);
-  color: var(--color-text-tertiary);
 }
 
 /* === 删除确认弹窗 === */
@@ -207,7 +148,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 300;
+  z-index: var(--z-modal);
   animation: fadeIn var(--duration-fast) var(--ease-out);
 }
 
@@ -259,7 +200,7 @@
   background: var(--color-error);
 }
 
-/* ��ǩ�ϲ�ģʽ */
+/* === 标签合并模式 === */
 .merge-toggle-btn {
   display: block;
   width: 100%;
@@ -306,7 +247,7 @@
 .merge-confirm-btn {
   padding: var(--space-1) var(--space-3);
   border-radius: var(--radius-xs);
-  background: var(--color-accent);
+  background: var(--color-accent-primary);
   color: white;
   border: none;
   font-size: var(--text-sm);
@@ -356,7 +297,7 @@
 .tag-manage-page .page-title {
   margin: 0;
   text-align: center;
-  font-size: 15px;
+  font-size: var(--text-base);
   font-weight: 550;
   letter-spacing: -0.01em;
 }
@@ -367,7 +308,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   color: var(--color-text-secondary);
 }
 
@@ -397,7 +338,7 @@
 
 .tag-manage-page .search-input {
   flex: 1;
-  font-size: 17px;
+  font-size: var(--text-lg);
   color: var(--color-text-primary);
   background: transparent;
   border: 0;
@@ -406,7 +347,7 @@
 
 .tag-manage-page .search-input::placeholder {
   color: var(--color-text-disabled);
-  font-size: 15px;
+  font-size: var(--text-base);
 }
 
 /* 合并开关：一枚胶囊 */
@@ -414,8 +355,8 @@
   height: 34px;
   padding: 0 15px;
   margin-bottom: 12px;
-  border-radius: 999px;
-  font-size: 12.5px;
+  border-radius: var(--radius-full);
+  font-size: var(--text-sm);
   color: var(--color-text-secondary);
   background: var(--color-bg-tertiary);
   box-shadow: var(--edge-top);
@@ -432,7 +373,7 @@
   border-radius: var(--radius-md);
   background: var(--color-bg-tertiary) !important;
   box-shadow: var(--edge-top) !important;
-  font-size: 12px;
+  font-size: var(--text-sm);
   line-height: 1.85;
   color: var(--color-text-secondary);
 }
@@ -445,16 +386,16 @@
   margin-top: 10px;
   padding-top: 10px;
   border-top: 1px solid rgba(255, 255, 255, 0.06);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .tag-manage-page .merge-confirm-btn {
   height: 32px;
   padding: 0 15px;
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   background: var(--color-accent-primary);
   color: var(--color-accent-ink);
-  font-size: 12.5px;
+  font-size: var(--text-sm);
   font-weight: 600;
   white-space: nowrap;
 }
@@ -507,7 +448,7 @@
 }
 
 .tag-manage-page .tag-name {
-  font-size: 15px;
+  font-size: var(--text-base);
   font-weight: 550;
   letter-spacing: -0.012em;
   color: var(--color-text-primary);
@@ -518,7 +459,7 @@
 }
 
 .tag-manage-page .tag-date {
-  font-size: 10.5px;
+  font-size: var(--text-2xs);
   color: var(--color-text-disabled);
   letter-spacing: 0.01em;
 }
@@ -532,8 +473,8 @@
 .tag-manage-page .tag-actions .action-btn {
   height: 27px;
   padding: 0 11px;
-  border-radius: 999px;
-  font-size: 11px;
+  border-radius: var(--radius-full);
+  font-size: var(--text-xs);
   color: var(--color-text-secondary);
   background: rgba(255, 255, 255, 0.05);
 }
@@ -555,10 +496,10 @@
   width: 100%;
   height: 34px;
   padding: 0 10px;
-  border-radius: 9px;
+  border-radius: var(--radius-xs);
   background: rgba(255, 255, 255, 0.05);
   color: var(--color-text-primary);
-  font-size: 13.5px;
+  font-size: var(--text-md);
   outline: none;
 }
 
@@ -566,8 +507,8 @@
 .tag-manage-page .edit-cancel {
   height: 27px;
   padding: 0 11px;
-  border-radius: 999px;
-  font-size: 11px;
+  border-radius: var(--radius-full);
+  font-size: var(--text-xs);
 }
 
 .tag-manage-page .edit-confirm {
@@ -588,7 +529,7 @@
 
 .tag-manage-page .empty-text {
   margin-top: 10px;
-  font-size: 13.5px;
+  font-size: var(--text-md);
   color: var(--color-text-tertiary);
 }
 

@@ -64,7 +64,7 @@
   flex: 0 0 auto;
   width: 28px;
   height: 28px;
-  border-radius: 8px;
+  border-radius: var(--radius-xs);
 }
 
 .widget-style-swatch.swatch-default {
@@ -76,14 +76,14 @@
   border: 1px solid rgba(255, 255, 255, 0.22);
   background:
     linear-gradient(rgba(20, 10, 3, 0.69), rgba(20, 10, 3, 0.69)),
-    linear-gradient(135deg, #7aa2ff, #ffb3d9);
+    linear-gradient(135deg, var(--color-info), #ffb3d9);
 }
 
 .widget-style-swatch.swatch-ultra {
   border: 1px solid rgba(255, 255, 255, 0.15);
   background:
     linear-gradient(rgba(10, 5, 1, 0.1), rgba(10, 5, 1, 0.1)),
-    linear-gradient(135deg, #7aa2ff, #ffb3d9);
+    linear-gradient(135deg, var(--color-info), #ffb3d9);
 }
 
 /* niko 底层时钟开关（v2.16.0）：一行复选框 */

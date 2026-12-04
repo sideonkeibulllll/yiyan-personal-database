@@ -51,7 +51,7 @@ export function PromptsPanel({ markDirty }: PromptsPanelProps) {
           <label className="form-label">{PROMPT_LABELS[key]}</label>
           <textarea
             className="form-input glass"
-            style={{ minHeight: '80px', fontFamily: 'monospace', fontSize: '12px', resize: 'vertical' }}
+            style={{ minHeight: '80px', fontFamily: 'monospace', fontSize: 'var(--text-sm)', resize: 'vertical' }}
             value={settings.ai.prompts[key] ?? ''}
             onChange={e => { updateAIConfig({
               prompts: {

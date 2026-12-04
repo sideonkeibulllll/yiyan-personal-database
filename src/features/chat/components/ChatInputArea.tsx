@@ -425,7 +425,7 @@ export function ChatInputArea({
                   >
                     <span className={`mcp-picker-checkbox ${allOn ? 'checked' : partial ? 'partial' : ''}`}>
                       {allOn && <IconCheck />}
-                      {partial && <span style={{ color: '#fff', fontSize: 12, lineHeight: 1 }}>–</span>}
+                      {partial && <span style={{ color: 'var(--color-text-primary)', fontSize: 'var(--text-sm)', lineHeight: 1 }}>–</span>}
                     </span>
                     <div className="mcp-picker-icon">{g.icon}</div>
                     <div className="mcp-picker-text">

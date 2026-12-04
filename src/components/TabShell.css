@@ -23,7 +23,7 @@
   -webkit-overflow-scrolling: touch;
   overscroll-behavior-y: contain;
   will-change: transform;
-  transition: transform 380ms cubic-bezier(0.32, 0.72, 0, 1);
+  transition: transform var(--duration-pane) var(--ease-pane);
 }
 
 /* 非当前页不接受点击，避免"看不见但点得到" */
@@ -38,7 +38,7 @@
 
 /* Chat 等全屏页：从右侧滑进来，和 Tab 的横向运动同一套语言 */
 .chat-page {
-  animation: paneFromRight 360ms cubic-bezier(0.32, 0.72, 0, 1) both;
+  animation: paneFromRight var(--duration-pane) var(--ease-pane) both;
 }
 
 @keyframes paneFromRight {

@@ -11,15 +11,10 @@ import { useSettingsStore } from '@/stores/settingsStore';
 import { ai } from '@/services/ai';
 import { hasAIAccess } from '@/utils/aiAccess';
 import type { Entry, Link } from '@/types';
+import { PageHeader } from '@/components/ui/PageHeader';
 import './LinkPage.css';
 
 /* SVG Icon Components */
-const IconArrowLeft = () => (
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-    <path d="m12 19-7-7 7-7" /><path d="M19 12H5" />
-  </svg>
-);
-
 const IconLink = () => (
   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
     <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
@@ -260,11 +255,15 @@ export function LinkPage() {
 
   return (
     <div className="link-page">
-      <header className="page-header">
-        <button className="back-btn" onClick={() => navigate(-1)}><IconArrowLeft /></button>
-        <h1 className="page-title">连线</h1>
-        <button className="add-link-btn" onClick={() => setShowAddLink(true)}><IconPlus /></button>
-      </header>
+      <PageHeader
+        title="连线"
+        showBack
+        right={
+          <button className="add-link-btn" onClick={() => setShowAddLink(true)} aria-label="添加连线">
+            <IconPlus />
+          </button>
+        }
+      />
 
       <main className="page-content">
         {/* 当前条目 */}
