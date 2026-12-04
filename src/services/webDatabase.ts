@@ -2,8 +2,8 @@
  * Web 平台数据库服务
  * 使用 localStorage 存储，便于开发和测试
  */
-import type { Entry, Tag, Group, Link, Settings, Attachment } from '@/types';
-import type { IDatabaseService, ChatSession } from './types';
+import type { Entry, EntryIndex, Tag, Group, Link, Settings, Attachment } from '@/types';
+import type { IDatabaseService, ChatSession, ChatSessionSummary } from './types';
 import { splitKeywords, rankAndFilter, relevanceScore } from '@/utils/searchRank';
 
 /** Simple content hash for deduplication */
@@ -37,6 +37,33 @@ class WebDatabaseService implements IDatabaseService {
 
   async getAllEntries(): Promise<Entry[]> {
     const entries = this.getEntriesFromStorage();
+    this.fillAttachmentsForEntries(entries);
+    return entries;
+  }
+
+  async getEntryIndexes(limit?: number): Promise<EntryIndex[]> {
+    let entries = this.getEntriesFromStorage();
+    if (typeof limit === 'number' && limit > 0) entries = entries.slice(0, limit);
+    this.fillAttachmentsForEntries(entries);
+    return entries.map(entry => ({
+      id: entry.id,
+      preview: (entry.content || '').slice(0, 160),
+      source: entry.source,
+      groupId: entry.groupId,
+      isStarred: entry.isStarred,
+      createdAt: entry.createdAt,
+      updatedAt: entry.updatedAt,
+      lastUsedAt: entry.lastUsedAt,
+      copyCount: entry.copyCount,
+      tags: entry.tags || [],
+      attachmentCount: entry.attachments?.length || 0,
+    }));
+  }
+
+  async getEntriesByIds(ids: string[]): Promise<Entry[]> {
+    if (ids.length === 0) return [];
+    const wanted = new Set(ids);
+    const entries = this.getEntriesFromStorage().filter(entry => wanted.has(entry.id));
     this.fillAttachmentsForEntries(entries);
     return entries;
   }
@@ -465,17 +492,59 @@ class WebDatabaseService implements IDatabaseService {
 
   async saveChatSession(session: ChatSession): Promise<void> {
     const sessions = this.getChatSessionsFromStorage();
+    const normalized = { ...session, messageCount: session.messages.length };
     const index = sessions.findIndex(s => s.id === session.id);
     if (index >= 0) {
-      sessions[index] = session;
+      sessions[index] = normalized;
     } else {
-      sessions.unshift(session);
+      sessions.unshift(normalized);
     }
     this.saveChatSessionsToStorage(sessions);
   }
 
   async getAllChatSessions(): Promise<ChatSession[]> {
     return this.getChatSessionsFromStorage().sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  async getChatSessionSummaries(): Promise<ChatSessionSummary[]> {
+    return this.getChatSessionsFromStorage()
+      .map(session => ({
+        id: session.id,
+        title: session.title,
+        messageCount: session.messageCount ?? session.messages.length,
+        createdAt: session.createdAt,
+        updatedAt: session.updatedAt,
+        model: session.model,
+        mcpEnabledTools: session.mcpEnabledTools,
+        mcpSearchResults: session.mcpSearchResults,
+        thinkingEnabled: session.thinkingEnabled,
+        thinkingEffort: session.thinkingEffort,
+      }))
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  async getChatSession(id: string): Promise<ChatSession | null> {
+    return this.getChatSessionsFromStorage().find(session => session.id === id) || null;
+  }
+
+  async updateChatSessionMeta(id: string, patch: {
+    title?: string;
+    model?: string;
+    mcpEnabledTools?: string[];
+    mcpSearchResults?: { entryId: string; content: string; source?: string }[];
+    thinkingEnabled?: boolean;
+    thinkingEffort?: 'high' | 'max';
+    updatedAt?: number;
+  }): Promise<void> {
+    const sessions = this.getChatSessionsFromStorage();
+    const index = sessions.findIndex(session => session.id === id);
+    if (index < 0) return;
+    sessions[index] = {
+      ...sessions[index],
+      ...patch,
+      updatedAt: patch.updatedAt ?? Date.now(),
+    };
+    this.saveChatSessionsToStorage(sessions);
   }
 
   async deleteChatSession(id: string): Promise<void> {

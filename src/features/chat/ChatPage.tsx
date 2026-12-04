@@ -47,10 +47,13 @@ import { EntryPickerPanel } from '@/components/EntryPickerPanel';
 import { IconBack, IconMore, IconPlus, IconTrash, IconShare, IconCheck, IconClose, IconChevronDown, IconTool, IconClipboard, IconMessage, IconBrain } from '@/components/icons';
 import type { Entry, Todo, AIProviderId } from '@/types';
 import {
-  loadChatSessions,
+  loadChatSessionSummaries,
+  loadChatSession,
   saveChatSession as saveSessionDb,
+  updateChatSessionMeta,
   deleteChatSession as deleteSessionDb,
 } from '@/services/chatSessionService';
+import type { ChatSessionSummary } from '@/services/types';
 import {
   pickImages,
   takePhoto,
@@ -77,6 +80,23 @@ import { getActiveChatStream, setActiveChatStream, subscribeChatStream } from '.
 
 /** 上次打开的会话 id（v3.6.9：从文件页/全文页返回时用来恢复对话） */
 const LAST_CHAT_SESSION_KEY = 'yiyan_chat_last_session_v1';
+
+/** 会话摘要 → UI 会话（messages 先空着，切到时再按需加载） */
+function summaryToChatSession(summary: ChatSessionSummary): ChatSession {
+  return {
+    id: summary.id,
+    title: summary.title,
+    messages: [],
+    messageCount: summary.messageCount,
+    createdAt: summary.createdAt,
+    updatedAt: summary.updatedAt,
+    model: summary.model,
+    mcpEnabledTools: summary.mcpEnabledTools,
+    mcpSearchResults: summary.mcpSearchResults,
+    thinkingEnabled: summary.thinkingEnabled,
+    thinkingEffort: summary.thinkingEffort,
+  };
+}
 
 /**
  * 上一次启用过的工具（v5.2.1）
@@ -118,6 +138,8 @@ export function ChatPage() {
 
   const [sessions, setSessions] = useState<ChatSession[]>(() => loadSessionsSync());
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
+  /** 正在按需加载某个会话的 messages（摘要态切到详情时） */
+  const [sessionLoading, setSessionLoading] = useState(false);
   const [input, setInput] = useState('');
   /** v3.5.3: 待发送图片（只在内存里，发送时才落盘 —— 选完不发的不会留垃圾文件） */
   const [pendingImages, setPendingImages] = useState<PendingChatImage[]>([]);
@@ -271,6 +293,20 @@ export function ChatPage() {
   const stickToBottomRef = useRef(true);
   /** sessions 最新镜像：流式回调需要在 React state 之外读取/更新最新值 */
   const sessionsRef = useRef<ChatSession[]>(sessions);
+
+  /** 摘要态 → 完整会话：只加载被点开的这一条 messages */
+  const loadSessionDetail = useCallback(async (id: string): Promise<ChatSession | null> => {
+    const detail = await loadChatSession(id);
+    if (!detail) return null;
+    const ui = detail as unknown as ChatSession;
+    const next = sessionsRef.current.map(s => s.id === id
+      ? { ...s, ...ui, messageCount: ui.messages.length }
+      : s
+    );
+    sessionsRef.current = next;
+    setSessions(next);
+    return ui;
+  }, []);
 
   /* === v3.5.0: 输入草稿 & 撤销栈（按会话隔离） ===
    * - 草稿：localStorage 按会话 id 存档（切换保留、退出不丢）
@@ -512,12 +548,12 @@ export function ChatPage() {
   // 并消费「怕了么 → 聊天」来料草稿（v3.3.0：新建对话 + 预填输入框，不自动发送）
   useEffect(() => {
     let mounted = true;
-    const consumePendingDraft = (base: ChatSession[]) => {
+    const consumePendingDraft = (base: ChatSession[]): string | null => {
       const pending = (window as any).__yiyan_pending_chat_draft__ as { text?: string } | undefined;
-      if (!pending || typeof pending.text !== 'string' || !pending.text.trim()) return;
+      if (!pending || typeof pending.text !== 'string' || !pending.text.trim()) return null;
       delete (window as any).__yiyan_pending_chat_draft__;
       // 与「新建对话」同语义：复用已有空会话，否则新建一个
-      const emptySession = base.find(s => s.messages.length === 0);
+      const emptySession = base.find(s => (s.messageCount ?? s.messages.length) === 0);
       let targetId: string;
       if (emptySession) {
         sessionsRef.current = base;
@@ -529,6 +565,7 @@ export function ChatPage() {
           id: createId(),
           title: '新对话',
           messages: [],
+          messageCount: 0,
           // v5.2.1：和「新建对话」同语义，工具带上一次显式选过的那组
           mcpEnabledTools: readLastMcpTools(),
           createdAt: Date.now(),
@@ -550,27 +587,49 @@ export function ChatPage() {
       inputRefMirror.current = pending.text;
       setHistoryVersion(v => v + 1);
       setInput(pending.text);
+      return targetId;
     };
-    loadChatSessions().then(dbSessions => {
-      if (!mounted) return;
-      let base = sessionsRef.current;
-      if (dbSessions.length > 0) {
-        base = dbSessions as unknown as ChatSession[];
+
+    void (async () => {
+      try {
+        // 先读摘要（不含 messages），再只加载当前会话的正文
+        const summaries = await loadChatSessionSummaries();
+        if (!mounted) return;
+        const base = summaries.length > 0
+          ? summaries.map(summaryToChatSession)
+          : sessionsRef.current;
         sessionsRef.current = base;
         setSessions(base);
+
+        const pendingTarget = consumePendingDraft(base);
+        // v3.6.9：ChatPage 不读路由里的会话 id，从文件页/全文页「返回上一页」回来时
+        // 若没有指定会话，接上上次打开的那个，别把用户丢回空白新对话。
+        const savedSessionId = localStorage.getItem(LAST_CHAT_SESSION_KEY);
+        const candidate = pendingTarget
+          ?? (savedSessionId && base.some(item => item.id === savedSessionId) ? savedSessionId : null)
+          ?? base[0]?.id
+          ?? null;
+
+        if (candidate) {
+          const target = sessionsRef.current.find(s => s.id === candidate);
+          if (target && target.messages.length === 0 && (target.messageCount ?? 0) > 0) {
+            setSessionLoading(true);
+            try {
+              await loadSessionDetail(candidate);
+            } finally {
+              if (mounted) setSessionLoading(false);
+            }
+            if (!mounted) return;
+          }
+          setCurrentSessionId(prev => prev ?? candidate);
+        }
+      } catch {
+        if (mounted) consumePendingDraft(sessionsRef.current);
       }
-      consumePendingDraft(base);
-      // v3.6.9：ChatPage 不读路由里的会话 id，从文件页/全文页「返回上一页」回来时
-      // 若没有指定会话，接上上次打开的那个，别把用户丢回空白新对话。
-      const savedSessionId = localStorage.getItem(LAST_CHAT_SESSION_KEY);
-      if (savedSessionId && base.some(item => item.id === savedSessionId)) {
-        setCurrentSessionId(prev => prev ?? savedSessionId);
-      }
-    }).catch(() => {
-      if (mounted) consumePendingDraft(sessionsRef.current);
-    });
+    })();
+
     return () => { mounted = false; };
-  }, []);
+  }, [getHistoryByKey, loadSessionDetail]);
 
   // 记住当前会话（刷新/返回时恢复）
   useEffect(() => {
@@ -734,12 +793,27 @@ export function ChatPage() {
   }, [flushPendingSessionWrites]);
 
   const persistSessions = useCallback((next: ChatSession[]) => {
+    const prevById = new Map(sessionsRef.current.map(s => [s.id, s]));
     sessionsRef.current = next;
     setSessions(next);
-    // 异步写入数据库（不阻塞 UI）；同会话挂起的旧版本直接丢弃，防旧覆盖新
-    next.forEach(s => {
-      persistPendingRef.current.delete(s.id);
-      saveSessionDb(s).catch(() => {});
+    // 只写真正变化的会话；未加载 messages 的摘要只写元信息，绝不覆盖整段 messages
+    next.forEach(session => {
+      if (prevById.get(session.id) === session) return;
+      persistPendingRef.current.delete(session.id);
+      const messagesLoaded = session.messages.length > 0 || (session.messageCount ?? 0) === 0;
+      if (messagesLoaded) {
+        saveSessionDb(session).catch(() => {});
+      } else {
+        updateChatSessionMeta(session.id, {
+          title: session.title,
+          model: session.model,
+          mcpEnabledTools: session.mcpEnabledTools,
+          mcpSearchResults: session.mcpSearchResults,
+          thinkingEnabled: session.thinkingEnabled,
+          thinkingEffort: session.thinkingEffort,
+          updatedAt: session.updatedAt,
+        }).catch(() => {});
+      }
     });
   }, []);
 
@@ -750,7 +824,7 @@ export function ChatPage() {
    */
   const updateSessionMessages = useCallback((sessionId: string, msgs: ChatMessage[], mode: 'debounced' | 'immediate' = 'immediate') => {
     const next = sessionsRef.current.map(s => s.id === sessionId
-      ? { ...s, messages: msgs, updatedAt: Date.now() }
+      ? { ...s, messages: msgs, messageCount: msgs.length, updatedAt: Date.now() }
       : s
     );
     sessionsRef.current = next;
@@ -843,7 +917,7 @@ export function ChatPage() {
   /* === 新建对话 === */
   const handleNewChat = useCallback(() => {
     const inheritTools = readLastMcpTools();
-    const emptySession = sessions.find(s => s.messages.length === 0);
+    const emptySession = sessions.find(s => (s.messageCount ?? s.messages.length) === 0);
     if (emptySession) {
       // 复用已有空会话时，把当前思考模式同步过去（v2.11.0：新对话继承当前开关，避免"刚开了又关"）
       // v5.2.1：工具也一起带上 —— 空会话里没有对话内容，工具没有"属于那一轮"的语义
@@ -858,6 +932,7 @@ export function ChatPage() {
         id: createId(),
         title: '新对话',
         messages: [],
+        messageCount: 0,
         // v2.11.0: 新建对话继承当前思考模式
         // v5.2.1: 工具继承"上一次显式选过的那组"（原 v3.6.0 是从零开始）
         thinkingEnabled,
@@ -875,11 +950,21 @@ export function ChatPage() {
     if (isMobile) setSidebarOpen(false);
   }, [sessions, persistSessions, isMobile, thinkingEnabled, thinkingEffort]);
 
-  const handleSelectSession = useCallback((id: string) => {
+  const handleSelectSession = useCallback(async (id: string) => {
+    const target = sessionsRef.current.find(s => s.id === id);
+    // 摘要态：先按需加载这条会话的 messages，再切过去，避免闪一下空欢迎页
+    if (target && target.messages.length === 0 && (target.messageCount ?? 0) > 0) {
+      setSessionLoading(true);
+      try {
+        await loadSessionDetail(id);
+      } finally {
+        setSessionLoading(false);
+      }
+    }
     setCurrentSessionId(id);
     // 侧栏现在是抽屉（桌面/手机同一套），选完就收起
     setSidebarOpen(false);
-  }, []);
+  }, [loadSessionDetail]);
 
   const handleDeleteSession = useCallback((id: string, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -891,9 +976,14 @@ export function ChatPage() {
     persistSessions(next);
     deleteSessionDb(id).catch(() => {});
     if (currentSessionId === id) {
-      setCurrentSessionId(next[0]?.id ?? null);
+      const nextId = next[0]?.id ?? null;
+      setCurrentSessionId(nextId);
+      const target = nextId ? next.find(s => s.id === nextId) : null;
+      if (target && target.messages.length === 0 && (target.messageCount ?? 0) > 0) {
+        void loadSessionDetail(target.id);
+      }
     }
-  }, [sessions, currentSessionId, persistSessions]);
+  }, [sessions, currentSessionId, persistSessions, loadSessionDetail]);
 
   /* === 重命名 === */
   const handleStartRename = useCallback((id: string, currentTitle: string, e: React.MouseEvent) => {
@@ -910,25 +1000,31 @@ export function ChatPage() {
   }, [sessions, persistSessions, renameValue]);
 
   /* === 分叉 === */
-  const handleForkSession = useCallback((id: string, e: React.MouseEvent) => {
+  const handleForkSession = useCallback(async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    const source = sessions.find(s => s.id === id);
+    let source = sessionsRef.current.find(s => s.id === id);
     if (!source) return;
+    // 摘要态分叉：先把源会话的 messages 取回来，否则会分叉出一份空对话
+    if (source.messages.length === 0 && (source.messageCount ?? 0) > 0) {
+      source = await loadSessionDetail(id) ?? source;
+    }
     const forked: ChatSession = {
       id: createId(),
       title: `${source.title} (副本)`,
       messages: source.messages.map(m => ({ ...m, id: createId() })),
+      messageCount: source.messages.length,
       model: source.model,
       mcpEnabledTools: source.mcpEnabledTools,
+      mcpSearchResults: source.mcpSearchResults,
       // v2.11.0: 思考模式随对话一起复制
       thinkingEnabled: source.thinkingEnabled,
       thinkingEffort: source.thinkingEffort,
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };
-    persistSessions([forked, ...sessions]);
+    persistSessions([forked, ...sessionsRef.current]);
     setCurrentSessionId(forked.id);
-  }, [sessions, persistSessions]);
+  }, [loadSessionDetail, persistSessions]);
 
   /* === 模型选择 === */
   const handleSelectModel = useCallback((model: string) => {
@@ -1095,10 +1191,18 @@ export function ChatPage() {
     const off = subscribeChatStream(stream => {
       const busy = !!stream && !!currentSessionId && stream.sessionId === currentSessionId;
       setExternalBusy(busy);
-      // 别人的流刚结束 → 从库里重读（自己发起的流不用，本地已有最终状态）
+      // 别人的流刚结束 → 重读摘要 + 当前会话（自己发起的流不用，本地已有最终状态）
       if (!stream && !streamingOwnRef.current) {
-        // 数据层的 ChatSession 与 UI 的 ChatSession 是两套结构（字段一致），这里按 UI 类型接
-        void loadChatSessions().then(list => setSessions(list as unknown as ChatSession[]));
+        void (async () => {
+          const summaries = await loadChatSessionSummaries();
+          const next = summaries.map(summaryToChatSession);
+          sessionsRef.current = next;
+          setSessions(next);
+          const current = next.find(s => s.id === currentSessionId);
+          if (current && current.messageCount && current.messageCount > 0) {
+            await loadSessionDetail(current.id);
+          }
+        })();
       }
     });
     return off;
@@ -1151,6 +1255,17 @@ export function ChatPage() {
     let sessionId = currentSessionId ?? createId();
     let session = sessions.find(s => s.id === sessionId);
     let baseSessions = sessions;
+
+    // 摘要态直接发消息：先把历史 messages 取回来，避免只把新消息写进去
+    if (session && session.messages.length === 0 && (session.messageCount ?? 0) > 0) {
+      const loaded = await loadSessionDetail(sessionId);
+      if (!loaded) {
+        alert('这个对话的历史加载失败，请重试一次');
+        return;
+      }
+      session = loaded;
+      baseSessions = sessionsRef.current;
+    }
 
     const titleSeed = text || pendingFiles[0]?.name || attachedPrompts.map(p => p.title).join('+') || '图片消息';
 
@@ -2179,19 +2294,23 @@ export function ChatPage() {
         </header>
 
         {/* 消息流 */}
-        <ChatMessageList
-          messages={messages}
-          sessionId={currentSessionId}
-          selectMode={selectMode}
-          selectedMsgIds={selectedMsgIds}
-          isLoading={isLoading}
-          hasApiKey={!!providerAPIKey}
-          containerRef={messagesContainerRef}
-          endRef={messagesEndRef}
-          onToggleSelect={handleToggleSelectMsg}
-          onConfirmAction={resolveConfirm}
-          onDeleteTurn={handleDeleteTurn}
-        />
+        {sessionLoading ? (
+          <div className="chat-session-loading">正在加载对话…</div>
+        ) : (
+          <ChatMessageList
+            messages={messages}
+            sessionId={currentSessionId}
+            selectMode={selectMode}
+            selectedMsgIds={selectedMsgIds}
+            isLoading={isLoading}
+            hasApiKey={!!providerAPIKey}
+            containerRef={messagesContainerRef}
+            endRef={messagesEndRef}
+            onToggleSelect={handleToggleSelectMsg}
+            onConfirmAction={resolveConfirm}
+            onDeleteTurn={handleDeleteTurn}
+          />
+        )}
 
         {/* 翻上去看历史时，右下角给一个回底部小钮 */}
         {!atBottom && messages.length > 0 && (

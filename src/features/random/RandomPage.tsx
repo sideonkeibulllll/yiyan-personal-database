@@ -70,6 +70,7 @@ const ChevronRightIcon = () => (
 export function RandomPage() {
   const navigate = useNavigate();
   const entries = useEntryStore(state => state.entries);
+  const isFullyLoaded = useEntryStore(state => state.isFullyLoaded);
   const markAsUsed = useEntryStore(state => state.markAsUsed);
   const toggleStar = useEntryStore(state => state.toggleStar);
   const setEntryTags = useEntryStore(state => state.setEntryTags);
@@ -92,6 +93,8 @@ export function RandomPage() {
   const cardsStackRef = useRef<HTMLDivElement>(null);
   // 上次抽取的 id 列表，用于避免连续两屏重复
   const lastIdsRef = useRef<Set<string>>(new Set());
+  // 抽取序号：索引变化/连续点击时，旧的一批正文请求结果直接丢弃
+  const pickSeqRef = useRef(0);
 
   // v2.12.0: 「直达卡片」——通知点击 / 外部跳转（?focus=<id>）时置顶并短暂高亮
   const [searchParams, setSearchParams] = useSearchParams();
@@ -173,12 +176,14 @@ export function RandomPage() {
     } catch { /* 忽略存储失败 */ }
   }, []);
 
-  // 抽取一批随机条目
-  const getRandomEntries = useCallback(() => {
+  // 从瘦索引抽一批 id，再按需取正文（只跨桥 7 条，而不是整个库）
+  const getRandomEntries = useCallback(async (nextFilter?: EntryFilterState) => {
+    const seq = ++pickSeqRef.current;
+    const activeFilter = nextFilter ?? filter;
     const filtered = filterEntries(entries, {
-      tagIds: filter.tagIds.length > 0 ? filter.tagIds : undefined,
-      isStarred: filter.starred,
-      ...resolveTimeRange(filter.timeRange),
+      tagIds: activeFilter.tagIds.length > 0 ? activeFilter.tagIds : undefined,
+      isStarred: activeFilter.starred,
+      ...resolveTimeRange(activeFilter.timeRange),
     });
 
     if (filtered.length === 0) {
@@ -195,7 +200,7 @@ export function RandomPage() {
     }
 
     // 加权随机抽一批（最近少看的更容易被抽到）
-    const result: Entry[] = [];
+    const picked: typeof filtered = [];
     const usedIds = new Set<string>();
     const pickCount = Math.min(listSize, candidates.length);
 
@@ -204,36 +209,58 @@ export function RandomPage() {
       if (remaining.length === 0) break;
       const selected = weightedRandomSelect(remaining);
       if (!selected) break;
-      result.push(selected);
+      picked.push(selected);
       usedIds.add(selected.id);
     }
 
     // 如果排除后不够，从全量里补
-    if (result.length < listSize && filtered.length > result.length) {
-      for (let i = result.length; i < Math.min(listSize, filtered.length); i++) {
+    if (picked.length < listSize && filtered.length > picked.length) {
+      for (let i = picked.length; i < Math.min(listSize, filtered.length); i++) {
         const remaining = filtered.filter(e => !usedIds.has(e.id));
         if (remaining.length === 0) break;
         const selected = weightedRandomSelect(remaining);
         if (!selected) break;
-        result.push(selected);
+        picked.push(selected);
         usedIds.add(selected.id);
       }
     }
 
-    // 更新 lastIds
-    lastIdsRef.current = new Set(result.map(e => e.id));
+    // 更新 lastIds（索引 id 即可）
+    lastIdsRef.current = new Set(picked.map(e => e.id));
+
+    // 按 id 取正文/附件，并按抽中顺序还原
+    let result: Entry[] = [];
+    if (picked.length > 0) {
+      try {
+        const db = await getDatabase();
+        const fullEntries = await db.getEntriesByIds(picked.map(e => e.id));
+        if (seq !== pickSeqRef.current) return;
+        const byId = new Map(fullEntries.map(e => [e.id, e]));
+        result = picked
+          .map(e => byId.get(e.id))
+          .filter((e): e is Entry => !!e);
+      } catch (err) {
+        console.error('[RandomPage] 加载卡片正文失败:', err);
+        if (seq === pickSeqRef.current) {
+          setCurrentEntries([]);
+          setIsLoading(false);
+        }
+        return;
+      }
+    }
 
     setCurrentEntries(result);
     setExpandedIds(new Set());
-    // a: 保存快照
-    saveSnapshot(result);
+    // 只有全量索引到位后才保存快照：否则会把「最近 50 条里抽的 7 条」当成正式批次
+    if (isFullyLoaded) saveSnapshot(result);
     setIsLoading(false);
-  }, [entries, filter, listSize, saveSnapshot]);
+  }, [entries, filter, isFullyLoaded, listSize, saveSnapshot]);
 
   // 初始加载 — a: 优先从快照恢复，避免重新进入页面时内容变换
   useEffect(() => {
     if (entries.length > 0) {
-      const restored = restoreSnapshot();
+      // 全量索引还没到时不恢复快照，等全量到达后再正式抽一批
+      const restored = isFullyLoaded ? restoreSnapshot() : null;
       if (restored && restored.length > 0) {
         // 快照恢复成功，但仍需检查这些条目是否还存在
         const existingIds = new Set(entries.map(e => e.id));
@@ -245,11 +272,11 @@ export function RandomPage() {
         }
       }
       // 快照不存在或有部分失效，重新抽取
-      getRandomEntries();
+      void getRandomEntries();
     } else {
       setIsLoading(false);
     }
-  }, [entries, getRandomEntries, restoreSnapshot]);
+  }, [entries, getRandomEntries, isFullyLoaded, restoreSnapshot]);
 
   // v2.12.0: ?focus=<id> 直达——把目标卡片置顶并短暂高亮（记忆来信通知的落点）
   // 执行顺序说明：本 effect 声明在「初始加载」之后，同一次提交中先恢复快照、再插入目标卡，
@@ -257,6 +284,7 @@ export function RandomPage() {
   // 刻意不做「每实例一次」拦截：hash 变化不重挂载组件，同一会话内多次点通知都必须生效；
   // 置顶（去重前插）/清理参数本身幂等，重复执行无副作用。
   useEffect(() => {
+    let cancelled = false;
     if (!focusId) return;
     if (entries.length === 0) return; // 等数据就绪再消费
     const target = entries.find(e => e.id === focusId);
@@ -264,14 +292,21 @@ export function RandomPage() {
     setSearchParams({}, { replace: true });
     if (!target) return;
 
-    setCurrentEntries(prev => {
-      const rest = prev.filter(e => e.id !== target.id);
-      return [target, ...rest];
-    });
-    setFocusHighlightId(target.id);
-    if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
-    focusTimerRef.current = setTimeout(() => setFocusHighlightId(null), 2600);
-    cardsStackRef.current?.scrollTo?.({ top: 0 });
+    void (async () => {
+      const db = await getDatabase();
+      const full = await db.getEntryById(focusId);
+      if (cancelled || !full) return;
+      setCurrentEntries(prev => {
+        const rest = prev.filter(e => e.id !== full.id);
+        return [full, ...rest];
+      });
+      setFocusHighlightId(full.id);
+      if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
+      focusTimerRef.current = setTimeout(() => setFocusHighlightId(null), 2600);
+      cardsStackRef.current?.scrollTo?.({ top: 0 });
+    })();
+
+    return () => { cancelled = true; };
   }, [focusId, entries, setSearchParams]);
 
   // 加载当前批次的缩略图
@@ -455,7 +490,7 @@ export function RandomPage() {
   // 下一屏（重新随机抽取，并回到顶部）
   const handleRefresh = useCallback(() => {
     setIsLoading(true);
-    getRandomEntries();
+    void getRandomEntries();
     // 内部锚点 + 页面级滚动双重复位，确保任何一层滚动了都能回到顶部
     cardsStackRef.current?.scrollTo({ top: 0 });
     window.scrollTo({ top: 0 });
@@ -469,41 +504,9 @@ export function RandomPage() {
     persistFilter(next);
     lastIdsRef.current = new Set();
     setIsLoading(true);
-
-    // 重新获取随机条目
-    const filtered = filterEntries(entries, {
-      tagIds: next.tagIds.length > 0 ? next.tagIds : undefined,
-      isStarred: next.starred,
-      ...resolveTimeRange(next.timeRange),
-    });
-
-    if (filtered.length === 0) {
-      setCurrentEntries([]);
-      setIsLoading(false);
-      return;
-    }
-
-    const result: Entry[] = [];
-    const usedIds = new Set<string>();
-    const pickCount = Math.min(listSize, filtered.length);
-
-    for (let i = 0; i < pickCount; i++) {
-      const remaining = filtered.filter(e => !usedIds.has(e.id));
-      if (remaining.length === 0) break;
-      const selected = weightedRandomSelect(remaining);
-      if (!selected) break;
-      result.push(selected);
-      usedIds.add(selected.id);
-    }
-
-    lastIdsRef.current = new Set(result.map(e => e.id));
-    setCurrentEntries(result);
-    setExpandedIds(new Set());
     cardsStackRef.current?.scrollTo({ top: 0 });
-    // a: 保存快照
-    saveSnapshot(result);
-    setIsLoading(false);
-  }, [entries, listSize, saveSnapshot, persistFilter]);
+    void getRandomEntries(next);
+  }, [getRandomEntries, persistFilter]);
 
   // v3.5.0: 当前是否处于筛选状态（右上角筛选按钮标橙提示；v3.5.0 起不再显示上方标签块）
   const hasActiveFilter = filter.tagIds.length > 0 || filter.starred !== undefined || !!filter.timeRange.preset;

@@ -4,6 +4,12 @@
  */
 import type { Entry } from '@/types';
 
+/** 随机/筛选只需要这些字段，完整 Entry 与瘦 EntryIndex 都满足 */
+type WeightedEntry = Pick<Entry, 'isStarred' | 'lastUsedAt'>;
+type FilterableEntry = Pick<Entry, 'isStarred' | 'createdAt' | 'updatedAt'> & {
+  tags?: Array<{ id: string }>;
+};
+
 /**
  * 计算条目权重
  * 基础权重 = 1
@@ -11,7 +17,7 @@ import type { Entry } from '@/types';
  * 5天内使用 +1（2倍）
  * 星标 + 近期使用 = 4倍
  */
-export function calculateWeight(entry: Entry, now: number = Date.now()): number {
+export function calculateWeight(entry: WeightedEntry, now: number = Date.now()): number {
   let weight = 1;
 
   if (entry.isStarred) {
@@ -28,7 +34,7 @@ export function calculateWeight(entry: Entry, now: number = Date.now()): number 
 /**
  * 加权随机选择
  */
-export function weightedRandomSelect(entries: Entry[], now: number = Date.now()): Entry | null {
+export function weightedRandomSelect<T extends WeightedEntry>(entries: T[], now: number = Date.now()): T | null {
   if (entries.length === 0) return null;
 
   const weights = entries.map(entry => calculateWeight(entry, now));
@@ -49,8 +55,8 @@ export function weightedRandomSelect(entries: Entry[], now: number = Date.now())
 /**
  * 根据筛选条件过滤条目
  */
-export function filterEntries(
-  entries: Entry[],
+export function filterEntries<T extends FilterableEntry>(
+  entries: T[],
   options?: {
     tagIds?: string[];
     isStarred?: boolean;
@@ -58,7 +64,7 @@ export function filterEntries(
     modifiedAfter?: number;
     modifiedBefore?: number;
   }
-): Entry[] {
+): T[] {
   let filtered = [...entries];
 
   if (options?.tagIds && options.tagIds.length > 0) {

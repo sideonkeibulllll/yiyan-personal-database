@@ -11,7 +11,6 @@
 import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import { getDatabase } from '@/services/database';
 import { getTodoDatabase } from '@/services/todoDatabase';
-import { useEntryStore } from '@/stores/entryStore';
 import type { Entry, Todo } from '@/types';
 import './EntryPickerPanel.css';
 
@@ -240,9 +239,8 @@ export function EntryPickerPanel({
           // 有关键词：保留 searchEntries 的相关度排序（不再被「最近使用」覆盖）
           results = await db.searchEntries(searchQuery.trim(), { limit: PICKER_ENTRY_LIMIT });
         } else {
-          // store 全量加载完成后直接复用，避免打开选择器又全量读一次库
-          const store = useEntryStore.getState();
-          results = (store.isFullyLoaded ? store.entries : await db.getAllEntries()).slice();
+          // 浏览全部：只取最近 300 条完整条目，不再把全库搬进弹层
+          results = await db.searchEntries('', { limit: PICKER_ENTRY_LIMIT });
           // === 修复 2：浏览全部时按最近复制和最近长按排序 ===
           const COPY_KEY = '__yiyan_last_copy_at__';
           const MENU_KEY = '__yiyan_last_menu_at__';

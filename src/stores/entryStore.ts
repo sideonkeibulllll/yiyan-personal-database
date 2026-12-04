@@ -1,13 +1,50 @@
 /**
  * 条目状态管理
+ *
+ * v5.4.0：store 持有的是「瘦索引」（EntryIndex），只含列表/筛选字段 + 160 字预览。
+ * 正文/附件路径不再常驻内存，随机页抽中或详情页打开时再按 id 取完整 Entry。
  */
 import { create } from 'zustand';
-import type { Attachment, Entry, Tag } from '@/types';
+import type { Attachment, Entry, EntryIndex, Tag } from '@/types';
 import { getDatabase } from '@/services/database';
 
+/** 完整条目 → 瘦索引（新增条目时用） */
+function toEntryIndex(entry: Entry): EntryIndex {
+  return {
+    id: entry.id,
+    preview: (entry.content || '').slice(0, 160),
+    source: entry.source,
+    groupId: entry.groupId,
+    isStarred: entry.isStarred,
+    createdAt: entry.createdAt,
+    updatedAt: entry.updatedAt,
+    lastUsedAt: entry.lastUsedAt,
+    copyCount: entry.copyCount,
+    tags: entry.tags || [],
+    attachmentCount: entry.attachments?.length || 0,
+  };
+}
+
+/** 把 Partial<Entry> 的更新合并进瘦索引 */
+function patchEntryIndex(index: EntryIndex, updates: Partial<Entry>): EntryIndex {
+  return {
+    ...index,
+    preview: updates.content !== undefined ? updates.content.slice(0, 160) : index.preview,
+    source: updates.source !== undefined ? updates.source : index.source,
+    groupId: updates.groupId !== undefined ? updates.groupId : index.groupId,
+    isStarred: updates.isStarred !== undefined ? updates.isStarred : index.isStarred,
+    updatedAt: updates.updatedAt !== undefined ? updates.updatedAt : index.updatedAt,
+    lastUsedAt: updates.lastUsedAt !== undefined ? updates.lastUsedAt : index.lastUsedAt,
+    copyCount: updates.copyCount !== undefined ? updates.copyCount : index.copyCount,
+    tags: updates.tags !== undefined ? updates.tags : index.tags,
+    attachmentCount: updates.attachments !== undefined ? updates.attachments.length : index.attachmentCount,
+  };
+}
+
 interface EntryStore {
-  entries: Entry[];
-  /** 是否已经完成一次全量加载（渐进式加载的第一批 50 条不算） */
+  /** 瘦索引列表（不是完整正文） */
+  entries: EntryIndex[];
+  /** 是否已经完成一次全量索引加载（渐进式加载的第一批 50 条不算） */
   isFullyLoaded: boolean;
   currentEntry: Entry | null;
   isLoading: boolean;
@@ -15,14 +52,14 @@ interface EntryStore {
 
   // 操作
   loadEntries: () => Promise<void>;
-  /** 启动优化（v2.4.3）：先取最近 N 条让首屏可用，剩余全量在后台补齐 */
+  /** 启动优化：先取最近 N 条索引，剩余全量索引在后台补齐 */
   loadEntriesProgressive: (firstBatch?: number) => Promise<void>;
   addEntry: (content: string, options?: { source?: string; groupId?: string; supplement?: string }) => Promise<Entry>;
   updateEntry: (id: string, updates: Partial<Entry>) => Promise<void>;
   deleteEntry: (id: string) => Promise<void>;
   toggleStar: (id: string) => Promise<void>;
   markAsUsed: (id: string) => Promise<void>;
-  /** 仅同步 store 里的附件列表（编辑页加/删图片后调用，不重复写库） */
+  /** 仅同步 store 里的附件数量（编辑页加/删图片后调用，不重复写库） */
   setEntryAttachments: (id: string, attachments: Attachment[]) => void;
   /** 仅同步 store 里的标签列表（就地打标签后调用，不重复写库） */
   setEntryTags: (id: string, tags: Tag[]) => void;
@@ -42,7 +79,7 @@ export const useEntryStore = create<EntryStore>((set, get) => ({
     set({ isLoading: true, error: null });
     try {
       const db = await getDatabase();
-      const entries = await db.getAllEntries();
+      const entries = await db.getEntryIndexes();
       set({ entries, isFullyLoaded: true, isLoading: false });
     } catch (error) {
       set({ error: (error as Error).message, isLoading: false });
@@ -50,32 +87,29 @@ export const useEntryStore = create<EntryStore>((set, get) => ({
   },
 
   /**
-   * 启动优化（v2.4.3）
-   * 两段式加载：先用 SQL 层 LIMIT 取回最近 N 条（首页只需要看最近几条），
-   * 让界面尽快可用；随后在后台静默补齐全量数据。
-   * 全量数据补齐后覆盖 entries，保证搜索/随机等页面拿到的仍是完整列表。
+   * 两段式加载：
+   * 1. 最近 N 条瘦索引（几十 KB），随机页第一屏先有牌；
+   * 2. 后台补齐全量瘦索引（20k 条约 8~10MB，而不是全量正文 33MB）。
    */
   loadEntriesProgressive: async (firstBatch = 50) => {
     set({ isLoading: true, error: null });
     try {
       const db = await getDatabase();
 
-      // 第一段：只要最近 N 条（优先走支持 LIMIT 的实现）
-      const recent = await db.getRecentEntries(firstBatch);
+      const recent = await db.getEntryIndexes(firstBatch);
       set({ entries: recent, isLoading: false });
 
-      // 第二段：后台补齐全量，不阻塞任何渲染
-      const all = await db.getAllEntries();
+      const all = await db.getEntryIndexes();
       if (all.length > recent.length) {
         set({ entries: all, isFullyLoaded: true });
       } else {
         set({ isFullyLoaded: true });
       }
     } catch (error) {
-      // 降级：任一步失败都退回全量加载
+      // 降级：任一步失败都退回全量索引
       try {
         const db = await getDatabase();
-        set({ entries: await db.getAllEntries(), isFullyLoaded: true, isLoading: false });
+        set({ entries: await db.getEntryIndexes(), isFullyLoaded: true, isLoading: false });
       } catch (e) {
         set({ error: (e as Error).message, isLoading: false });
       }
@@ -97,7 +131,8 @@ export const useEntryStore = create<EntryStore>((set, get) => ({
       copyCount: 0,
     });
 
-    set(state => ({ entries: [entry, ...state.entries] }));
+    const index = toEntryIndex(entry);
+    set(state => ({ entries: [index, ...state.entries] }));
     return entry;
   },
 
@@ -105,7 +140,7 @@ export const useEntryStore = create<EntryStore>((set, get) => ({
     const db = await getDatabase();
     await db.updateEntry(id, updates);
     set(state => ({
-      entries: state.entries.map(e => e.id === id ? { ...e, ...updates } : e),
+      entries: state.entries.map(e => e.id === id ? patchEntryIndex(e, updates) : e),
       currentEntry: state.currentEntry?.id === id ? { ...state.currentEntry, ...updates } : state.currentEntry,
     }));
   },
@@ -147,7 +182,7 @@ export const useEntryStore = create<EntryStore>((set, get) => ({
   },
 
   setEntryAttachments: (id, attachments) => set(state => ({
-    entries: state.entries.map(e => e.id === id ? { ...e, attachments } : e),
+    entries: state.entries.map(e => e.id === id ? { ...e, attachmentCount: attachments.length } : e),
     currentEntry: state.currentEntry?.id === id
       ? { ...state.currentEntry, attachments }
       : state.currentEntry,

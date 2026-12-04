@@ -46,7 +46,7 @@ import {
 // 共享曝光池（v2.13.0）：与桌面橱窗共用，防止同一张卡在两个渠道被反复推
 import { appendExposure, migrateLegacyNotifyHistory, recentlyExposedIds } from '@/utils/exposurePool';
 import type { ExposureItem } from '@/utils/exposurePool';
-import type { Entry, FixedTimeSlot, NotifySettings } from '@/types';
+import type { EntryIndex, FixedTimeSlot, NotifySettings } from '@/types';
 
 /* ═══════════════ 模块常量（集中声明；调用方禁止重复定义） ═══════════════ */
 
@@ -289,7 +289,7 @@ export async function subscribeTap(handler: (entryId: string) => void): Promise<
  * 标签（任一命中）/ 星标三态 / 时间（按修改时间闭区间）。
  * ⚠️ 筛选后池空 → 返回 null（调用方给出明确提示，而不是静默退化为全量投递）。
  */
-async function loadFilteredPool(): Promise<Entry[] | null> {
+async function loadFilteredPool(): Promise<EntryIndex[] | null> {
   const all = await loadPoolEntries();
   if (all.length === 0) return [];
   const cfg = useSettingsStore.getState().settings.notify;
@@ -302,13 +302,13 @@ async function loadFilteredPool(): Promise<Entry[] | null> {
   return filtered.length > 0 ? filtered : null;
 }
 
-/** 候选卡片池：优先用 store 已加载的条目；为空时从数据库全量兜底 */
-async function loadPoolEntries(): Promise<Entry[]> {
-  const fromStore = useEntryStore.getState().entries;
-  if (fromStore.length > 0) return fromStore;
+/** 候选卡片池：优先用 store 已加载的瘦索引；为空时从数据库兜底 */
+async function loadPoolEntries(): Promise<EntryIndex[]> {
+  const store = useEntryStore.getState();
+  if (store.isFullyLoaded) return store.entries;
   try {
     const db = await getDatabase();
-    return await db.getAllEntries();
+    return await db.getEntryIndexes();
   } catch {
     return [];
   }
@@ -331,10 +331,10 @@ async function ensureChannel(): Promise<void> {
 }
 
 /** 通知正文：卡片内容原文，超出截断加「…」；纯图片卡走兜底文案 */
-function makeBody(entry: Entry): string {
-  const text = (entry.content || '').replace(/\s+/g, ' ').trim();
+function makeBody(entry: EntryIndex): string {
+  const text = (entry.preview || '').replace(/\s+/g, ' ').trim();
   if (!text) {
-    return entry.attachments && entry.attachments.length > 0
+    return entry.attachmentCount > 0
       ? '（一张图片记忆，点开看看）'
       : '（一条空白的记忆）';
   }
@@ -343,7 +343,7 @@ function makeBody(entry: Entry): string {
 
 /** 构建单条通知（schedule.at 必须为未来时间，否则插件会直接丢弃） */
 function buildNotification(
-  entry: Entry,
+  entry: EntryIndex,
   at: number,
   dayKey: string,
   slotIndex: number,
@@ -404,7 +404,7 @@ async function scheduleUpcoming(
 
   // 选卡：复用加权随机；本轮内不重复（卡池不足时循环复用整池）
   const usedThisRun = new Set<string>();
-  const pickFor = (): Entry | null => {
+  const pickFor = (): EntryIndex | null => {
     let candidates = pool.filter(e => !usedThisRun.has(e.id));
     if (candidates.length === 0) {
       usedThisRun.clear();
@@ -489,7 +489,7 @@ async function scheduleFixedTimes(
 
   // 选卡（与随机通道共享曝光池，但本轮内独立去重）
   const usedThisRun = new Set<string>();
-  const pickFor = (): Entry | null => {
+  const pickFor = (): EntryIndex | null => {
     let candidates = pool.filter(e => !usedThisRun.has(e.id));
     if (candidates.length === 0) {
       usedThisRun.clear();

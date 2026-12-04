@@ -3510,3 +3510,12 @@
 .chat-main .chat5-msg.assistant .message-content {
   padding-right: var(--space-4);
 }
+
+/* 会话摘要态按需加载 messages 时的占位 */
+.chat-session-loading {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}

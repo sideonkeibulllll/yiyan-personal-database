@@ -5,8 +5,8 @@
  */
 import { Capacitor } from '@capacitor/core';
 import { CapacitorSQLite, SQLiteConnection, SQLiteDBConnection } from '@capacitor-community/sqlite';
-import type { Entry, Tag, Group, Link, Settings, Attachment } from '@/types';
-import type { IDatabaseService, ChatSession } from './types';
+import type { Entry, EntryIndex, Tag, Group, Link, Settings, Attachment } from '@/types';
+import type { IDatabaseService, ChatSession, ChatSessionSummary } from './types';
 import { getSharedSQLiteConnection } from './sharedSQLite';
 import { splitKeywords, escapeLike, rankAndFilter, relevanceScore } from '@/utils/searchRank';
 
@@ -208,6 +208,7 @@ class NativeDatabaseService implements IDatabaseService {
         mcp_search_results TEXT,
         thinking_enabled INTEGER DEFAULT 0,
         thinking_effort TEXT,
+        message_count INTEGER DEFAULT 0,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       )`,
@@ -244,6 +245,21 @@ class NativeDatabaseService implements IDatabaseService {
       }
       if (!cols.has('thinking_effort')) {
         await this.db.run('ALTER TABLE chat_sessions ADD COLUMN thinking_effort TEXT');
+      }
+      if (!cols.has('message_count')) {
+        await this.db.run('ALTER TABLE chat_sessions ADD COLUMN message_count INTEGER DEFAULT 0');
+        // 老库回填一次消息条数（只跑一次；之后 saveChatSession 自己维护）
+        const rows = await this.db.query('SELECT id, messages FROM chat_sessions');
+        await this.inTransaction(async () => {
+          for (const row of rows.values || []) {
+            let count = 0;
+            try {
+              const parsed = JSON.parse(row.messages as string);
+              count = Array.isArray(parsed) ? parsed.length : 0;
+            } catch { /* 坏数据按 0 条处理 */ }
+            await this.db!.run('UPDATE chat_sessions SET message_count = ? WHERE id = ?', [count, row.id]);
+          }
+        });
       }
     } catch (err) {
       // 迁移失败不阻塞启动（字段缺失时读写会回落到默认值）
@@ -305,6 +321,55 @@ class NativeDatabaseService implements IDatabaseService {
     if (!this.db) throw new Error('Database not initialized');
     const result = await this.db.query('SELECT * FROM entries ORDER BY created_at DESC');
     const entries = (result.values || []).map(row => this.rowToEntry(row, []));
+    if (entries.length === 0) return entries;
+    const tagsMap = await this.getTagsForEntries(entries.map(e => e.id));
+    for (const entry of entries) entry.tags = tagsMap.get(entry.id) || [];
+    await this.fillAttachmentsForEntries(entries);
+    return entries;
+  }
+
+  /**
+   * 全量条目瘦索引：只读列表/筛选字段 + 160 字预览，不搬正文和附件路径。
+   * 这是冷启动的默认路径；正文由随机页/详情页按 id 再取。
+   */
+  async getEntryIndexes(limit?: number): Promise<EntryIndex[]> {
+    if (!this.db) throw new Error('Database not initialized');
+    const useLimit = typeof limit === 'number' && limit > 0;
+    const result = await this.db.query(
+      `SELECT id, substr(content, 1, 160) AS preview, source, group_id, is_starred,
+              created_at, updated_at, last_used_at, copy_count
+       FROM entries ORDER BY created_at DESC${useLimit ? ' LIMIT ?' : ''}`,
+      useLimit ? [limit] : [],
+    );
+    const indexes = (result.values || []).map(row => this.rowToEntryIndex(row));
+    if (indexes.length === 0) return indexes;
+
+    const ids = indexes.map(item => item.id);
+    const [tagsMap, attachmentCounts] = await Promise.all([
+      this.getTagsForEntries(ids),
+      this.getAttachmentCounts(ids),
+    ]);
+    for (const index of indexes) {
+      index.tags = tagsMap.get(index.id) || [];
+      index.attachmentCount = attachmentCounts.get(index.id) || 0;
+    }
+    return indexes;
+  }
+
+  /** 按 id 批量取完整条目（随机页抽中 7 条后再取正文/附件） */
+  async getEntriesByIds(ids: string[]): Promise<Entry[]> {
+    if (!this.db) throw new Error('Database not initialized');
+    if (ids.length === 0) return [];
+    const rows: Record<string, unknown>[] = [];
+    for (const chunk of chunkArray(ids, 900)) {
+      const placeholders = chunk.map(() => '?').join(',');
+      const result = await this.db.query(
+        `SELECT * FROM entries WHERE id IN (${placeholders})`,
+        chunk,
+      );
+      rows.push(...(result.values || []));
+    }
+    const entries = rows.map(row => this.rowToEntry(row, []));
     if (entries.length === 0) return entries;
     const tagsMap = await this.getTagsForEntries(entries.map(e => e.id));
     for (const entry of entries) entry.tags = tagsMap.get(entry.id) || [];
@@ -794,8 +859,8 @@ class NativeDatabaseService implements IDatabaseService {
   async saveChatSession(session: ChatSession): Promise<void> {
     if (!this.db) throw new Error('Database not initialized');
     await this.db.run(
-      `INSERT OR REPLACE INTO chat_sessions (id, title, messages, model, mcp_enabled_tools, mcp_search_results, thinking_enabled, thinking_effort, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT OR REPLACE INTO chat_sessions (id, title, messages, model, mcp_enabled_tools, mcp_search_results, thinking_enabled, thinking_effort, message_count, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         session.id,
         session.title,
@@ -805,6 +870,7 @@ class NativeDatabaseService implements IDatabaseService {
         session.mcpSearchResults ? JSON.stringify(session.mcpSearchResults) : null,
         session.thinkingEnabled ? 1 : 0,
         session.thinkingEffort || null,
+        session.messages.length,
         session.createdAt,
         session.updatedAt,
       ],
@@ -818,6 +884,59 @@ class NativeDatabaseService implements IDatabaseService {
     return result.values.map(row => this.rowToChatSession(row));
   }
 
+  async getChatSessionSummaries(): Promise<ChatSessionSummary[]> {
+    if (!this.db) throw new Error('Database not initialized');
+    const result = await this.db.query(
+      `SELECT id, title, model, mcp_enabled_tools, mcp_search_results,
+              thinking_enabled, thinking_effort, message_count, created_at, updated_at
+       FROM chat_sessions ORDER BY updated_at DESC`
+    );
+    return (result.values || []).map(row => this.rowToChatSessionSummary(row));
+  }
+
+  async getChatSession(id: string): Promise<ChatSession | null> {
+    if (!this.db) throw new Error('Database not initialized');
+    const result = await this.db.query('SELECT * FROM chat_sessions WHERE id = ?', [id]);
+    const row = result.values?.[0];
+    return row ? this.rowToChatSession(row) : null;
+  }
+
+  async updateChatSessionMeta(id: string, patch: {
+    title?: string;
+    model?: string;
+    mcpEnabledTools?: string[];
+    mcpSearchResults?: { entryId: string; content: string; source?: string }[];
+    thinkingEnabled?: boolean;
+    thinkingEffort?: 'high' | 'max';
+    updatedAt?: number;
+  }): Promise<void> {
+    if (!this.db) throw new Error('Database not initialized');
+    const fields: string[] = [];
+    const values: unknown[] = [];
+    if (patch.title !== undefined) { fields.push('title = ?'); values.push(patch.title); }
+    if (patch.model !== undefined) { fields.push('model = ?'); values.push(patch.model || null); }
+    if (patch.mcpEnabledTools !== undefined) {
+      fields.push('mcp_enabled_tools = ?');
+      values.push(JSON.stringify(patch.mcpEnabledTools));
+    }
+    if (patch.mcpSearchResults !== undefined) {
+      fields.push('mcp_search_results = ?');
+      values.push(JSON.stringify(patch.mcpSearchResults));
+    }
+    if (patch.thinkingEnabled !== undefined) {
+      fields.push('thinking_enabled = ?');
+      values.push(patch.thinkingEnabled ? 1 : 0);
+    }
+    if (patch.thinkingEffort !== undefined) {
+      fields.push('thinking_effort = ?');
+      values.push(patch.thinkingEffort || null);
+    }
+    fields.push('updated_at = ?');
+    values.push(patch.updatedAt ?? Date.now());
+    values.push(id);
+    await this.db.run(`UPDATE chat_sessions SET ${fields.join(', ')} WHERE id = ?`, values);
+  }
+
   async deleteChatSession(id: string): Promise<void> {
     if (!this.db) throw new Error('Database not initialized');
     await this.db.run('DELETE FROM chat_sessions WHERE id = ?', [id]);
@@ -829,10 +948,12 @@ class NativeDatabaseService implements IDatabaseService {
   }
 
   private rowToChatSession(row: Record<string, unknown>): ChatSession {
+    const messages = JSON.parse(row.messages as string);
     return {
       id: row.id as string,
       title: row.title as string,
-      messages: JSON.parse(row.messages as string),
+      messages,
+      messageCount: Number(row.message_count) || (Array.isArray(messages) ? messages.length : 0),
       createdAt: row.created_at as number,
       updatedAt: row.updated_at as number,
       model: (row.model as string) || undefined,
@@ -844,8 +965,67 @@ class NativeDatabaseService implements IDatabaseService {
     };
   }
 
+  private rowToChatSessionSummary(row: Record<string, unknown>): ChatSessionSummary {
+    return {
+      id: row.id as string,
+      title: row.title as string,
+      messageCount: Number(row.message_count) || 0,
+      createdAt: row.created_at as number,
+      updatedAt: row.updated_at as number,
+      model: (row.model as string) || undefined,
+      mcpEnabledTools: row.mcp_enabled_tools ? JSON.parse(row.mcp_enabled_tools as string) : undefined,
+      mcpSearchResults: row.mcp_search_results ? JSON.parse(row.mcp_search_results as string) : undefined,
+      thinkingEnabled: Boolean(row.thinking_enabled),
+      thinkingEffort: (row.thinking_effort as ChatSession['thinkingEffort']) || undefined,
+    };
+  }
+
   private generateId(): string {
     return `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 11)}`;
+  }
+
+  private rowToEntryIndex(row: Record<string, unknown>): EntryIndex {
+    return {
+      id: row.id as string,
+      preview: (row.preview as string) || '',
+      source: (row.source as string) || undefined,
+      groupId: (row.group_id as string) || undefined,
+      isStarred: Boolean(row.is_starred),
+      createdAt: row.created_at as number,
+      updatedAt: row.updated_at as number,
+      lastUsedAt: (row.last_used_at as number) || undefined,
+      copyCount: (row.copy_count as number) || 0,
+      tags: [],
+      attachmentCount: 0,
+    };
+  }
+
+  /** 每个条目的附件数量（列表/索引用，不读附件路径） */
+  private async getAttachmentCounts(ids: string[]): Promise<Map<string, number>> {
+    if (!this.db) throw new Error('Database not initialized');
+    const counts = new Map<string, number>();
+    if (ids.length === 0) return counts;
+    if (ids.length >= IN_FILTER_THRESHOLD) {
+      const result = await this.db.query(
+        'SELECT entry_id, COUNT(*) AS count FROM attachments GROUP BY entry_id'
+      );
+      for (const row of result.values || []) {
+        counts.set(row.entry_id as string, Number(row.count));
+      }
+      return counts;
+    }
+    for (const chunk of chunkArray(ids, 900)) {
+      const placeholders = chunk.map(() => '?').join(',');
+      const result = await this.db.query(
+        `SELECT entry_id, COUNT(*) AS count FROM attachments
+         WHERE entry_id IN (${placeholders}) GROUP BY entry_id`,
+        chunk,
+      );
+      for (const row of result.values || []) {
+        counts.set(row.entry_id as string, Number(row.count));
+      }
+    }
+    return counts;
   }
 
   private rowToEntry(row: Record<string, unknown>, tags: Tag[], attachments: Attachment[] = []): Entry {

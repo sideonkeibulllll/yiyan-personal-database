@@ -148,7 +148,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                   <div className="history-item-content">
                     <span className="history-item-title">{session.title}</span>
                     <span className="history-item-meta">
-                      {session.messages.length} 条 · {formatDate(session.updatedAt)}
+                      {session.messageCount ?? session.messages.length} 条 · {formatDate(session.updatedAt)}
                       {session.model && <span className="history-item-model"> · {modelOptions.find(m => m.value === session.model)?.label || session.model}</span>}
                     </span>
                   </div>

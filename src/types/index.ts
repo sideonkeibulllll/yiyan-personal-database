@@ -18,6 +18,27 @@ export interface Entry {
   attachments?: Attachment[];
 }
 
+/**
+ * 条目瘦索引（大后期启动优化）
+ *
+ * 只带列表/筛选/随机需要的字段 + 一小段正文预览，不把整份正文和附件路径常驻内存。
+ * 真正要展示正文时再按 id 取完整 Entry。
+ */
+export interface EntryIndex {
+  id: string;
+  /** 正文前 160 字，用于列表/通知/小组件预览 */
+  preview: string;
+  source?: string;
+  groupId?: string;
+  isStarred: boolean;
+  createdAt: number;
+  updatedAt: number;
+  lastUsedAt?: number;
+  copyCount: number;
+  tags?: Tag[];
+  attachmentCount: number;
+}
+
 /** 图片附件展示模式 */
 export type AttachmentDisplayMode = 'inline' | 'badge';
 

@@ -3,7 +3,7 @@
  * 单个窗口，显示列表，支持导航和选择
  */
 import { useState, useEffect, useRef, useCallback } from 'react';
-import type { Entry } from '@/types';
+import type { Entry, EntryIndex } from '@/types';
 import type { WindowState, PathSegment, ListItem, SortBy } from './types';
 import { getDatabase } from '@/services/database';
 import { readThumbAsSrc } from '@/services/attachmentService';
@@ -125,9 +125,9 @@ export function FileManagerWindow({
           }));
           setItems(sortItems(list, state.sortBy));
         } else {
-          // 数据模式根路径直接显示所有条目：store 全量加载完成后复用，避免重复全量读库
+          // 数据模式根路径直接显示索引：store 全量加载完成后复用，避免重复读库
           const store = useEntryStore.getState();
-          const entries = store.isFullyLoaded ? store.entries : await db.getAllEntries();
+          const entries = store.isFullyLoaded ? store.entries : await db.getEntryIndexes();
           setItems(entriesToItems(entries, state.sortBy));
         }
       } else {
@@ -324,17 +324,21 @@ export function FileManagerWindow({
   );
 }
 
-/** 条目转列表项 */
-function entriesToItems(entries: Entry[], sortBy: SortBy): ListItem[] {
-  const items: ListItem[] = entries.map(e => ({
-    id: e.id,
-    type: 'file',
-    title: e.content.length > 40 ? e.content.slice(0, 40) + '...' : e.content,
-    subtitle: e.source || undefined,
-    meta: formatDate(e.createdAt),
-    isStarred: e.isStarred,
-    attachmentCount: e.attachments?.length,
-  }));
+/** 条目转列表项（完整 Entry / 瘦 EntryIndex 都支持） */
+function entriesToItems(entries: Array<Entry | EntryIndex>, sortBy: SortBy): ListItem[] {
+  const items: ListItem[] = entries.map(e => {
+    const text = 'preview' in e ? e.preview : e.content;
+    const attachmentCount = 'attachmentCount' in e ? e.attachmentCount : e.attachments?.length;
+    return {
+      id: e.id,
+      type: 'file' as const,
+      title: text.length > 40 ? text.slice(0, 40) + '...' : text,
+      subtitle: e.source || undefined,
+      meta: formatDate(e.createdAt),
+      isStarred: e.isStarred,
+      attachmentCount,
+    };
+  });
 
   return sortItems(items, sortBy);
 }

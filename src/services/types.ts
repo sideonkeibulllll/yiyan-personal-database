@@ -1,13 +1,15 @@
 /**
  * 数据库服务接口
  */
-import type { Entry, Tag, Group, Link, Settings, Attachment, Todo, TodoTag, TodoTemplate, TodoTemplateItem, TodoSearchTimeFilter } from '@/types';
+import type { Entry, EntryIndex, Tag, Group, Link, Settings, Attachment, Todo, TodoTag, TodoTemplate, TodoTemplateItem, TodoSearchTimeFilter } from '@/types';
 
 /** 对话历史会话（v2.0.0 新增；v2.11.0 增思考模式持久化字段） */
 export interface ChatSession {
   id: string;
   title: string;
   messages: unknown[];  // ChatMessage[] 但为避免循环依赖用 unknown[]
+  /** 消息条数（摘要列表用；完整会话里应等于 messages.length） */
+  messageCount?: number;
   createdAt: number;
   updatedAt: number;
   model?: string;
@@ -19,12 +21,33 @@ export interface ChatSession {
   thinkingEffort?: 'high' | 'max';
 }
 
+/** 会话摘要（不含 messages，进入聊天页先读这个） */
+export interface ChatSessionSummary {
+  id: string;
+  title: string;
+  messageCount: number;
+  createdAt: number;
+  updatedAt: number;
+  model?: string;
+  mcpEnabledTools?: string[];
+  mcpSearchResults?: { entryId: string; content: string; source?: string }[];
+  thinkingEnabled?: boolean;
+  thinkingEffort?: 'high' | 'max';
+}
+
 export interface IDatabaseService {
   init(): Promise<void>;
 
   // 条目操作
   createEntry(entry: Omit<Entry, 'tags' | 'attachments'>): Promise<Entry>;
   getAllEntries(): Promise<Entry[]>;
+  /**
+   * 全量条目瘦索引（只含列表字段 + 160 字预览）。
+   * @param limit 只取最近 N 条；不传取全部
+   */
+  getEntryIndexes(limit?: number): Promise<EntryIndex[]>;
+  /** 按 id 批量取完整条目（正文/标签/附件），用于随机页抽中后按需加载 */
+  getEntriesByIds(ids: string[]): Promise<Entry[]>;
   getEntryById(id: string): Promise<Entry | null>;
   updateEntry(id: string, updates: Partial<Entry>): Promise<void>;
   deleteEntry(id: string): Promise<void>;
@@ -102,6 +125,20 @@ export interface IDatabaseService {
   // 对话历史操作（v2.0.0 新增）
   saveChatSession(session: ChatSession): Promise<void>;
   getAllChatSessions(): Promise<ChatSession[]>;
+  /** 只读会话摘要（标题/条数/时间/模型），不解析 messages */
+  getChatSessionSummaries(): Promise<ChatSessionSummary[]>;
+  /** 按 id 读单个完整会话（切换会话时按需加载） */
+  getChatSession(id: string): Promise<ChatSession | null>;
+  /** 只更新会话元信息，不碰 messages（摘要态重命名/换模型/工具开关） */
+  updateChatSessionMeta(id: string, patch: {
+    title?: string;
+    model?: string;
+    mcpEnabledTools?: string[];
+    mcpSearchResults?: { entryId: string; content: string; source?: string }[];
+    thinkingEnabled?: boolean;
+    thinkingEffort?: 'high' | 'max';
+    updatedAt?: number;
+  }): Promise<void>;
   deleteChatSession(id: string): Promise<void>;
   deleteAllChatSessions(): Promise<void>;
 }

@@ -92,6 +92,8 @@ export interface ChatSession {
   id: string;
   title: string;
   messages: ChatMessage[];
+  /** 消息条数（摘要态用；完整会话里等于 messages.length） */
+  messageCount?: number;
   createdAt: number;
   updatedAt: number;
   model?: string;  // 对话级模型覆盖（留空则用全局默认）

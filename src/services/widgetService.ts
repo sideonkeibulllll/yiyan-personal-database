@@ -57,7 +57,7 @@ import {
 import type { TodoSnapshot, WidgetPlan, WidgetPlanItem } from '@/utils/widgetPlan';
 import { appendExposure, recentlyExposedIds } from '@/utils/exposurePool';
 import type { ExposureItem } from '@/utils/exposurePool';
-import type { Entry, Todo } from '@/types';
+import type { EntryIndex, Todo } from '@/types';
 
 /* ═══════════════ 原生桥（与 WidgetBridgePlugin.kt 对齐） ═══════════════ */
 
@@ -149,7 +149,7 @@ export async function syncWidgetPlan(force = false): Promise<WidgetSyncReport> {
     const dayMs = 86_400_000;
     const refreshCount = useSettingsStore.getState().settings.widget.dailyAutoRefresh ?? 3;
     const usedThisRun = new Set<string>();
-    const pickFor = (): Entry | null => {
+    const pickFor = (): EntryIndex | null => {
       let candidates = pool.filter(e => !usedThisRun.has(e.id));
       if (candidates.length === 0) {
         usedThisRun.clear();
@@ -173,7 +173,7 @@ export async function syncWidgetPlan(force = false): Promise<WidgetSyncReport> {
         at,
         entryId: picked.id,
         title: makeReunionTitle(picked.createdAt, dayStart),
-        body: makeWidgetBody(picked.content, picked.attachments?.length ?? 0),
+        body: makeWidgetBody(picked.preview, picked.attachmentCount),
       });
     }
     if (items.length === 0) {
@@ -422,7 +422,7 @@ export async function refreshWidgetViews(): Promise<void> {
  * 标签（任一命中）/ 星标三态 / 时间（按修改时间闭区间）。
  * ⚠️ 筛选后池空 → 返回 null（调用方给出明确提示，而不是静默退化为全量投递）。
  */
-async function loadFilteredPool(): Promise<Entry[] | null> {
+async function loadFilteredPool(): Promise<EntryIndex[] | null> {
   const all = await loadPoolEntries();
   if (all.length === 0) return all;
   const cfg = useSettingsStore.getState().settings.widget;
@@ -435,13 +435,13 @@ async function loadFilteredPool(): Promise<Entry[] | null> {
   return filtered.length > 0 ? filtered : null;
 }
 
-/** 候选卡片池：优先用 store 已加载的条目；为空时从数据库全量兜底 */
-async function loadPoolEntries(): Promise<Entry[]> {
-  const fromStore = useEntryStore.getState().entries;
-  if (fromStore.length > 0) return fromStore;
+/** 候选卡片池：优先用 store 已加载的瘦索引；为空时从数据库兜底 */
+async function loadPoolEntries(): Promise<EntryIndex[]> {
+  const store = useEntryStore.getState();
+  if (store.isFullyLoaded) return store.entries;
   try {
     const db = await getDatabase();
-    return await db.getAllEntries();
+    return await db.getEntryIndexes();
   } catch {
     return [];
   }

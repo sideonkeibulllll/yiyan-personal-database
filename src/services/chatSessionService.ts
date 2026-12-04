@@ -8,7 +8,7 @@
  */
 
 import { getDatabase } from './database';
-import type { ChatSession } from './types';
+import type { ChatSession, ChatSessionSummary } from './types';
 
 const LEGACY_SESSIONS_KEY = 'yiyan_chat_sessions';
 const MIGRATION_FLAG_KEY = 'yiyan_chat_sessions_migrated';
@@ -40,6 +40,27 @@ export async function loadChatSessions(): Promise<ChatSession[]> {
   await migrateIfNeeded();
   const db = await getDatabase();
   return db.getAllChatSessions();
+}
+
+/** 只加载会话摘要（进入聊天页用，不解析 messages） */
+export async function loadChatSessionSummaries(): Promise<ChatSessionSummary[]> {
+  await migrateIfNeeded();
+  const db = await getDatabase();
+  return db.getChatSessionSummaries();
+}
+
+/** 按 id 加载单个完整会话（切换会话时用） */
+export async function loadChatSession(id: string): Promise<ChatSession | null> {
+  await migrateIfNeeded();
+  const db = await getDatabase();
+  return db.getChatSession(id);
+}
+
+/** 只更新会话元信息，不碰 messages */
+export async function updateChatSessionMeta(id: string, patch: Parameters<Awaited<ReturnType<typeof getDatabase>>['updateChatSessionMeta']>[1]): Promise<void> {
+  await migrateIfNeeded();
+  const db = await getDatabase();
+  await db.updateChatSessionMeta(id, patch);
 }
 
 /** 保存单个对话会话（新增或更新） */
