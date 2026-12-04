@@ -585,8 +585,10 @@ export function TodoPage() {
         </button>
       </div>
 
-      {/* ══ 选日期：从底部抽上来的一张，不再占着页面顶端 ══ */}
-      {dateBarOpen && (
+      {/* ══ 选日期：从底部抽上来的一张，不再占着页面顶端 ══
+          v5.0.1：挂到 body 上。TabShell 的 pane 带 transform，
+          抽屉留在 pane 里会被底栏压住 —— 用户看到的就是日期条被导航遮了一半。 */}
+      {dateBarOpen && createPortal(
         <>
           <div className="dsheet-scrim" onClick={() => setDateBarOpen(false)} />
           <div className="dsheet">
@@ -629,7 +631,8 @@ export function TodoPage() {
               ))}
             </div>
           </div>
-        </>
+        </>,
+        document.body
       )}
 
       {/* 更多菜单：调整顺序 / 应用模板 / 从模板导入，一个都没少 */}

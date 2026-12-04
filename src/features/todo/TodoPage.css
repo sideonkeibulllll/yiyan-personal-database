@@ -555,21 +555,24 @@
 .dsheet-scrim {
   position: fixed;
   inset: 0;
-  z-index: 70;
+  z-index: var(--z-modal);
   background: rgba(0, 0, 0, 0.5);
   backdrop-filter: blur(3px);
   animation: fadeIn 180ms var(--ease-out);
 }
 
+/* 抽屉现在挂在 body 上（不再受 TabShell 的 transform 影响），
+   层级必须高过底栏：底栏是 100，抽屉是 300。
+   底部留白把系统手势条也算进去，最后一排日期才不会被裁。 */
 .dsheet {
   position: fixed;
   left: 0;
   right: 0;
   bottom: 0;
-  z-index: 71;
-  padding: 8px 20px calc(22px);
-  border-radius: var(--radius-2xl) var(--radius-2xl) 0 0;
-  background: #1a1a23;
+  z-index: calc(var(--z-modal) + 1);
+  padding: 8px 20px calc(22px + var(--safe-bottom));
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  background: var(--color-bg-secondary);
   box-shadow: 0 -24px 60px -20px rgba(0, 0, 0, 0.9);
   animation: sheetUp 300ms var(--ease-out) both;
 }

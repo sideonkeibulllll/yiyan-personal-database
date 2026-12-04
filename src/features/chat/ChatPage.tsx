@@ -19,6 +19,7 @@
  */
 
 import { useState, useRef, useEffect, useCallback, useMemo, Fragment } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useSettingsStore } from '@/stores/settingsStore';
 import {
@@ -2226,8 +2227,10 @@ export function ChatPage() {
         />
       </main>
 
-      {/* === 模型抽屉（原头部的下拉，搬到底部升起的面板里）=== */}
-      {modelPickerOpen && (
+      {/* === 模型抽屉（原头部的下拉，搬到底部升起的面板里）===
+          v5.0.1：挂到 body。Chat 在带 transform 的 TabShell pane 里，
+          面板留在原地会被底栏压住。 */}
+      {modelPickerOpen && createPortal(
         <div className="chat5-sheet-wrap">
           <div className="chat5-scrim" onClick={handleCloseModelSheet} />
           <section className="s-sheet chat5-sheet" role="dialog" aria-label="选择模型">
@@ -2284,7 +2287,8 @@ export function ChatPage() {
               </button>
             </div>
           </section>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* === 条目选择器面板 === */}

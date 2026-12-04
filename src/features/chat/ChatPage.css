@@ -3372,3 +3372,35 @@
   background: rgba(255, 255, 255, 0.09);
   color: var(--color-text-primary);
 }
+
+/* ============ v5.0.1 修复 ============
+   1. 气泡宽度被一个"不存在的头像位"吃掉 48px。
+      chat5 布局没有头像，但 .message-body 还留着 max-width: calc(100% - 48px)，
+      短消息（"你好"）因此被压成 11px，一个字一行竖着掉下来。
+   2. 每条消息右侧的动作（复制 / 长按删除）原本是 flex 里的一列，
+      一浮出来就从正文宽度里抢走一百多像素，消息当场变窄。
+      改成绝对定位的浮层：它只盖在消息上，不参与排版。 */
+.chat-main .chat5-msg .message-body {
+  max-width: 100%;
+}
+
+.chat-main .chat5-msg {
+  position: relative;
+}
+
+.chat-main .chat5-msg .chat5-actions {
+  position: absolute;
+  top: 2px;
+  right: 6px;
+  margin: 0;
+  padding: 2px 4px;
+  border-radius: var(--radius-full);
+  background: rgba(20, 20, 26, 0.82);
+  box-shadow: var(--edge-top);
+  z-index: 2;
+}
+
+/* 正文左右各留一点，避免第一行正好压在浮层下面 */
+.chat-main .chat5-msg.assistant .message-content {
+  padding-right: var(--space-4);
+}

@@ -13,6 +13,7 @@
  * ⚠️ 依赖：components/TagSelector（标签选择）、utils/timeRangeFilter（时间换算）、
  *         utils/entryFilterState（类型与纯函数）。
  */
+import { createPortal } from 'react-dom';
 import { useTagStore } from '@/stores/tagStore';
 import { TIME_RANGE_PRESETS } from '@/utils/timeRangeFilter';
 import { invertTagIds } from '@/utils/entryFilterState';
@@ -167,7 +168,9 @@ export function EntryFilterPanel({ value, onChange, inline = false, onClose }: E
     return <div className="entry-filter-inline">{body}</div>;
   }
 
-  return (
+  // v5.0.1：抽屉挂到 body —— 随机页在带 transform 的 pane 里，
+  // 留在原地会被底栏盖住（z-index 再高也没用，pane 自己是一个层叠上下文）。
+  return createPortal(
     <div className="filter-overlay" onClick={onClose}>
       <div className="filter-panel glass" onClick={e => e.stopPropagation()}>
         <div className="panel-header">
@@ -176,6 +179,7 @@ export function EntryFilterPanel({ value, onChange, inline = false, onClose }: E
         </div>
         {body}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
