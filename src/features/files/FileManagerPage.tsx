@@ -28,6 +28,7 @@ import {
   isImagePath,
   listWorks,
   migrateLegacyFlatFiles,
+  peekWorksSnapshot,
   renameWork,
   uniqueWorkName,
   writeWorkBinary,
@@ -136,17 +137,32 @@ export function FileManagerPage({ embedded = false }: FileManagerPageProps) {
     window.setTimeout(() => setToast(''), 1800);
   }, []);
 
+  const initialPaintRef = useRef(true);
+
   const refresh = useCallback(async () => {
-    setLoading(true);
+    /* v5.6.0：首屏先用持久化快照秒开。
+     * 有些作品带上千个子页面，冷启动全量递归扫要好几秒（每次 readdir 都是一次
+     * 原生桥往返）。现在先用上次的列表把卡片画出来，再在后台做「顶层 mtime 增量」，
+     * 只有真的变过的作品才重扫 —— 不再是「全都扫完才有东西看」。 */
+    const quick = initialPaintRef.current ? peekWorksSnapshot() : null;
+    initialPaintRef.current = false;
+    if (quick && quick.length > 0) {
+      setWorks(quick);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     try {
       await migrateLegacyFlatFiles();
       const [list, meta] = await Promise.all([listWorks(), getMetaMap()]);
       // 「打开列表 ≠ 打开文件」：这里只加载作品信息 + 一张封面，入口 html 一律不读。
-      // 单次进入的原生 IO ≈ 1 遍目录扫描（首次）/ 0 次（会话缓存命中）+ 每个作品 1 张封面。
-      const covers = await loadWorkCovers(list);
       setWorks(list);
       setMetaMap(meta);
-      setCoverMap(covers);
+      setLoading(false);
+      // 封面渐进：卡片先出，封面读出后再补（读图不再阻塞首屏）
+      void loadWorkCovers(list).then(covers => setCoverMap(covers)).catch(() => {});
+    } catch (err) {
+      console.error('[FileManagerPage] 读取作品列表失败:', err);
     } finally {
       setLoading(false);
     }

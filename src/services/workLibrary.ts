@@ -258,7 +258,8 @@ async function writeRaw(name: string, rel: string, base64: string): Promise<void
     recursive: true,
   });
   // 任何写入（含 AI 工具的 write_file / 导入包）都要让列表缓存作废
-  invalidateWorksCache();
+  // v5.6.0：只剔掉这一个作品 —— 其他作品的快照仍然有效，列表不会整体重扫
+  invalidateWorksCache(name);
 }
 
 // ===== 列表 =====
@@ -296,30 +297,116 @@ export async function listWorkFiles(rawName: string): Promise<WorkFile[]> {
 }
 
 /**
- * listWorks 结果缓存（2026-12-04）
+ * listWorks 结果缓存
  *
  * 「打开列表 ≠ 打开文件」：反复进出「文件与作品」不该重复深走目录。
- * 41MB / 9 作品的场景下，一次重扫约 300~600ms —— Android 每个 readdir
- * 都是一次原生桥往返，而 listWorkFiles 是串行递归，耗时正比于目录数。
- * 写盘 / 删除 / 改名 / 迁移都会 invalidateWorksCache()，同端内不会读到旧结构；
- * TTL 只是给「别的进程动了文件」兜底。
+ * 写盘 / 删除 / 改名 / 迁移都会 invalidateWorksCache(name)，
+ * 同端内不会读到旧结构；TTL 只是给「别的进程动了文件」兜底。
+ *
+ * v5.6.0：内存缓存 + **持久化快照**双层。
+ * 有些作品带上千个子页面，递归 readdir 在安卓上每次都是原生桥往返，
+ * 冷启动全量扫要好几秒。现在：
+ * - 首屏同步拿上次快照（peekWorksSnapshot，0 次 IO），列表立刻出来；
+ * - 之后只对每个作品的**顶层目录**做一次 stat，mtime 没变的直接复用上次统计，
+ *   只有变了的作品才深扫 —— 不做无条件后台全量重扫，不浪费你手机的电。
  */
 const WORKS_CACHE_TTL = 5 * 60_000;
 let worksCacheVersion = 0;
 let worksCache: { version: number; at: number; data: WorkInfo[] } | null = null;
+
+const SNAPSHOT_KEY = 'yiyan_works_snapshot_v1';
+/** 快照最长信任期：超过就不拿它首屏（防止长期不动 / 换设备后的一堆幽灵作品） */
+const SNAPSHOT_MAX_AGE = 7 * 24 * 60 * 60_000;
+
+interface WorksSnapshot {
+  at: number;
+  /** 每个作品目录的 mtime：一致 = 顶层没增删，上次的统计仍然成立 */
+  dirMtime: Record<string, number>;
+  works: WorkInfo[];
+}
+
+function readSnapshot(): WorksSnapshot | null {
+  try {
+    const raw = localStorage.getItem(SNAPSHOT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as WorksSnapshot;
+    if (!parsed || !Array.isArray(parsed.works) || typeof parsed.dirMtime !== 'object') return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeSnapshot(snap: WorksSnapshot): void {
+  try {
+    localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(snap));
+  } catch {
+    /* 配额满了就只留内存缓存，不影响功能 */
+  }
+}
+
+function clearSnapshot(): void {
+  try { localStorage.removeItem(SNAPSHOT_KEY); } catch { /* 忽略 */ }
+}
+
+/** 同步取上次的列表快照（首屏秒开用；只读 localStorage，不做任何文件 IO） */
+export function peekWorksSnapshot(): WorkInfo[] | null {
+  const snap = readSnapshot();
+  if (!snap || Date.now() - snap.at > SNAPSHOT_MAX_AGE) return null;
+  return snap.works;
+}
+
+/** 目录 stat 取 mtime（拿不到就返回 null，调用方退化成深扫）
+ *  注：filesystemAdapter 只封了必要方法，stat 在 Capacitor 有、electron 封装里没有——
+ *  这里按「能力探测」调用，缺失就退化成全扫，不影响正确性。 */
+async function statDirMtime(path: string): Promise<number | null> {
+  const fs = Filesystem as unknown as {
+    stat?: (options: { path: string; directory: unknown }) => Promise<{ mtime?: number }>;
+  };
+  if (typeof fs.stat !== 'function') return null;
+  try {
+    const info = await fs.stat({ path, directory: Directory.Data });
+    return typeof info.mtime === 'number' ? info.mtime : null;
+  } catch {
+    return null;
+  }
+}
 
 /** 缓存令牌：封面 data URL 缓存靠它判断自己是否过期 */
 export function worksCacheToken(): number {
   return worksCacheVersion;
 }
 
-function invalidateWorksCache(): void {
+/**
+ * 作废列表缓存。
+ *
+ * 传了作品名 → 只把那个作品从快照里剔掉（下次只为它深扫，其他作品零成本）；
+ * 不传 → 整个快照清掉（改名/迁移这种大动作）。
+ */
+function invalidateWorksCache(...workNames: string[]): void {
   worksCacheVersion += 1;
   worksCache = null;
+  const snap = readSnapshot();
+  if (!snap) return;
+  if (workNames.length === 0) {
+    clearSnapshot();
+    return;
+  }
+  let changed = false;
+  for (const name of workNames) {
+    if (name in snap.dirMtime) { delete snap.dirMtime[name]; changed = true; }
+    const before = snap.works.length;
+    snap.works = snap.works.filter(w => w.name !== name);
+    if (snap.works.length !== before) changed = true;
+  }
+  if (changed) writeSnapshot(snap);
 }
 
-/** 真正扫盘：递归走每个作品的目录 + 读一次 mod.json */
-async function computeWorks(): Promise<WorkInfo[]> {
+/**
+ * 真正扫盘：顶层 readdir 一遍，然后逐个作品「stat 目录 mtime → 没变就复用快照」，
+ * 只有变化的作品才递归读文件清单 + mod.json。作品级限并发 4。
+ */
+async function computeWorks(prev: WorksSnapshot | null): Promise<{ works: WorkInfo[]; dirMtime: Record<string, number> }> {
   let entries: Array<{ name: string; type?: string }> = [];
   // mkdir 必须单独吞错：web 端对已存在目录会抛，混进同一个 try 会让 readdir 永远走不到
   try {
@@ -331,17 +418,33 @@ async function computeWorks(): Promise<WorkInfo[]> {
     const result = await Filesystem.readdir({ path: WORKS_DIR, directory: Directory.Data });
     entries = (result.files ?? []) as Array<{ name: string; type?: string }>;
   } catch {
-    return [];
+    return { works: [], dirMtime: {} };
   }
 
   const out: WorkInfo[] = [];
-  for (const entry of entries) {
+  const dirMtime: Record<string, number> = {};
+  const prevByName = new Map((prev?.works ?? []).map(w => [w.name, w]));
+  const prevMtime = prev?.dirMtime ?? {};
+
+  const scanOne = async (entry: { name: string; type?: string }): Promise<void> => {
     const base = entry.name.includes('/') ? entry.name.split('/').pop()! : entry.name;
     if (entry.type === 'directory') {
+      const mtime = await statDirMtime(`${WORKS_DIR}/${base}`);
+      if (mtime !== null) dirMtime[base] = mtime;
+      // 顶层目录 mtime 一致 = 没有增删文件 → 上次的 size/fileCount 仍然成立
+      const cached = prevByName.get(base);
+      if (cached && mtime !== null && prevMtime[base] === mtime) {
+        out.push(cached);
+        return;
+      }
+
       const files = await listWorkFiles(base);
       // 空目录不算作品：删除时目录可能没删干净（Android 上 deleteFile 删不掉目录），
       // 残留的空壳会显示成 0 B 卡片，还会占住名字把同名作品挤成 -2。
-      if (files.length === 0) continue;
+      if (files.length === 0) {
+        delete dirMtime[base];
+        return;
+      }
       const paths = files.map(f => f.path);
       const manifest = await readWorkManifest(base);
       // v4.2.1：清单声明的封面色必须真的在文件里（用户可能删了图），否则退到约定名
@@ -375,25 +478,32 @@ async function computeWorks(): Promise<WorkInfo[]> {
         coverSize: null,
       });
     }
+  };
+
+  for (let i = 0; i < entries.length; i += 4) {
+    await Promise.all(entries.slice(i, i + 4).map(scanOne));
   }
-  return out.sort((a, b) => (b.mtime || 0) - (a.mtime || 0) || a.name.localeCompare(b.name));
+  out.sort((a, b) => (b.mtime || 0) - (a.mtime || 0) || a.name.localeCompare(b.name));
+  return { works: out, dirMtime };
 }
 
 /**
  * 列出全部作品（按修改时间倒序，新改的排前面）。
- * 走内存缓存，写操作会自增令牌让缓存作废 —— 详见上面的 WORKS_CACHE_TTL 注释。
+ * 走「内存缓存 → 持久化快照 + 目录 mtime 增量」两级，详见上面的注释。
  */
 export async function listWorks(): Promise<WorkInfo[]> {
   if (worksCache && worksCache.version === worksCacheVersion && Date.now() - worksCache.at < WORKS_CACHE_TTL) {
     return worksCache.data.slice();
   }
   const startVersion = worksCacheVersion;
-  const data = await computeWorks();
+  const prev = readSnapshot();
+  const { works, dirMtime } = await computeWorks(prev);
   // 扫盘期间若有写入，这份结果已经旧了：存进去会被当成新缓存，宁可丢掉
   if (startVersion === worksCacheVersion) {
-    worksCache = { version: startVersion, at: Date.now(), data };
+    worksCache = { version: startVersion, at: Date.now(), data: works };
+    writeSnapshot({ at: Date.now(), dirMtime, works });
   }
-  return data.slice();
+  return works.slice();
 }
 
 export async function workExists(rawName: string): Promise<boolean> {
@@ -510,7 +620,7 @@ export async function deleteWorkFile(rawName: string, rel: string): Promise<void
   } catch {
     /* 已不存在就算了 */
   }
-  invalidateWorksCache();
+  invalidateWorksCache(name);
 }
 
 // ===== 作品生命周期 =====
@@ -526,7 +636,7 @@ export async function createWork(rawName: string, entryFile?: string, content = 
   await ensureWorkDir(name);
   const entry = sanitizeRelPath(entryFile || 'index.html');
   await writeWorkText(name, entry, content, { reason: 'system' });
-  invalidateWorksCache();
+  invalidateWorksCache(name);
   return name;
 }
 
@@ -547,8 +657,8 @@ export async function renameWork(rawOld: string, rawNew: string): Promise<string
   } catch {
     /* 资产迁移失败不拦改名 */
   }
-  // 改名是结构变化：作品名（缓存键）整体换了，显式失效一次最稳
-  invalidateWorksCache();
+  // 改名是结构变化：作品名（缓存键）整体换了，两个名字都要失效
+  invalidateWorksCache(from, to);
   return to;
 }
 
@@ -568,7 +678,7 @@ export async function duplicateWork(rawName: string): Promise<string> {
     const raw = await readRaw(name, file.path);
     if (raw !== null) await writeRaw(candidate, file.path, raw);
   }
-  invalidateWorksCache();
+  invalidateWorksCache(candidate);
   return candidate;
 }
 
@@ -610,7 +720,7 @@ export async function deleteWork(rawName: string): Promise<void> {
     /* ignore */
   }
   // 上面那条 rmdir / deleteFile 是目录级删除，不经过 deleteWorkFile，必须自己补失效
-  invalidateWorksCache();
+  invalidateWorksCache(name);
 }
 
 /** 重名自动加序号（导入用）：`demo.html` → `demo.html-2` */

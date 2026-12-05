@@ -103,6 +103,21 @@ export interface ChatSession {
   thinkingEnabled?: boolean;
   /** 该对话的思考强度（v2.11.0 对话级持久化） */
   thinkingEffort?: ThinkingEffort;
+  /**
+   * 上下文压缩记录（v5.6.0）
+   *
+   * 只有聊到接近窗口上限（90%）时才做一次：把较早的对话压成一段摘要，
+   * 之后请求只带「摘要 + 最近若干轮」。摘要持久化，前缀从此稳定，缓存照样命中。
+   */
+  compaction?: {
+    at: number;
+    /** AI 产出的摘要正文 */
+    summary: string;
+    /** 被摘要掉的消息条数（展示用） */
+    coveredCount: number;
+    /** 分界消息 id：这条（含）之前的内容都已在摘要里 */
+    upToMsgId: string;
+  };
 }
 
 export interface SearchSelectedResult {

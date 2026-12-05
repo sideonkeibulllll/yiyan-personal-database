@@ -717,7 +717,7 @@ export const BRIDGE_TOOLS: BridgeTool[] = [
   },
   {
     name: 'read_file',
-    description: '读取作品内某个文本文件（超过 20 万字符会截断并在结果里标注）。文件很大时用 offset/limit 按行读——不确定内容在哪，先用 search_in_work 定位行号再读那一段，别一上来读整本。图片不要用它读。',
+    description: '读取作品内某个文本文件（超过 20 万字符会截断并在结果里标注）。文件不大就直接整读，很大时再用 offset/limit 按行取。**要读多个文件请用 read_files 一次拿全，不要一个文件一轮。** 图片不要用它读。',
     parameters: {
       type: 'object',
       properties: {
@@ -727,6 +727,30 @@ export const BRIDGE_TOOLS: BridgeTool[] = [
         limit: { type: 'number', description: '可选：最多返回多少行，默认 400，最大 2000' },
       },
       required: ['work', 'path'],
+    },
+  },
+  {
+    name: 'read_files',
+    description: '一次读取同一个作品里的多个文本文件（read_file 的批量版，最多 12 个，整批约 20 万字符）。「通读全站 / 对齐多个文件 / 查同一个东西在哪些页面」这类事**必须用它**：能并排看完全部内容，别一个文件一轮地读——那样又慢又费轮次。每个文件都可以带 offset/limit 按行取。',
+    parameters: {
+      type: 'object',
+      properties: {
+        work: { type: 'string', description: '作品名' },
+        files: {
+          type: 'array',
+          description: '要读的文件（最多 12 个），按顺序读',
+          items: {
+            type: 'object',
+            properties: {
+              path: { type: 'string', description: '相对路径，如 index.html 或 app.css' },
+              offset: { type: 'number', description: '可选：起始行号（1-based）' },
+              limit: { type: 'number', description: '可选：最多返回多少行，默认 400，最大 2000' },
+            },
+            required: ['path'],
+          },
+        },
+      },
+      required: ['work', 'files'],
     },
   },
   {
@@ -1015,6 +1039,7 @@ export const FILE_TOOLS = [
   'delete_work',
   'list_files',
   'read_file',
+  'read_files',
   'write_file',
   'write_files',
   'edit_file',
@@ -2722,6 +2747,67 @@ export async function executeToolCall(
             chars: file.text.length,
             truncated: file.truncated,
             content: file.text,
+          },
+        };
+      }
+      /* === v5.6.0: 批量读（把「读」这一阶段压成一次调用） === */
+      case 'read_files': {
+        const work = typeof args.work === 'string' ? args.work.trim() : '';
+        if (!work) return { success: false, error: 'work 必填' };
+        const rawList = Array.isArray(args.files) ? (args.files as unknown[]) : [];
+        if (rawList.length === 0) return { success: false, error: 'files 不能为空' };
+        if (rawList.length > 12) {
+          return { success: false, error: `一次最多 12 个文件，当前 ${rawList.length} 个，请分批发` };
+        }
+        const READ_BATCH_CHAR_BUDGET = 200_000;
+        const files: Array<Record<string, unknown>> = [];
+        const failed: Array<{ path: string; error: string }> = [];
+        let totalChars = 0;
+        let budgetHit = false;
+        for (const raw of rawList) {
+          const item = (typeof raw === 'string' ? { path: raw } : raw) as Record<string, unknown>;
+          const path = typeof item.path === 'string' ? item.path.trim() : '';
+          if (!path) { failed.push({ path: '(空)', error: 'path 为空' }); continue; }
+          if (budgetHit) { failed.push({ path, error: '整批已超过 20 万字符，未读；请分批发' }); continue; }
+          const rawOffset = Number(item.offset);
+          const rawLimit = Number(item.limit);
+          try {
+            if (Number.isFinite(rawOffset) || Number.isFinite(rawLimit)) {
+              const slice = await readWorkTextRange(
+                work,
+                path,
+                Number.isFinite(rawOffset) ? rawOffset : 1,
+                Number.isFinite(rawLimit) ? rawLimit : 400,
+              );
+              if (!slice) { failed.push({ path, error: '文件不存在' }); continue; }
+              totalChars += slice.text.length;
+              files.push({
+                path: slice.path, offset: slice.offset, lines: slice.lines,
+                totalLines: slice.totalLines, chars: slice.chars, content: slice.text,
+              });
+            } else {
+              const file = await readWorkText(work, path);
+              if (!file) { failed.push({ path, error: '文件不存在' }); continue; }
+              totalChars += file.text.length;
+              files.push({
+                path: file.path, chars: file.text.length,
+                truncated: file.truncated, content: file.text,
+              });
+            }
+            if (totalChars > READ_BATCH_CHAR_BUDGET) budgetHit = true;
+          } catch (err) {
+            failed.push({ path, error: (err as Error).message });
+          }
+        }
+        return {
+          success: true,
+          data: {
+            name: work,
+            count: files.length,
+            chars: totalChars,
+            files,
+            failed: failed.length > 0 ? failed : undefined,
+            budgetHit: budgetHit || undefined,
           },
         };
       }

@@ -39,6 +39,8 @@ interface ChatMessageListProps {
   onConfirmAction?: (confirmId: string, approved: boolean) => void;
   /** v3.8.1：删除本轮对话（该 AI 消息 + 它对应的用户消息） */
   onDeleteTurn?: (msgId: string) => void;
+  /** v5.6.0：上下文压缩记录 —— 在消息流顶部显示「较早的 N 条已压缩」 */
+  compaction?: { summary: string; coveredCount: number } | null;
 }
 
 /** v4.3.0：长按 600ms 删除这一轮；松手即取消，删后由输入区给 5 秒撤销 */
@@ -537,6 +539,7 @@ export function ChatMessageList({
   onToggleSelect,
   onConfirmAction,
   onDeleteTurn,
+  compaction,
 }: ChatMessageListProps) {
   // v4.2.6：选区守卫 —— 安卓拖手柄时锚点会被吸到容器边界，导致「复制整轮」。
   // 根因修复在 CSS（容器不再是可选根），这里兜底回滚异常选区。
@@ -550,6 +553,15 @@ export function ChatMessageList({
 
   return (
     <div className={`chat-messages ${selectMode ? 'selecting' : ''}`} ref={containerRef}>
+      {/* v5.6.0：较早的对话已被压成摘要（到上限才会出现），点开可核对摘要内容 */}
+      {compaction && messages.length > 0 && (
+        <details className="chat-compaction">
+          <summary>
+            较早的 {compaction.coveredCount} 条对话已压缩为摘要 · 点击查看
+          </summary>
+          <div className="chat-compaction-body">{compaction.summary}</div>
+        </details>
+      )}
       {messages.length === 0 ? (
         <div className="chat-welcome">
           <span className="welcome-icon"><IconMessage /></span>

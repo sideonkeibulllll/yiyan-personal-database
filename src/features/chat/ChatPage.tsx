@@ -44,7 +44,7 @@ import { supportsVision } from '@/utils/modelCapability';
 import { getDatabase } from '@/services/database';
 import { getTodoDatabase } from '@/services/todoDatabase';
 import { EntryPickerPanel } from '@/components/EntryPickerPanel';
-import { IconBack, IconMore, IconPlus, IconTrash, IconShare, IconCheck, IconClose, IconChevronDown, IconTool, IconClipboard, IconMessage, IconBrain } from '@/components/icons';
+import { IconBack, IconMore, IconPlus, IconTrash, IconShare, IconCheck, IconClose, IconChevronDown, IconTool, IconClipboard, IconMessage, IconBrain, IconDatabase } from '@/components/icons';
 import type { Entry, Todo, AIProviderId } from '@/types';
 import {
   loadChatSessionSummaries,
@@ -76,7 +76,18 @@ import { loadSessionsSync, createId, generateTitle, buildModelOptions, parseMode
 import type { ApiMessage, ApiContentPart } from './chatUtils';
 import type { ChatMessage, ChatSession, ChatImage, PendingChatImage, PendingChatFile, SearchSelectedResult, ThinkingEffort } from './chatTypes';
 import { streamChatCompletion } from './chatStream';
-import { getActiveChatStream, setActiveChatStream, subscribeChatStream } from './chatRuntime';
+import {
+  getActiveChatStream,
+  setActiveChatStream,
+  subscribeChatStream,
+  publishChatRunMessages,
+  getChatRunMessages,
+  subscribeChatRunMessages,
+} from './chatRuntime';
+import { getContextBudget, estimateTokens } from '@/utils/modelContext';
+import { getSessionUsage, recordSessionUsage, clearSessionUsage, type SessionUsage } from './chatUsage';
+import { maybeCompact, applyCompaction } from './chatCompact';
+import { fetchAllCredits } from '@/services/aiProviders/trae';
 
 /** 上次打开的会话 id（v3.6.9：从文件页/全文页返回时用来恢复对话） */
 const LAST_CHAT_SESSION_KEY = 'yiyan_chat_last_session_v1';
@@ -131,6 +142,14 @@ import { ChatSidebar } from './components/ChatSidebar';
 import { ChatMessageList } from './components/ChatMessageList';
 import { ChatInputArea } from './components/ChatInputArea';
 import './ChatPage.css';
+
+/** token 数显示：28500 → 28.5k，1200000 → 1.2M */
+function fmtTokens(n: number | undefined | null): string {
+  if (n === undefined || n === null || !Number.isFinite(n) || n <= 0) return '—';
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(n >= 100_000 ? 0 : 1)}k`;
+  return String(Math.round(n));
+}
 
 /* === Component === */
 export function ChatPage() {
@@ -197,6 +216,16 @@ export function ChatPage() {
   const [barScrolled, setBarScrolled] = useState(false);
   /** 是否已经离开底部（决定要不要出「回到底部」小钮） */
   const [atBottom, setAtBottom] = useState(true);
+  /** v5.6.0：上下文额度面板（⋮ 菜单里的「上下文额度 xx%」） */
+  const [usageOpen, setUsageOpen] = useState(false);
+  const [usageInfo, setUsageInfo] = useState<SessionUsage | null>(null);
+  /** v5.6.0：正在做一次 AI 上下文压缩（到上限才会出现） */
+  const [compactingContext, setCompactingContext] = useState(false);
+  /** v5.6.0：压缩抖动保护（连续几次「压完立刻又满」就不再压，避免烧 token） */
+  const compactThrashRef = useRef<{ count: number; at: number; warned: boolean }>({ count: 0, at: 0, warned: false });
+  /** v5.6.0：TRAE 积分余额（额度面板里点开时查一次，5 分钟内不重复请求） */
+  const [traeCredits, setTraeCredits] = useState<number | null>(null);
+  const creditsFetchedAtRef = useRef(0);
 
   // 余额查询
   const [balanceInfo, setBalanceInfo] = useState<{
@@ -372,6 +401,47 @@ export function ChatPage() {
 
   // v2.5.1: 模型选项按 provider 分组（跨提供商可选）
   const modelOptions = useMemo(() => buildModelOptions(settings.ai), [settings.ai]);
+
+  /* === v5.6.0：上下文额度 ===
+   * 分母用「当前通道真实的 prompt 上限」（见 utils/modelContext），不是拍脑袋的固定值。
+   * 分子优先用服务端给的 usage（准），没有就按字符估算（够看趋势）。
+   */
+  const contextBudget = useMemo(
+    () => getContextBudget(effectiveProviderId, effectiveModel || currentModel),
+    [effectiveProviderId, effectiveModel, currentModel],
+  );
+  const estimatedContextTokens = useMemo(() => {
+    let chars = 0;
+    for (const m of messages) chars += (m.content?.length ?? 0) + (m.reasoningContent?.length ?? 0);
+    // 中英混合约 0.75 token/字符（中文≈1，英文≈0.3）
+    return Math.ceil(chars * 0.75);
+  }, [messages]);
+  const contextUsedTokens = Math.max(usageInfo?.input ?? 0, estimatedContextTokens);
+  const contextPercent = Math.min(
+    100,
+    Math.round((contextUsedTokens / Math.max(1, contextBudget.promptMax)) * 100),
+  );
+
+  /** 打开额度面板时顺手查一次 TRAE 积分（5 分钟缓存；别的 provider 不查） */
+  useEffect(() => {
+    if (!usageOpen || effectiveProviderId !== 'trae') return;
+    if (Date.now() - creditsFetchedAtRef.current < 5 * 60_000) return;
+    const raw = effectiveProvider?.apiKey || '';
+    if (!raw) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const list = await fetchAllCredits(raw);
+        const total = list.reduce((sum, item) => sum + (item.totalBalance || 0), 0);
+        if (cancelled) return;
+        setTraeCredits(total);
+        creditsFetchedAtRef.current = Date.now();
+      } catch {
+        /* 查不到就不显示这一行，不影响面板其它内容 */
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [usageOpen, effectiveProviderId, effectiveProvider?.apiKey]);
 
   /** 顶条/模型抽屉上显示的模型名：会话钉着一个已下架的模型时也要有话说 */
   const missingSessionModel = !!currentModel && !modelOptions.some(m => m.value === currentModel);
@@ -669,7 +739,10 @@ export function ChatPage() {
   /** 用户点击危险操作确认卡片：resolve 对应的 resolver，让 agent loop 继续 */
   const resolveConfirm = useCallback((confirmId: string, approved: boolean) => {
     const resolver = confirmResolversRef.current.get(confirmId);
-    if (resolver) resolver(approved);
+    if (resolver) { resolver(approved); return; }
+    // v5.6.0：切页卸载后重新挂载 —— resolver 仍活在后台 loop 闭包里，走运行时点它。
+    // 老实现只看本组件的 Map，回页点「确认」查的是空表 → 后台永久挂起。
+    getActiveChatStream()?.confirm?.(confirmId, approved);
   }, []);
 
   // 导出选中的消息为图片（DOM 截图逻辑见 chatExport.ts）
@@ -707,50 +780,102 @@ export function ChatPage() {
     // v2.11.0: 思考模式同样对话级持久化（切走再切回不丢失）
     setThinkingEnabled(s?.thinkingEnabled ?? false);
     setThinkingEffort(s?.thinkingEffort ?? 'high');
+    // v5.6.0：额度面板显示该会话上一次请求的用量（杀进程后也还在）
+    setUsageInfo(currentSessionId ? getSessionUsage(currentSessionId) : null);
   }, [currentSessionId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // isLoading 镜像同步（供滚动 effect 读取，不进入其依赖数组）
   useEffect(() => { isLoadingRef.current = isLoading; }, [isLoading]);
 
-  /* === v3.8.1 滚动策略：只在「用户本就在底部」时才吸附 ===
-   * 旧实现每次 messages 变化都强制 scrollIntoView —— 流式期间用户翻上去看前文，
-   * 会被源源不断的 chunk 一次次拽回底部，根本没法读。现在：
-   * - 监听容器 scroll，实时维护 stickToBottomRef（距底 <= 80px 视为在底部）；
-   * - 切会话/首次加载先强制归底（见下方 effect）；
-   * - 发送消息时主动归底（handleSend 里置 stickToBottomRef = true）；
-   * - 流式 chunk 到达时，仅当在底部才滚动，且用 'auto' 追帧。
+  /* === v5.6.0 滚动策略：按「用户意图」判定，不再只靠距离 ===
+   * v3.8.1 的 stickToBottomRef 有三个洞，实际等于没生效：
+   *   1. 监听器绑在 `[]` 上，而消息容器在 sessionLoading 翻转时会整体重建 DOM——
+   *      监听器留在被销毁的旧节点上，从此 stick 恒为 true，每次更新都吸底（真凶）；
+   *   2. scrollMessagesToBottom() 末尾无条件 stick=true，程序滚一次就自我续期；
+   *   3. 阈值 80px 太松 + 不看手势：手指还按着、上滑一小段，都会被拽回去。
+   * 现在：
+   *   - 只有离底 <= 24px 才恢复吸附；
+   *   - 任何用户手势（touch / wheel / 方向键）后 800ms 内禁止自动吸附（冷却）；
+   *   - 程序滚动后 120ms 内产生的 scroll 事件不改写锁定状态（防自我续期）；
+   *   - 发送 / 切会话 / 点「回到底部」才显式归底。
    */
+  const userGestureAtRef = useRef(0);
+  const programmaticAtRef = useRef(0);
+  const lastScrollTopRef = useRef(0);
+
   useEffect(() => {
     const el = messagesContainerRef.current;
     if (!el) return;
     const onScroll = () => {
       const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-      stickToBottomRef.current = distance <= 80;
-      // 视觉层：顶条发丝线下方是否已滚出内容、是否离开底部（都只在翻转时重渲染）
       setBarScrolled(el.scrollTop > 6);
-      setAtBottom(distance <= 80);
+      setAtBottom(distance <= 24);
+      // 程序滚动引发的 scroll 事件不能反过来「证明」用户在底部
+      if (Date.now() - programmaticAtRef.current < 120) return;
+      stickToBottomRef.current = distance <= 24;
+    };
+    const onTouchStart = () => { userGestureAtRef.current = Date.now(); };
+    const onTouchMove = () => {
+      userGestureAtRef.current = Date.now();
+      // 手指把内容往下拨（scrollTop 变小）= 在看上面的历史，立即解锁
+      if (el.scrollTop < lastScrollTopRef.current - 2) stickToBottomRef.current = false;
+      lastScrollTopRef.current = el.scrollTop;
+    };
+    const onWheel = (e: WheelEvent) => {
+      userGestureAtRef.current = Date.now();
+      if (e.deltaY < 0) stickToBottomRef.current = false;
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (['ArrowUp', 'PageUp', 'Home'].includes(e.key)) {
+        userGestureAtRef.current = Date.now();
+        stickToBottomRef.current = false;
+      } else if (['ArrowDown', 'PageDown', 'End'].includes(e.key)) {
+        userGestureAtRef.current = Date.now();
+      }
     };
     onScroll();
     el.addEventListener('scroll', onScroll, { passive: true });
-    return () => el.removeEventListener('scroll', onScroll);
-  }, []);
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('touchmove', onTouchMove, { passive: true });
+    el.addEventListener('wheel', onWheel, { passive: true });
+    el.addEventListener('keydown', onKeyDown);
+    return () => {
+      el.removeEventListener('scroll', onScroll);
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('keydown', onKeyDown);
+    };
+    // 容器会在加载态切换 / 换会话时重建，必须跟着重新绑定（这正是旧的 `[]` 的坑）
+  }, [sessionLoading, currentSessionId]);
 
   // 切换会话先归底：新会话从最新一条看起（不等 scroll 事件）
   useEffect(() => {
     stickToBottomRef.current = true;
     setAtBottom(true);
+    userGestureAtRef.current = 0;
+    requestAnimationFrame(() => {
+      const el = messagesContainerRef.current;
+      if (!el) return;
+      el.scrollTop = el.scrollHeight;
+      programmaticAtRef.current = Date.now();
+    });
   }, [currentSessionId]);
 
   const scrollMessagesToBottom = useCallback((smooth: boolean) => {
     const el = messagesContainerRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-    else messagesEndRef.current?.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto' });
-    stickToBottomRef.current = true;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+      programmaticAtRef.current = Date.now();
+    } else {
+      messagesEndRef.current?.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto' });
+    }
   }, []);
 
-  // 消息变化：仅当用户本就在底部才吸附。流式用 'auto'（smooth 会与高频 chunk 排队打架）
+  // 消息变化：仅当用户在底部 + 手势冷却期已过才吸附。流式用 'auto'（smooth 会和 chunk 打架）
   useEffect(() => {
     if (!stickToBottomRef.current) return;
+    if (Date.now() - userGestureAtRef.current < 800) return;
     scrollMessagesToBottom(!isLoadingRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages]);
@@ -767,10 +892,10 @@ export function ChatPage() {
    * 旧实现里流式响应的每个 chunk 都会触发一次 saveSessionDb：整个会话 JSON
    * 序列化 → Capacitor bridge → SQLite 写入，且没有任何节流。对话越长单次
    * 写入越贵，请求在后台堆积，导致流式卡顿、内存膨胀乃至 WebView OOM 闪退。
-   * 现在分两档：
-   * - 'debounced'（流式高频路径）：写库合并为最多 1s 一次；
-   * - 'immediate'（低频路径：用户消息、tool 结果、错误、停止等）：立即落库。
-   * 流式结束/停止时（finally）统一 flush 定稿。
+   * v5.6.0 分三档（流式高频路径已经完全不写库，见 updateSessionMessages）：
+   * - 'ui-only'：只刷界面 + 运行时快照（流式每 100ms 的追帧）；
+   * - 'debounced'：写库合并为最多 1s 一次（保留给成批修改场景）；
+   * - 'immediate'：立即落库（用户消息、tool 结果、错误、停止、结束定稿）。
    */
   const persistTimerRef = useRef<number | null>(null);
   const persistPendingRef = useRef(new Map<string, ChatSession>());
@@ -822,21 +947,27 @@ export function ChatPage() {
    * @param mode 写库模式：'debounced' 用于流式高频路径（最多 1s 合并一次）；
    *             默认 'immediate' 立即落库（低频路径）。
    */
-  const updateSessionMessages = useCallback((sessionId: string, msgs: ChatMessage[], mode: 'debounced' | 'immediate' = 'immediate') => {
+  const updateSessionMessages = useCallback((sessionId: string, msgs: ChatMessage[], mode: 'debounced' | 'immediate' | 'ui-only' = 'immediate') => {
     const next = sessionsRef.current.map(s => s.id === sessionId
       ? { ...s, messages: msgs, messageCount: msgs.length, updatedAt: Date.now() }
       : s
     );
     sessionsRef.current = next;
     setSessions(next);
+    // v5.6.0：把快照发布到运行时。页面卸载后 loop 仍然在跑，这里每 100ms 的更新
+    // 都留在模块级——回页第一帧直接拿到「正在生成」的内容，而不是等流结束才刷新。
+    publishChatRunMessages(sessionId, msgs);
     const updated = next.find(s => s.id === sessionId);
     if (!updated) return;
     if (mode === 'debounced') {
       scheduleSessionWrite(updated);
-    } else {
+    } else if (mode === 'immediate') {
       persistPendingRef.current.delete(sessionId); // 立即写为准，丢弃挂起旧版本
       saveSessionDb(updated).catch(() => {});
     }
+    // 'ui-only'：只更新界面与运行时快照，不写库。
+    // 流式期间每 100ms 把整段会话 JSON.stringify + 原生桥写一次，是安卓 WebView
+    // 上的主线程长任务；关键节点（每轮工具执行后 / 结束 / 出错）另有 immediate 落库。
   }, [scheduleSessionWrite]);
 
   /**
@@ -1171,11 +1302,31 @@ export function ChatPage() {
     setMcpSearchOpen(false);
   }, [currentSessionId, mcpSearchResults, mcpSelectedIds, sessions, persistSessions]);
 
-  /* === v3.6.4: 后台流状态订阅 ===
-   * 用户切走页面后流仍在跑；回来时这里负责显示「还在生成」，
-   * 并在流结束时重读会话，把最终内容刷进界面。
+  /* === v5.6.0: 后台 run 订阅 —— 接上进度，而不是等结束 ===
+   * 这是「切页后界面不知道在生成什么」的根因修复。老实现只订阅「流结束」：
+   * 后台还在跑时界面停在离开那一帧，用户看不到任何思考/工具进度，最后才蹦出
+   * 一句「已到工具调用上限」。
+   * 现在：
+   * - 挂载 / 切会话时先取模块级快照（getChatRunMessages）直接补进界面；
+   * - 之后订阅 run 的每次内容更新（合帧后 ~100ms 一次），边跑边刷；
+   * - 流在跑时同步 isLoading，让「思考过程」的展开态与停止按钮都对得上。
    */
   useEffect(() => {
+    type Stream = ReturnType<typeof getActiveChatStream>;
+    const isMine = (stream: Stream) =>
+      !!stream && !!currentSessionId && stream.sessionId === currentSessionId;
+
+    const applyRunSnapshot = (sid: string) => {
+      const snap = getChatRunMessages(sid);
+      if (!snap || snap.length === 0) return;
+      const next = sessionsRef.current.map(s => s.id === sid
+        ? { ...s, messages: snap, messageCount: snap.length }
+        : s
+      );
+      sessionsRef.current = next;
+      setSessions(next);
+    };
+
     const sync = () => {
       const stream = getActiveChatStream();
       // 回到页面时若还没选中会话，自动接上「正在生成」的那个 —— 否则提示无处可显示，
@@ -1183,16 +1334,30 @@ export function ChatPage() {
       if (stream && !currentSessionId) {
         setCurrentSessionId(stream.sessionId);
         setExternalBusy(true);
+        setIsLoading(true);
+        applyRunSnapshot(stream.sessionId);
         return;
       }
-      setExternalBusy(!!stream && !!currentSessionId && stream.sessionId === currentSessionId);
+      const mine = isMine(stream);
+      setExternalBusy(mine);
+      if (mine && stream) {
+        setIsLoading(true);
+        applyRunSnapshot(stream.sessionId);
+      }
     };
     sync();
-    const off = subscribeChatStream(stream => {
-      const busy = !!stream && !!currentSessionId && stream.sessionId === currentSessionId;
-      setExternalBusy(busy);
+
+    const offStream = subscribeChatStream(stream => {
+      const mine = isMine(stream);
+      setExternalBusy(mine);
+      if (mine && stream) {
+        setIsLoading(true);
+        applyRunSnapshot(stream.sessionId);
+        return;
+      }
       // 别人的流刚结束 → 重读摘要 + 当前会话（自己发起的流不用，本地已有最终状态）
       if (!stream && !streamingOwnRef.current) {
+        setIsLoading(false);
         void (async () => {
           const summaries = await loadChatSessionSummaries();
           const next = summaries.map(summaryToChatSession);
@@ -1205,15 +1370,32 @@ export function ChatPage() {
         })();
       }
     });
-    return off;
+
+    // 内容增量：后台每帧都推过来，边跑边刷
+    const offContent = subscribeChatRunMessages(({ sessionId: sid, messages: msgs }) => {
+      if (sid !== currentSessionId) return;
+      const next = sessionsRef.current.map(s => s.id === sid
+        ? { ...s, messages: msgs, messageCount: msgs.length }
+        : s
+      );
+      sessionsRef.current = next;
+      setSessions(next);
+    });
+
+    return () => { offStream(); offContent(); };
   }, [currentSessionId]);
 
   /* === 停止生成 === */
   const handleStop = useCallback(() => {
     // 若正卡在危险操作确认上，先放行（当作取消），避免 loop 永久挂起
+    const active = getActiveChatStream();
+    const pending = active?.pendingConfirmId?.();
+    if (pending) active?.confirm?.(pending, false);
     confirmResolversRef.current.forEach(resolve => resolve(false));
     confirmResolversRef.current.clear();
-    abortRef.current?.abort();
+    // 本组件发起的流用本地 controller；回页接手别人的流时走运行时里的 abort
+    if (abortRef.current) abortRef.current.abort();
+    else active?.abort();
   }, []);
 
   /* === 发送消息（流式）=== */
@@ -1223,11 +1405,13 @@ export function ChatPage() {
     const hasFiles = pendingFiles.length > 0;
     // v3.6.0: 挂载的提示词正文在发送时才展开（输入框里只有胶囊）
     const promptText = composePromptText(attachedPrompts);
-    if ((!text && !hasImages && !hasFiles && !promptText) || isLoading) return;
+    // v5.6.0：externalBusy 必须排在 isLoading 之前 —— 回页接手后台流时两个都为 true，
+    // 先判 isLoading 会直接 return，用户点了发送却毫无反应（连提示都没有）。
     if (externalBusy) {
       alert('上一条回复还在后台生成，等它结束再发吧（会自动刷新）。');
       return;
     }
+    if ((!text && !hasImages && !hasFiles && !promptText) || isLoading) return;
 
     if (!effectiveAPIKey) {
       alert('请先在设置页面配置 AI API Key');
@@ -1402,6 +1586,14 @@ export function ChatPage() {
     let uiFlushTimer: number | null = null;   // 流式 UI 合帧定时器
     let fullContent = '';                     // 当前轮累计正文
     let fullReasoning = '';                   // 当前轮累计思维链
+    let pendingConfirmId: string | null = null; // 正等用户点确认的那张卡片（回页后还能点）
+
+    /** 把当前轮的累计内容并入显示序列（合帧器与 finally 定稿共用） */
+    const applyStreamContent = () => {
+      loopDisplayMsgs = loopDisplayMsgs.map(m =>
+        m.id === streamTargetId ? { ...m, content: fullContent, reasoningContent: fullReasoning } : m
+      );
+    };
 
     try {
       // e.3: 构建系统提示 — 仅使用 chatSoul。
@@ -1526,31 +1718,77 @@ export function ChatPage() {
         }
       }
 
-      // === 历史 tool 消息压缩（上下文优化）===
-      // 历史中的 tool 结果（尤其是搜索结果 JSON）会永久留在上下文里、每轮重发。
-      // 只保留「最后一组」工具结果全文，更早的压缩为一行摘要 ——
-      // 防止旧的搜索结果挤占上下文、干扰模型判断。
-      let lastToolIdx = -1;
-      for (let i = updatedMessages.length - 1; i >= 0; i--) {
-        if (updatedMessages[i].role === 'tool') { lastToolIdx = i; break; }
+      // === v5.6.0：不再压缩历史 tool 结果 ===
+      // 老实现只留「最后一组」工具结果全文、更早的压成一行摘要，而且「谁算更早」
+      // 每轮都在移动 —— 等于每次请求都在改写上下文前缀，prompt cache 全部失效，
+      // 命中率反而更差（主人实测结论）。现在历史原样保留。
+
+      /* === v5.6.0：到上限才做一次 AI 压缩（对标 AI IDE 的 auto-compact） ===
+       * 平时一次都不压，保证前缀稳定、缓存能命中；只有估算超过 prompt 上限的 90%
+       * 才让当前模型把「较早的对话」总结成摘要，之后请求只带「摘要 + 最近若干轮」。
+       * 摘要写进会话（持久化），重进/换页都不用重算。
+       */
+      const contextBudgetForSend = getContextBudget(effectiveProviderId, effectiveModel);
+      let compaction = session.compaction;
+      if (compaction && !updatedMessages.some(m => m.id === compaction!.upToMsgId)) {
+        compaction = undefined; // 用户把那段删了，摘要作废
       }
-      let keepToolFrom = lastToolIdx;
-      if (lastToolIdx >= 0) {
-        while (keepToolFrom > 0 && updatedMessages[keepToolFrom - 1].role === 'tool') keepToolFrom--;
+      // 触发判断按「实际会发出去的大小」算（摘要 + 分界之后的消息）。
+      // 否则压过一次之后仍按全历史算，每轮都会重复压缩一次，白花 token。
+      const compactBase = applyCompaction(updatedMessages, compaction);
+      const approxSendTokens =
+        compactBase.messages.reduce(
+          (sum, m) => sum + estimateTokens((m.content || '') + (m.reasoningContent || '')),
+          0,
+        ) + estimateTokens(compactBase.summary || '');
+      if (approxSendTokens > contextBudgetForSend.promptMax * 0.9) {
+        // 抖动保护：3 分钟内连续第 4 次触发 → 说明上下文是被单个超大工具输出顶满的，
+        // 再压也没用（压完立刻又满），照 Claude Code 的做法停下并直说。
+        const nowMs = Date.now();
+        if (nowMs - compactThrashRef.current.at < 180_000) compactThrashRef.current.count += 1;
+        else compactThrashRef.current.count = 1;
+        compactThrashRef.current.at = nowMs;
+        const thrashing = compactThrashRef.current.count > 3;
+        if (thrashing) {
+          if (!compactThrashRef.current.warned) {
+            compactThrashRef.current.warned = true;
+            alert('上下文增长太快，压缩已经跟不上了：多半是某个工具一次读/写了太大的文件。\n建议：让它分段读、或新开一个对话继续。');
+          }
+        } else {
+          setCompactingContext(true);
+          try {
+            // 压缩输入 = 旧摘要（如果有）+ 分界之后的消息。
+            // 不能直接喂全历史：那种体量本身就会把摘要请求撑爆。
+            const compactSource: ChatMessage[] = [
+              ...(compactBase.summary
+                ? [{
+                    id: '__prev_summary__',
+                    role: 'user' as const,
+                    content: `【此前对话摘要】\n${compactBase.summary}`,
+                    timestamp: 0,
+                  }]
+                : []),
+              ...compactBase.messages,
+            ];
+            const result = await maybeCompact({
+              messages: compactSource,
+              modelValue: currentModel || `${effectiveProviderId}::${effectiveModel}`,
+              budgetTokens: contextBudgetForSend.promptMax,
+            });
+            if (result) {
+              compaction = { at: Date.now(), ...result };
+              session = { ...session, compaction };
+              baseSessions = baseSessions.map(s => (s.id === sessionId ? session! : s));
+              persistSessions(baseSessions);
+            }
+          } catch (err) {
+            // 压缩失败不拦发送：按原样继续，最多这一轮 token 贵一点
+            console.warn('[ChatPage] 上下文压缩失败:', err);
+          } finally {
+            setCompactingContext(false);
+          }
+        }
       }
-      const compactToolContent = (content: string): string => {
-        let total: number | undefined;
-        try {
-          const parsed = JSON.parse(content);
-          const d = parsed?.data;
-          if (typeof d?.total === 'number') total = d.total;
-          else if (Array.isArray(d?.results)) total = d.results.length;
-        } catch { /* 非 JSON，忽略 */ }
-        return JSON.stringify({
-          compacted: true,
-          note: `该历史工具结果已压缩以节省上下文${typeof total === 'number' ? `（当时共 ${total} 条）` : ''}`,
-        });
-      };
 
       // 构建 API 消息，保留 assistant 的 tool_calls 与 tool 消息的 tool_call_id，
       // 以便 agent loop 第二轮起模型能看到完整上下文。
@@ -1596,19 +1834,20 @@ export function ChatPage() {
       // 保 tool_calls / tool 配对的智能截断：直接 slice 会把 assistant(tool_calls)
       // 与其 tool 结果切开 → 服务端 400 "role 'tool' must be a response to a preceding
       // message with 'tool_calls'"（且孤儿永久留档 → 后续每条都报错）。
-      const apiHistory = updatedMessages
-        .map((m, idx) => {
-          const built = buildApiMessage(m);
-          // 更早的 tool 消息压缩（只保留最后一组全文；tool_call_id 配对不受影响）
-          if (built && m.role === 'tool' && idx < keepToolFrom) {
-            built.content = compactToolContent(m.content);
-          }
-          return built;
-        })
+      /* v5.6.0：不再按字符数硬砍。
+       * 压缩只在「到上限」时由 AI 做一次（见上方 maybeCompact），平时前缀原样发送——
+       * 前缀稳定才可能命中 prompt cache，按条数/字符砍等于主动制造缓存未命中。
+       */
+      const { messages: historyForContext, summary: compactedSummary } = applyCompaction(updatedMessages, compaction);
+      const apiHistory = historyForContext
+        .map(buildApiMessage)
         .filter(Boolean) as ApiMessage[];
+      const systemPromptForApi = compactedSummary
+        ? `${systemPrompt}\n\n## 更早的对话摘要（已压缩，用于延续上下文；与最近消息冲突时以最近消息为准）\n${compactedSummary}`
+        : systemPrompt;
       const apiMessages: ApiMessage[] = [
-        { role: 'system', content: systemPrompt },
-        ...truncateApiMessagesSafely(apiHistory, 21),
+        { role: 'system', content: systemPromptForApi },
+        ...truncateApiMessagesSafely(apiHistory, 0),
       ];
 
       // 工具 schema（替代旧的提示词注入）
@@ -1629,7 +1868,18 @@ export function ChatPage() {
       const abortCtrl = new AbortController();
       abortRef.current = abortCtrl;
       streamingOwnRef.current = true;
-      setActiveChatStream({ sessionId, startedAt: Date.now(), abort: () => abortCtrl.abort() });
+      setActiveChatStream({
+        sessionId,
+        startedAt: Date.now(),
+        abort: () => abortCtrl.abort(),
+        // v5.6.0：让页面重挂载后仍能左右这条 run（思考展开态 / 确认卡片 / 停止）
+        activeMessageId: () => streamTargetId,
+        pendingConfirmId: () => pendingConfirmId,
+        confirm: (confirmId, approved) => {
+          const resolver = confirmResolversRef.current.get(confirmId);
+          if (resolver) resolver(approved);
+        },
+      });
 
       let loopMessages = [...apiMessages];       // 传给 API 的消息序列（循环中追加）
       let currentAiMsgId = aiMsgId;
@@ -1637,33 +1887,33 @@ export function ChatPage() {
       /* === 流式合帧器（性能修复）===
        * 旧实现对每个 SSE chunk 立即 setState + 落库。现在 chunk 只累积字符串，
        * UI 更新最多 ~100ms 合并一次（渲染频率恒定，不随 chunk 频率暴涨）。
-       * 每轮流式结束/异常时 flush 定稿，写库走调度器的 debounced 通道。
-       * （uiFlushTimer / streamTargetId / fullContent / fullReasoning 已在 try 外声明）
+       * 每轮流式结束/异常时 flush 定稿；落库交给轮次边界与 finally（见 updateSessionMessages）。
+       * （applyStreamContent 已提到 try 外 —— finally 定稿也要用它）
        */
-      const applyStreamContent = () => {
-        loopDisplayMsgs = loopDisplayMsgs.map(m =>
-          m.id === streamTargetId ? { ...m, content: fullContent, reasoningContent: fullReasoning } : m
-        );
-      };
       const flushStreamUi = () => {
         if (uiFlushTimer !== null) { clearTimeout(uiFlushTimer); uiFlushTimer = null; }
         applyStreamContent();
-        updateSessionMessages(sessionId, loopDisplayMsgs, 'debounced');
+        // v5.6.0：流式高频路径只刷界面 + 运行时快照，不写库。
+        // 整段会话 JSON.stringify + 原生桥写一次就是一次主线程长任务，
+        // 每 100ms 一次会把 WebView 拖到「看起来冻住」。落库交给轮次边界与 finally。
+        updateSessionMessages(sessionId, loopDisplayMsgs, 'ui-only');
       };
       const scheduleStreamUi = () => {
         if (uiFlushTimer !== null) return;
         uiFlushTimer = window.setTimeout(() => {
           uiFlushTimer = null;
           applyStreamContent();
-          updateSessionMessages(sessionId, loopDisplayMsgs, 'debounced');
+          updateSessionMessages(sessionId, loopDisplayMsgs, 'ui-only');
         }, 100);
       };
 
       // 循环轮数上限 / 工具调用总预算（读取设置页配置，含越界兜底）
+      // v5.6.0：可调范围翻倍（轮 1~60、调用 1~200），默认值不变（12 / 20）——
+      // 想放宽由用户在设置里自己填，这里只负责不把合法值夹掉。
       const rawIter = Number(settings.ai.toolOptions?.maxIterations);
       const rawCalls = Number(settings.ai.toolOptions?.maxToolCalls);
-      const MAX_ITERATIONS = Number.isFinite(rawIter) && rawIter >= 1 ? Math.min(30, Math.floor(rawIter)) : 12;
-      const MAX_TOOL_CALLS = Number.isFinite(rawCalls) && rawCalls >= 1 ? Math.min(100, Math.floor(rawCalls)) : 20;
+      const MAX_ITERATIONS = Number.isFinite(rawIter) && rawIter >= 1 ? Math.min(60, Math.floor(rawIter)) : 12;
+      const MAX_TOOL_CALLS = Number.isFinite(rawCalls) && rawCalls >= 1 ? Math.min(200, Math.floor(rawCalls)) : 20;
       let iteration = 0;
       let toolCallBudget = MAX_TOOL_CALLS;
       let hitLimit = false;
@@ -1673,6 +1923,7 @@ export function ChatPage() {
       const requestConfirm = (toolName: string, args: Record<string, unknown>): Promise<boolean> => {
         return new Promise<boolean>(resolve => {
           const confirmId = createId();
+          pendingConfirmId = confirmId;
           const summary = describeToolAction(toolName, args);
           const preview = describeToolPreview(toolName, args);
           const confirmMsg: ChatMessage = {
@@ -1684,6 +1935,7 @@ export function ChatPage() {
           };
           confirmResolversRef.current.set(confirmId, (approved: boolean) => {
             confirmResolversRef.current.delete(confirmId);
+            if (pendingConfirmId === confirmId) pendingConfirmId = null;
             loopDisplayMsgs = loopDisplayMsgs.map(m =>
               m.id === confirmMsg.id && m.confirmRequest
                 ? { ...m, confirmRequest: { ...m.confirmRequest, status: approved ? 'approved' : 'rejected' } }
@@ -1724,6 +1976,11 @@ export function ChatPage() {
             },
             onToolCall: (deltas) => {
               accumulateToolCallDeltas(toolCallAcc, deltas);
+            },
+            // v5.6.0：额度面板 —— 服务端给的用量最准，拿到就记到本会话
+            onUsage: (usage) => {
+              const recorded = recordSessionUsage(sessionId, usage);
+              if (recorded) setUsageInfo(recorded);
             },
           },
           abortCtrl.signal,
@@ -1945,7 +2202,11 @@ export function ChatPage() {
     } finally {
       // 停止/结束时：清理未落地的合帧 + 把挂起的写库全部落盘（定稿）
       if (uiFlushTimer !== null) { clearTimeout(uiFlushTimer); uiFlushTimer = null; }
+      applyStreamContent();
       flushPendingSessionWrites();
+      // v5.6.0：流式期间走 'ui-only' 不落库，这里统一写一次定稿
+      const finalSession = sessionsRef.current.find(s => s.id === sessionId);
+      if (finalSession) saveSessionDb(finalSession).catch(() => {});
       setIsLoading(false);
       abortRef.current = null;
       if (getActiveChatStream()?.sessionId === sessionId) setActiveChatStream(null);
@@ -2081,6 +2342,9 @@ export function ChatPage() {
     const cleared = { ...currentSession, messages: [], title: '新对话', mcpSearchResults: [] };
     persistSessions(sessions.map(s => s.id === currentSession.id ? cleared : s));
     setMcpSelectedIds(new Set());
+    // v5.6.0：清空对话也要清掉额度，否则会显示上一段历史留下的占用
+    clearSessionUsage(currentSession.id);
+    setUsageInfo(null);
   }, [currentSession, sessions, persistSessions]);
 
   // 取消重命名
@@ -2263,6 +2527,16 @@ export function ChatPage() {
                         <span className="chat5-menu-label">模型</span>
                         <span className="chat5-menu-value">{currentModelLabel}</span>
                       </button>
+                      {/* v5.6.0：上下文额度（直接显示占用百分比，点开看明细） */}
+                      <button
+                        className="chat5-menu-row"
+                        role="menuitem"
+                        onClick={() => { setOpsMenuOpen(false); setUsageOpen(true); }}
+                      >
+                        <span className="chat5-menu-ico"><IconDatabase size={15} /></span>
+                        <span className="chat5-menu-label">上下文额度</span>
+                        <span className={`chat5-menu-value ${contextPercent >= 80 ? 'warn' : ''}`}>{contextPercent}%</span>
+                      </button>
                       <button className="chat5-menu-row" role="menuitem" onClick={handleOpsPrompt}>
                         <span className="chat5-menu-ico"><IconClipboard size={15} /></span>
                         <span className="chat5-menu-label">提示词库</span>
@@ -2288,6 +2562,67 @@ export function ChatPage() {
                     </div>
                   </>
                 )}
+
+                {/* v5.6.0：上下文额度悬浮窗 */}
+                {usageOpen && (
+                  <>
+                    <div className="chat5-menu-scrim" onClick={() => setUsageOpen(false)} />
+                    <div className="chat5-usage-pop" role="dialog" aria-label="上下文额度">
+                      <div className="usage-head">
+                        <span className="usage-title">上下文额度</span>
+                        <span className={`usage-pct ${contextPercent >= 80 ? 'warn' : ''}`}>{contextPercent}%</span>
+                      </div>
+                      <div className="usage-bar">
+                        <span
+                          className={contextPercent >= 80 ? 'warn' : ''}
+                          style={{ width: `${Math.max(1, contextPercent)}%` }}
+                        />
+                      </div>
+                      <div className="usage-sub">
+                        {fmtTokens(contextUsedTokens)} / {fmtTokens(contextBudget.promptMax)} tokens
+                        <span className="usage-dot">·</span>
+                        窗口 {fmtTokens(contextBudget.window)}
+                        {contextBudget.estimated && <span className="usage-tag">估算</span>}
+                      </div>
+
+                      <div className="usage-sec">
+                        <div className="usage-sec-title">最近一次请求</div>
+                        <div className="usage-row"><span>输入</span><b>{fmtTokens(usageInfo?.input)}</b></div>
+                        <div className="usage-row">
+                          <span>其中缓存命中</span>
+                          <b>
+                            {fmtTokens(usageInfo?.cacheHit)}
+                            {usageInfo?.input && usageInfo?.cacheHit
+                              ? <em>{Math.round((usageInfo.cacheHit / usageInfo.input) * 100)}%</em>
+                              : null}
+                          </b>
+                        </div>
+                        <div className="usage-row"><span>输出</span><b>{fmtTokens(usageInfo?.output)}</b></div>
+                        <div className="usage-row"><span>其中思考</span><b>{fmtTokens(usageInfo?.reasoning)}</b></div>
+                      </div>
+
+                      <div className="usage-sec">
+                        <div className="usage-sec-title">本会话累计</div>
+                        <div className="usage-row"><span>请求轮次</span><b>{usageInfo?.turns ?? 0}</b></div>
+                        <div className="usage-row"><span>输入合计</span><b>{fmtTokens(usageInfo?.accumulatedInput)}</b></div>
+                        <div className="usage-row"><span>输出合计</span><b>{fmtTokens(usageInfo?.accumulatedOutput)}</b></div>
+                      </div>
+
+                      <div className="usage-note">
+                        {effectiveProviderId === 'trae'
+                          ? (
+                            <>
+                              {traeCredits !== null && (
+                                <div className="usage-credit">TRAE 积分余额 {traeCredits.toFixed(2)}</div>
+                              )}
+                              TRAE 按积分倍率计费，不是货币；这里只统计 tokens。
+                            </>
+                          )
+                          : '该通道没有公开单价，这里只统计 tokens，不折算金额。'}
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
             </>
           )}
@@ -2309,14 +2644,25 @@ export function ChatPage() {
             onToggleSelect={handleToggleSelectMsg}
             onConfirmAction={resolveConfirm}
             onDeleteTurn={handleDeleteTurn}
+            compaction={currentSession?.compaction ?? null}
           />
+        )}
+
+        {/* v5.6.0：正在做一次 AI 上下文压缩（到上限才会出现，一般几秒） */}
+        {compactingContext && (
+          <div className="chat-compacting">正在压缩较早的上下文…</div>
         )}
 
         {/* 翻上去看历史时，右下角给一个回底部小钮 */}
         {!atBottom && messages.length > 0 && (
           <button
             className="chat5-scroll-btn"
-            onClick={() => scrollMessagesToBottom(true)}
+            onClick={() => {
+              // 显式「我要回底部」：解除手势冷却并重新锁定吸附
+              userGestureAtRef.current = 0;
+              stickToBottomRef.current = true;
+              scrollMessagesToBottom(true);
+            }}
             aria-label="回到底部"
             title="回到底部"
           >

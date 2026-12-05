@@ -44,10 +44,58 @@ const TRAE_OS_VERSION = 'macOS 15.7.4'
 const TRAE_DEVICE_BRAND = 'Apple'
 
 /**
- * SOLO 对话通道名。
- * 实测只有 `solo_work_lite` 有效，`work` / `solo` / `work_lite` 都会被拒。
+ * SOLO 对话通道。
+ *
+ * v5.6.0 实测（数据源：TRAE 客户端 model_list_map + 直接打接口）：
+ * 同一个模型在不同通道拿到的配额完全不同 ——
+ *
+ * | 通道 | DS-V4.1-Flash 窗口 | prompt 上限 | 输出上限 | 思考档位 |
+ * | --- | --- | --- | --- | --- |
+ * | `solo_work_lite`（旧默认） | 200K | 168K | 32K | `support_thinking: false` |
+ * | `solo_agent_lite`（新默认） | 1M | 936K | 64K | light / high / extra_high |
+ *
+ * 2026-12-05 实测：work_lite / agent_lite / agent 三条通道对同一凭据都返回 200，
+ * 所以默认走 agent_lite —— 1M 窗口 + 真思考档位 + 更大的输出上限。
+ * 配置表里 agent_lite 组不包含的模型仍退回 work_lite（否则 4001）。
  */
 const TRAE_FUNCTION = 'solo_work_lite'
+const TRAE_AGENT_FUNCTION = 'solo_agent_lite'
+
+/** 已确认在 `solo_agent_lite` 组里存在的模型 id（其余保持 work_lite）。 */
+const AGENT_LITE_MODELS = new Set([
+  'deepseek-v4.1-flash',
+  'glm-5.3',
+  'glm-5.3-flash',
+  'glm-5.3-flashx',
+  'kimi-k3',
+  'kimi-k3.1-pro',
+  'mimo-v2.6-flash',
+  'mimo-v2.6-pro',
+  'minimax-m3',
+  'qwen3.8-max',
+])
+
+/** 按模型挑通道（未列出的模型保守走 work_lite） */
+function channelForModel(configName: string): string {
+  return AGENT_LITE_MODELS.has(configName) ? TRAE_AGENT_FUNCTION : TRAE_FUNCTION
+}
+
+/**
+ * 思考强度映射（v5.6.0）。
+ *
+ * 不同模型族的合法枚举**不一样**，直接把 `max` 发过去会被静默忽略：
+ * - TRAE 托管（deepseek-v4.1-flash / glm-5.3 / kimi-k3…）：`light` / `high` / `extra_high`
+ * - 直连 DeepSeek、硅基流动：`low` / `high` / `max` / `none`
+ *
+ * 我们 UI 只有 High / MAX 两档，按模型族翻成对方认识的值。
+ */
+function toProviderEffort(configName: string, effort: string): string {
+  const native = configName.startsWith('deepseek//') || configName.startsWith('siliconflow//')
+  if (native) return effort === 'max' ? 'max' : 'high'
+  if (effort === 'max') return 'extra_high'
+  if (effort === 'light') return 'light'
+  return 'high'
+}
 
 /**
  * UI 展示名 → TRAE SOLO 服务端 config_name 真实 id（v3.7.1）。
@@ -477,23 +525,37 @@ function normalizeTools(body: Record<string, unknown>): void {
  *
  * 改写规则（对官方客户端的实测结果）：
  * 1. `stream` 强制为 `true`，非流式由调用方自己聚合
- * 2. 补 `function: 'solo_work_lite'`
+ * 2. 按模型补 `function`（v5.6.0：agent_lite 优先，见 {@link channelForModel}）
  * 3. messages 逐条转换
  * 4. `model` 同时写进 `config_name` 与 `model`
- * 5. `tool_choice` 归一化
- * 6. `tools[].function.parameters` 序列化成字符串
+ * 5. `reasoning_effort` 按模型族翻成合法枚举（见 {@link toProviderEffort}）
+ * 6. `tool_choice` 归一化
+ * 7. `tools[].function.parameters` 序列化成字符串
  */
 export function transformToSOLO(
   openaiBody: Record<string, unknown>,
-  channel: string = TRAE_FUNCTION,
+  channel?: string,
 ): Record<string, unknown> {
   const body: Record<string, unknown> = {
     ...openaiBody,
     stream: true,
-    function: channel.length > 0 ? channel : TRAE_FUNCTION,
     // 上游做参数绑定校验，缺了直接 400（binding: expr_path=app_version_code）。
     // 注意必须是数字，传字符串会报 unmarshal 错误。
     app_version_code: Number(TRAE_IDE_VERSION_CODE),
+  }
+
+  const model = typeof body.model === 'string' ? body.model : ''
+  const baseModel = model.includes('__') ? model.split('__')[0]! : model
+  // v3.7.1：驼峰 UI 名要先映射成 SOLO 真实 id（大小写敏感，错了连纯文本都 4001）
+  const configName = baseModel.length > 0 ? toTraeModelId(baseModel) : 'glm-5.2'
+  body.config_name = configName
+  body.model = configName
+
+  const resolvedChannel = channel && channel.length > 0 ? channel : channelForModel(configName)
+  body.function = resolvedChannel
+
+  if (typeof body.reasoning_effort === 'string') {
+    body.reasoning_effort = toProviderEffort(configName, body.reasoning_effort)
   }
 
   if (Array.isArray(body.messages)) {
@@ -504,13 +566,6 @@ export function transformToSOLO(
     )
   }
 
-  const model = typeof body.model === 'string' ? body.model : ''
-  const baseModel = model.includes('__') ? model.split('__')[0]! : model
-  // v3.7.1：驼峰 UI 名要先映射成 SOLO 真实 id（大小写敏感，错了连纯文本都 4001）
-  const configName = baseModel.length > 0 ? toTraeModelId(baseModel) : 'glm-5.2'
-  body.config_name = configName
-  body.model = configName
-
   normalizeToolChoice(body)
   normalizeTools(body)
 
@@ -518,6 +573,17 @@ export function transformToSOLO(
 }
 
 // ── SSE 解析 ──
+
+/** 单次请求的 token 用量（v5.6.0：从 `token_usage` 事件解析，用于额度面板） */
+export interface TraeUsage {
+  input?: number
+  output?: number
+  total?: number
+  /** 命中 prompt 缓存的输入 token（实测字段：cache_read_input_tokens） */
+  cacheHit?: number
+  /** 思考消耗的 token */
+  reasoning?: number
+}
 
 /** 解析后的单条 SOLO 事件。 */
 interface TraeEvent {
@@ -528,6 +594,7 @@ interface TraeEvent {
   finishReason?: string
   errorCode?: number
   errorMessage?: string
+  usage?: TraeUsage
 }
 
 /** SOLO tool_calls 归一化：function_call → function，去掉 SOLO 专有字段。 */
@@ -575,6 +642,28 @@ function parseEvent(eventName: string, dataLine: string): TraeEvent | undefined 
       if (typeof raw.finish_reason === 'string') result.finishReason = raw.finish_reason
       break
     }
+    case 'token_usage': {
+      // 形状不固定：可能平铺、也可能包在 data / usage 里
+      const src = (
+        (typeof raw.data === 'object' && raw.data !== null ? raw.data : null)
+        ?? (typeof raw.usage === 'object' && raw.usage !== null ? raw.usage : null)
+        ?? raw
+      ) as Record<string, unknown>
+      const num = (key: string): number | undefined =>
+        typeof src[key] === 'number' ? (src[key] as number) : undefined
+      result.usage = {
+        input: num('input_tokens') ?? num('prompt_tokens'),
+        output: num('output_tokens') ?? num('completion_tokens'),
+        total: num('total_tokens'),
+        // 实测（2026-12-05）字段名是 cache_read_input_tokens
+        cacheHit: num('cache_read_input_tokens')
+          ?? num('cache_hit_tokens')
+          ?? num('cached_tokens')
+          ?? num('cache_hits'),
+        reasoning: num('reasoning_tokens'),
+      }
+      break
+    }
     case 'error': {
       if (typeof raw.code === 'number') result.errorCode = raw.code
       if (typeof raw.message === 'string') result.errorMessage = raw.message
@@ -593,6 +682,8 @@ export interface TraeStreamCallbacks {
   onReasoning: (chunk: string) => void
   onContent: (chunk: string) => void
   onToolCall?: (deltas: unknown[]) => void
+  /** v5.6.0：token_usage 事件（额度面板用） */
+  onUsage?: (usage: TraeUsage) => void
 }
 
 export interface TraeChatOptions {
@@ -633,7 +724,8 @@ export async function streamTraeChat(options: TraeChatOptions): Promise<{ finish
     rotated = true
   }
 
-  const payload = transformToSOLO({ ...body, model }, TRAE_FUNCTION)
+  // 通道由 transformToSOLO 按模型决定（agent_lite 优先，见 channelForModel）
+  const payload = transformToSOLO({ ...body, model })
   const url = `${TRAE_AGENT_HOST}${TRAE_CHAT_PATH}`
 
   const send = async (): Promise<Response> =>
@@ -694,6 +786,9 @@ export async function streamTraeChat(options: TraeChatOptions): Promise<{ finish
     }
     if (parsed.toolCalls !== undefined && parsed.toolCalls.length > 0) {
       callbacks.onToolCall?.(parsed.toolCalls)
+    }
+    if (parsed.usage !== undefined) {
+      callbacks.onUsage?.(parsed.usage)
     }
     if (parsed.finishReason !== undefined) {
       finishReason = parsed.finishReason

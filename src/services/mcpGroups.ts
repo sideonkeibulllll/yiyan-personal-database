@@ -72,8 +72,9 @@ export const DEFAULT_MCP_GROUPS: McpGroupConfig[] = [
     desc: '作品/文件两级读写（写入免确认） / 删除（需你确认）',
     tools: [...FILE_TOOLS],
     /** v4.2.0：新增 edit_file / search_in_work / read_upload / copy_file / set_cover
-     *  v4.2.5：新增 view_image / check_work_assets（bump 后老配置会自动补上，只补不删） */
-    toolsEpoch: 3,
+     *  v4.2.5：新增 view_image / check_work_assets（bump 后老配置会自动补上，只补不删）
+     *  v5.6.0：新增 read_files（批量读，把「读」压成一次调用） */
+    toolsEpoch: 4,
     builtin: true,
     visible: true,
   },

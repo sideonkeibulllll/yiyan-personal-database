@@ -17,6 +17,22 @@ export interface StreamCallbacks {
   onContent: (chunk: string) => void;
   /** 收到 tool_calls 增量时触发，由调用方累积并执行 */
   onToolCall?: (deltas: ToolCallDelta[]) => void;
+  /**
+   * v5.6.0：单次请求的 token 用量（额度面板用）。
+   * OpenAI 兼容端要 `stream_options.include_usage`，TRAE 由 `token_usage` 事件给。
+   */
+  onUsage?: (usage: StreamUsage) => void;
+}
+
+/** 统一后的用量形状（各家字段名不同，这里抹平） */
+export interface StreamUsage {
+  input?: number;
+  output?: number;
+  total?: number;
+  /** 命中 prompt 缓存的输入 token */
+  cacheHit?: number;
+  /** 思考消耗的 token */
+  reasoning?: number;
 }
 
 /**
@@ -59,6 +75,8 @@ export async function streamChatCompletion(
     model,
     messages,
     stream: true,
+    // v5.6.0：流式也要 usage（额度面板的输入 token 就靠它，否则只能靠本地估算）
+    stream_options: { include_usage: true },
   };
 
   // 工具 schema（仅在有启用工具时传）
@@ -81,7 +99,8 @@ export async function streamChatCompletion(
   // 非思考模式下才传 temperature
   if (!thinkingEnabled) {
     body.temperature = 0.7;
-    body.max_tokens = 4096;
+    // v5.6.0：TRAE 的 agent_lite 通道单次输出上限是 64K，旧值 4096 白白压低了输出
+    body.max_tokens = 32000;
   }
 
   // On Android/iOS, CapacitorHttp patches window.fetch to use native HTTP.
@@ -127,6 +146,21 @@ export async function streamChatCompletion(
 
       try {
         const json = JSON.parse(data);
+        // 用量帧通常没有 choices（OpenAI 规范：最后一个 chunk 只带 usage）
+        if (json.usage && callbacks.onUsage) {
+          const u = json.usage as Record<string, unknown>;
+          const num = (v: unknown) => (typeof v === 'number' ? v : undefined);
+          callbacks.onUsage({
+            input: num(u.prompt_tokens),
+            output: num(u.completion_tokens),
+            total: num(u.total_tokens),
+            cacheHit: num(u.prompt_cache_hit_tokens)
+              ?? num((u.prompt_tokens_details as Record<string, unknown> | undefined)?.cached_tokens)
+              ?? num(u.cached_tokens),
+            reasoning: num((u.completion_tokens_details as Record<string, unknown> | undefined)?.reasoning_tokens)
+              ?? num(u.reasoning_tokens),
+          });
+        }
         const choice = json.choices?.[0];
         if (!choice) continue;
         const delta = choice.delta;
@@ -201,7 +235,8 @@ export async function streamTraeCompletion(
     if (reasoningEffort) body.reasoning_effort = reasoningEffort;
   } else {
     body.temperature = 0.7;
-    body.max_tokens = 4096;
+    // v5.6.0：同 OpenAI 分支 —— agent_lite 通道的输出上限远大于 4096
+    body.max_tokens = 32000;
   }
 
   const webFetch = (window as any).CapacitorWebFetch as typeof fetch | undefined;
@@ -217,6 +252,7 @@ export async function streamTraeCompletion(
       onReasoning: callbacks.onReasoning,
       onContent: callbacks.onContent,
       onToolCall: (deltas) => callbacks.onToolCall?.(deltas as ToolCallDelta[]),
+      onUsage: (usage) => callbacks.onUsage?.(usage),
     },
     // 续期写回：按续期前的 credentialId 定位那一行（token 已轮换，不能拿新值反推）
     onCredentialRotated: (next) => notifyTraeCredentialRotated(replaceCredential(apiKey, next, credentialId(credential))),

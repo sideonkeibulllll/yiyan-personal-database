@@ -735,16 +735,16 @@ export function AiPanel({ markDirty }: AiPanelProps) {
           defaultValue={settings.ai.toolOptions?.maxIterations ?? 12}
           onBlur={e => {
             const prev = settings.ai.toolOptions?.maxIterations ?? 12;
-            const v = commitNumberInput(e.currentTarget, prev, 1, 30);
+            const v = commitNumberInput(e.currentTarget, prev, 1, 60);
             if (v !== prev) {
               updateAIConfig({ toolOptions: { ...settings.ai.toolOptions, maxIterations: v } });
               markDirty('ai.toolOptions.maxIterations');
             }
           }}
           onKeyDown={blurOnEnter}
-          min="1" max="30" step="1"
+          min="1" max="60" step="1"
         />
-        <span className="form-hint">单次对话最多几轮「模型请求 + 工具执行」（默认 12，范围 1~30）</span>
+        <span className="form-hint">单次对话最多几轮「模型请求 + 工具执行」（默认 12，范围 1~60）。thinking 模型往往一轮只发 1~2 个工具，觉得不够用就调大这个。</span>
       </div>
       <div className="form-group">
         <label className="form-label">最大工具调用次数</label>
@@ -754,16 +754,16 @@ export function AiPanel({ markDirty }: AiPanelProps) {
           defaultValue={settings.ai.toolOptions?.maxToolCalls ?? 20}
           onBlur={e => {
             const prev = settings.ai.toolOptions?.maxToolCalls ?? 20;
-            const v = commitNumberInput(e.currentTarget, prev, 1, 100);
+            const v = commitNumberInput(e.currentTarget, prev, 1, 200);
             if (v !== prev) {
               updateAIConfig({ toolOptions: { ...settings.ai.toolOptions, maxToolCalls: v } });
               markDirty('ai.toolOptions.maxToolCalls');
             }
           }}
           onKeyDown={blurOnEnter}
-          min="1" max="100" step="1"
+          min="1" max="200" step="1"
         />
-        <span className="form-hint">单次对话累计的工具调用总预算（默认 20，范围 1~100）</span>
+        <span className="form-hint">单次对话累计的工具调用总预算（默认 20，范围 1~200）</span>
       </div>
 
       {/* f: 数据选择器配置 */}

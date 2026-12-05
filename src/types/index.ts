@@ -393,9 +393,9 @@ export interface ThemeSettings {
 
 /** 工具调用上限配置（chat agent loop） */
 export interface ToolOptions {
-  /** agent loop 最多循环轮数（每轮 = 一次模型请求 + 一批工具执行；默认 12，范围 1~30） */
+  /** agent loop 最多循环轮数（每轮 = 一次模型请求 + 一批工具执行；默认 12，范围 1~60） */
   maxIterations?: number;
-  /** 单次对话累计工具调用次数预算（默认 20，范围 1~100） */
+  /** 单次对话累计工具调用次数预算（默认 20，范围 1~200） */
   maxToolCalls?: number;
 }
 
