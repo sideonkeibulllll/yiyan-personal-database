@@ -79,6 +79,7 @@ import { NotifyPanel } from './panels/NotifyPanel';
 import { WidgetPanel } from './panels/WidgetPanel';
 import { WidgetStylePanel } from './panels/WidgetStylePanel';
 import { ThemePanel } from './panels/ThemePanel';
+import { MusicPanel } from '@/features/music/MusicPanel';
 import './SettingsPage.css';
 import './SettingsNavMobile.css';
 
@@ -104,6 +105,7 @@ type SettingsTab =
   | 'promptLib'
   | 'mcpGroups'
   | 'files'
+  | 'music'
   | 'glm';
 
 /** 导航叶子项 */
@@ -172,6 +174,15 @@ const NAV_GROUPS: NavGroup[] = [
     directTo: 'files',
     items: [
       { key: 'files', label: '文件与作品', alias: 'html 作品 文件 预览 重命名' },
+    ],
+  },
+  {
+    key: 'musicGroup',
+    label: '音乐创作',
+    desc: '乐谱合成 · 试听与导出',
+    directTo: 'music',
+    items: [
+      { key: 'music', label: '音乐渲染', alias: 'music 乐谱 作曲 合成 wav 音频 钢琴 弦乐' },
     ],
   },
   {
@@ -898,6 +909,9 @@ export function SettingsPage() {
 
       case 'files':
         return <FileManagerPage embedded />;
+
+      case 'music':
+        return <MusicPanel />;
 
       case 'import':
         return (

@@ -14,6 +14,7 @@
  */
 import { Filesystem, Directory } from './filesystemAdapter';
 import { migrateVersionKeys, purgeFileAssets, migrateFileAssets, snapshotVersion } from './fileAssets';
+import { emitWorkFileWritten } from './workEvents';
 import { forgetWorkIdByWork } from './workIds';
 import { forgetWorkRecent } from './workRecent';
 import { WORK_GUIDE_MD, WORK_MEMORY_STUB, workReadmeStub } from '@/utils/workAiBridge';
@@ -610,6 +611,7 @@ export async function writeWorkText(
     }
   }
   await writeRaw(name, relPath, nextB64);
+  emitWorkFileWritten(name, relPath);
   return `${name}/${relPath}`;
 }
 
@@ -668,7 +670,10 @@ export function writeWorkBinary(rawName: string, rel: string, base64: string): P
   const name = sanitizeWorkName(rawName);
   const relPath = sanitizeRelPath(rel);
   if (!relPath) throw new Error('路径不能为空');
-  return writeRaw(name, relPath, base64).then(() => `${name}/${relPath}`);
+  return writeRaw(name, relPath, base64).then(() => {
+    emitWorkFileWritten(name, relPath);
+    return `${name}/${relPath}`;
+  });
 }
 
 /** 删除作品内一个文件 */

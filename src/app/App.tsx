@@ -295,6 +295,11 @@ export function App() {
         // 界面就绪 —— 立即放行
         setIsReady(true);
 
+        // 音乐渲染管线：监听 score.json 写入，自动调云端渲染（幂等，失败不影响启动）
+        void import('@/services/musicPipeline')
+          .then(m => m.initMusicPipeline())
+          .catch(() => {});
+
         // 重量数据与维护任务全部移出关键路径
         // v2.4.3：entries 走「渐进式加载」——先拿最近 50 条让页面立刻有内容，
         //         剩余全量在后台静默补齐；todos 全量并行。
