@@ -16,6 +16,14 @@ import { Filesystem, Directory } from './filesystemAdapter';
 import { migrateVersionKeys, purgeFileAssets, migrateFileAssets, snapshotVersion } from './fileAssets';
 import { forgetWorkIdByWork } from './workIds';
 import { forgetWorkRecent } from './workRecent';
+import { WORK_GUIDE_MD, WORK_MEMORY_STUB, workReadmeStub } from '@/utils/workAiBridge';
+import {
+  WORK_GUIDE_FILE,
+  WORK_README_FILE,
+  WORK_MEMORY_FILE,
+  WORK_NOTE_FILES,
+  isNoteFile,
+} from '@/utils/workNotes';
 
 const WORKS_DIR = 'works';
 const LEGACY_DIR = 'files';
@@ -93,10 +101,61 @@ export function isImagePath(path: string): boolean {
   return /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(path);
 }
 
+/** 清单文件（作品包的身份证） */
+export const MANIFEST_FILE = 'mod.json';
+
 /**
  * 入口挑选：清单声明的优先 → index.html → 任意 index.* → 按名排序第一个。
  * `declared` 来自作品内的 mod.json（作品包导入时写进去的），指向生成的目录页。
+ *
+ * v5.6.1：笔记文件（guide/README/memory）与 mod.json **永不**当入口。
+ * 否则「只放了图片的作品」会被挑中 guide.md，卡片点开是一份说明书。
  */
+const NON_ENTRY_FILES = new Set<string>([MANIFEST_FILE, ...WORK_NOTE_FILES.map(name => name.toLowerCase())]);
+
+/**
+ * 作品形态（v5.6.1 正面判据）
+ *
+ * 判断「要不要种笔记」的正确问法不是「文件数是不是大于 1」，
+ * 而是「这个作品是不是已经长成了有结构的作品（作品包 / 目录型）」。
+ *
+ * - `empty`     ：作品不存在，或只有笔记文件
+ * - `single`    ：单文件作品（一个内容文件，无子目录）—— `index.html` 或 `index.html + cover.jpg`
+ * - `directory` ：有子目录（`assets/…`）或多个 html 页面 —— 真正的多文件站点
+ * - `bundle`    ：目录型 + `mod.json` 清单 = 作品包（yiyan-mod v1，.mod.zip 那种）
+ */
+export type WorkShape = 'empty' | 'single' | 'directory' | 'bundle';
+
+export function detectWorkShape(paths: string[]): WorkShape {
+  const files = (paths ?? []).map(p => (p || '').replace(/\\/g, '/').trim()).filter(Boolean);
+  if (files.some(p => p.toLowerCase() === MANIFEST_FILE)) return 'bundle';
+  const content = files.filter(p => !isNoteFile(p));
+  if (content.length === 0) return 'empty';
+  const hasNested = content.some(p => p.includes('/'));
+  const htmlPages = content.filter(p => isHtmlPath(p)).length;
+  if (hasNested || htmlPages >= 2) return 'directory';
+  return 'single';
+}
+
+/**
+ * 这一刻该不该补笔记：只在「作品从无结构长成有结构」的那一步为真。
+ *
+ * - 写前已经是 directory / bundle → 不补（老作品不碰，哪怕它还没有 guide.md）
+ * - 写后依然是 single → 不补（单页 + 根目录 css/封面 不是作品包）
+ * - 写前已有任意笔记 → 不补（用户/AI 自己维护的，别覆盖）
+ *
+ * 好处是「分两次写」也能补上：先 create_work 落 index.html（single，不补），
+ * 之后 write_files 加出 pages/ 或第二个页面（single → directory），这时才补。
+ */
+export function shouldSeedNotes(beforePaths: string[], afterPaths: string[]): boolean {
+  const before = (beforePaths ?? []).map(p => p.replace(/\\/g, '/'));
+  if (before.some(isNoteFile)) return false;
+  const beforeShape = detectWorkShape(before);
+  if (beforeShape !== 'empty' && beforeShape !== 'single') return false;
+  const afterShape = detectWorkShape(afterPaths);
+  return afterShape === 'directory' || afterShape === 'bundle';
+}
+
 export function pickEntry(files: string[], declared?: string | null): string | null {
   if (files.length === 0) return null;
   if (declared) {
@@ -108,7 +167,8 @@ export function pickEntry(files: string[], declared?: string | null): string | n
   if (indexHtml) return indexHtml;
   const anyIndex = sorted.find(f => /^index\.[a-z0-9]+$/i.test(f));
   if (anyIndex) return anyIndex;
-  return sorted[0];
+  const fallback = sorted.find(f => !NON_ENTRY_FILES.has(f.toLowerCase()) && !f.includes('/'));
+  return fallback ?? sorted[0];
 }
 
 export interface WorkManifest {
@@ -630,18 +690,73 @@ export async function deleteWorkFile(rawName: string, rel: string): Promise<void
 // 的地方绕过了这两个函数 —— 那种路径必须在函数末尾自己补一次（下面 deleteWork /
 // migrateLegacyFlatFiles 就是这么补的）。新增写路径时先问一句：它经过 writeRaw 吗？
 
-/** 新建作品（默认建入口文件） */
+/**
+ * 新建作品（默认建入口文件）
+ *
+ * v5.6.1：这里**不无条件种笔记**，而是走 `shouldSeedNotes` 的正面判据。
+ * 新建时只有一个入口文件 → 形状是 `single` → 单页作品本来就不需要说明书，不种。
+ * 等它真的长出结构（`pages/`、`assets/`、第二个 html、mod.json）时，
+ * 那条写路径会自己把笔记补上。
+ *
+ * 例外：`entryFile` 本身就带子目录（`pages/index.html`）时，形状已经是 directory，会种。
+ */
 export async function createWork(rawName: string, entryFile?: string, content = ''): Promise<string> {
   const name = sanitizeWorkName(rawName);
   await ensureWorkDir(name);
   const entry = sanitizeRelPath(entryFile || 'index.html');
   await writeWorkText(name, entry, content, { reason: 'system' });
+  if (shouldSeedNotes([], [entry])) await seedWorkNotes(name);
   invalidateWorksCache(name);
   return name;
 }
 
-/** 重命名作品（逐文件搬，资产随名迁移） */
-export async function renameWork(rawOld: string, rawNew: string): Promise<string> {
+/**
+ * 给作品种下 guide.md / README.md / memory.md。
+ *
+ * 幂等：guide.md 已存在就整体跳过，所以可以放心在「作品可能刚被创建」的每条路径上调用。
+ *
+ * ⚠️ 判定该不该种的地方是 `shouldSeedNotes(before, after)`，不在这个函数里。
+ * 这个函数只负责「种」，谁调谁负责先判断题（v5.6.1：正面判据，见 shouldSeedNotes）。
+ *
+ * 直接走 writeRaw 而不是 writeWorkText：空作品没有旧版本要快照，少两次读盘。
+ */
+export async function seedWorkNotes(rawName: string): Promise<boolean> {
+  const name = sanitizeWorkName(rawName);
+  try {
+    if (await readRaw(name, WORK_GUIDE_FILE) !== null) return false;
+    await writeRaw(name, WORK_GUIDE_FILE, textToBase64(WORK_GUIDE_MD));
+    if (await readRaw(name, WORK_README_FILE) === null) {
+      await writeRaw(name, WORK_README_FILE, textToBase64(workReadmeStub(name)));
+    }
+    if (await readRaw(name, WORK_MEMORY_FILE) === null) {
+      await writeRaw(name, WORK_MEMORY_FILE, textToBase64(WORK_MEMORY_STUB));
+    }
+    return true;
+  } catch {
+    // 种笔记失败不该拦建作品：没笔记也能写页面
+    return false;
+  }
+}
+
+/**
+ * 写操作收尾：重新扫一遍文件，按 `shouldSeedNotes` 决定补不补笔记。
+ *
+ * 给「手上没有 after 清单」的写路径用（write_image / draw_image / build_catalog）——
+ * 它们只知道写前状态、不知道这一批落完之后作品长成什么样，多一次 readdir 换判定准确。
+ *
+ * 有 after 清单的路径（write_file / write_files / copy_file）直接调 `shouldSeedNotes` 更省一次 IO。
+ */
+export async function seedNotesAfterWrite(rawName: string, beforePaths: string[]): Promise<boolean> {
+  try {
+    const after = (await listWorkFiles(rawName)).map(f => f.path);
+    if (!shouldSeedNotes(beforePaths, after)) return false;
+    return await seedWorkNotes(rawName);
+  } catch {
+    return false;
+  }
+}
+
+/** 重命名作品（逐文件搬，资产随名迁移） */export async function renameWork(rawOld: string, rawNew: string): Promise<string> {
   const from = sanitizeWorkName(rawOld);
   const to = sanitizeWorkName(rawNew);
   if (from === to) return to;

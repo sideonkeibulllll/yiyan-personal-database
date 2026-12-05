@@ -32,6 +32,7 @@ import {
   listWorks, listWorkFiles, readWorkText, writeWorkText, writeWorkBinary, readWorkBinary,
   deleteWorkFile, createWork, renameWork, deleteWork, workExists, entryNameFor,
   readWorkTextRange, copyWorkFile, setWorkCover, sanitizeRelPath,
+  seedWorkNotes, shouldSeedNotes, seedNotesAfterWrite,
 } from './workLibrary';
 import { applyEdits, describeEditFailure, EDIT_MAX_PER_FILE } from './workPatch';
 import { parseCoverMeta } from '@/utils/workCover';
@@ -41,7 +42,7 @@ import { compressImageDataUrl, imageMimeOf } from '@/utils/imageCompress';
 import { isUploadPath, readUploadBase64, readUploadText } from './chatUploads';
 import { bytesToBase64, drawTraeImage } from './traeImage';
 import { buildWorkCatalog } from './workCatalog';
-import { WORK_AI_GUIDE } from '@/utils/workAiBridge';
+import { WORK_GUIDE_FILE, WORK_GUIDE_POINTER } from '@/utils/workAiBridge';
 import { fetchPageText, searchWeb } from './webSearch';
 import { getDatabase } from '@/services/database';
 import { getTodoDatabase } from '@/services/todoDatabase';
@@ -675,7 +676,7 @@ export const BRIDGE_TOOLS: BridgeTool[] = [
   },
   {
     name: 'create_work',
-    description: '新建一个作品（自动建文件夹与入口文件）。html 作品入口固定 index.html，md 笔记入口 index.md。也可以直接 write_file 写 index.html——作品不存在时会自动创建。',
+    description: '新建一个作品（自动建文件夹与入口文件）。单页作品不附带笔记；等作品长出结构（子目录如 assets/、第二个 html 页面、或 mod.json）的那一刻，写文件的路径会自动补上 guide.md（开发细则，动手前值得读一次）、README.md、memory.md。也可以直接 write_file 写 index.html——作品不存在时会自动创建。',
     parameters: {
       type: 'object',
       properties: {
@@ -2677,9 +2678,17 @@ export async function executeToolCall(
         const content = typeof args.entry_content === 'string' ? args.entry_content : '';
         const entry = entryNameFor(name);
         const saved = await createWork(name, entry, content);
+        // 与 createWork 内部同一条判据（shouldSeedNotes）：只有作品一出生就「有结构」才会真种笔记。
+        // 单页 index.html 不种，所以这里也不能无条件给 guide 指针 —— 指一个不存在的文件会让 AI 去找。
+        const seeded = shouldSeedNotes([], [entry]);
         return {
           success: true,
-          data: { name: saved, entry, message: `已创建作品「${saved}」（入口 ${entry}）` },
+          data: {
+            name: saved,
+            entry,
+            message: `已创建作品「${saved}」（入口 ${entry}）`,
+            guide: seeded ? WORK_GUIDE_POINTER : undefined,
+          },
         };
       }
       case 'rename_work': {
@@ -2699,12 +2708,15 @@ export async function executeToolCall(
         const work = typeof args.work === 'string' ? args.work.trim() : '';
         if (!work) return { success: false, error: 'work 必填' };
         const files = await listWorkFiles(work);
+        const hasGuide = files.some(f => f.path === WORK_GUIDE_FILE);
         return {
           success: true,
           data: {
             work,
             total: files.length,
             files: files.map(f => ({ path: f.path, bytes: f.size, mtime: f.mtime || undefined })),
+            // v5.6.1：只指路、不贴正文。动手改这个作品前读一次 guide.md 就够，不用每轮重复。
+            guide: hasGuide ? WORK_GUIDE_POINTER : undefined,
             hint: files.length === 0 ? '这个作品还没有文件；用 write_file 写 index.html 吧' : undefined,
           },
         };
@@ -2817,8 +2829,16 @@ export async function executeToolCall(
         const content = typeof args.content === 'string' ? args.content : '';
         if (!work || !path) return { success: false, error: 'work / path 必填' };
         if (!content.trim()) return { success: false, error: 'content 不能为空' };
-        const existed = (await listWorkFiles(work)).some(f => f.path === path.replace(/\\/g, '/').replace(/^\/+/, ''));
+        const before = await listWorkFiles(work);
+        const relPath = sanitizeRelPath(path);
+        const existed = before.some(f => f.path === relPath);
         const saved = await writeWorkText(work, path, content, { reason: 'ai' });
+        // v5.6.1 正面判据：单文件作品不种笔记。
+        // 但这次写的路径带子目录（pages/a.html）时，作品就从 single 长成 directory，该种。
+        const beforePaths = before.map(f => f.path);
+        const seeded = shouldSeedNotes(beforePaths, [...beforePaths, relPath])
+          ? await seedWorkNotes(work)
+          : false;
         return {
           success: true,
           data: {
@@ -2827,7 +2847,7 @@ export async function executeToolCall(
             chars: content.length,
             mode: existed ? 'overwritten' : 'created',
             message: `${existed ? '已覆盖' : '已创建'}「${saved}」（${content.length} 字）`,
-            aiGuide: /\.html?$/i.test(saved) ? WORK_AI_GUIDE : undefined,
+            guide: seeded ? WORK_GUIDE_POINTER : undefined,
           },
         };
       }
@@ -2838,8 +2858,19 @@ export async function executeToolCall(
         if (!work || !path) return { success: false, error: 'work / path 必填' };
         if (!base64) return { success: false, error: 'base64 必填' };
         base64 = base64.replace(/^data:[^,]*,/, '');
+        // 图片写进 assets/ 往往就是「作品长出结构」的那一步（单页 + assets/ 图 = directory）
+        const beforePaths = (await listWorkFiles(work)).map(f => f.path);
         const saved = await writeWorkBinary(work, path, base64);
-        return { success: true, data: { name: work, path: saved, message: `图片已写入「${saved}」` } };
+        const seeded = await seedNotesAfterWrite(work, beforePaths);
+        return {
+          success: true,
+          data: {
+            name: work,
+            path: saved,
+            message: `图片已写入「${saved}」`,
+            guide: seeded ? WORK_GUIDE_POINTER : undefined,
+          },
+        };
       }
       /* === v4.2.5: 看图 + 资源自检 === */
       case 'view_image': {
@@ -2909,6 +2940,7 @@ export async function executeToolCall(
           return { success: false, error: `一次最多 12 个文件，当前 ${rawList.length} 个，请分批发` };
         }
         const existing = new Set((await listWorkFiles(work)).map(f => f.path));
+        const beforePaths = [...existing];
         const written: Array<{ path: string; chars: number; mode: string }> = [];
         const failed: Array<{ path: string; error: string }> = [];
         let totalChars = 0;
@@ -2924,15 +2956,21 @@ export async function executeToolCall(
           try {
             await writeWorkText(work, path, content, { reason: 'ai' });
             totalChars += content.length;
+            const rel = sanitizeRelPath(path);
             written.push({
-              path: path.replace(/\\/g, '/').replace(/^\/+/, ''),
+              path: rel,
               chars: content.length,
-              mode: existing.has(path) ? 'overwritten' : 'created',
+              // 用规范化后的 rel 比对：原始 path 可能带 ./ 或反斜杠，会把覆盖误报成新建
+              mode: existing.has(rel) ? 'overwritten' : 'created',
             });
           } catch (err) {
             failed.push({ path, error: err instanceof Error ? err.message : String(err) });
           }
         }
+        // v5.6.1 正面判据（shouldSeedNotes）：作品从 single 长成 directory/bundle 的那一刻补笔记。
+        // 单页 + 根目录 css/封面不算结构；写前就已经是多文件的老作品不碰。
+        const afterPaths = written.length > 0 ? [...beforePaths, ...written.map(f => f.path)] : beforePaths;
+        const seeded = shouldSeedNotes(beforePaths, afterPaths) ? await seedWorkNotes(work) : false;
         return {
           success: written.length > 0,
           data: {
@@ -2942,8 +2980,7 @@ export async function executeToolCall(
             files: written,
             failed: failed.length > 0 ? failed : undefined,
             message: `已写入 ${written.length} 个文件（${totalChars} 字）${failed.length ? `，${failed.length} 个失败` : ''}`,
-            hint: '多个页面写完后可以调 build_catalog 生成目录页',
-            aiGuide: written.some((f) => /\.html?$/i.test(f.path)) ? WORK_AI_GUIDE : undefined,
+            guide: seeded ? WORK_GUIDE_POINTER : undefined,
           },
           ...(written.length === 0 ? { error: '一个文件都没写成功' } : {}),
         };
@@ -3126,6 +3163,9 @@ export async function executeToolCall(
         if (rawList.length > 12) return { success: false, error: `一次最多复制 12 个文件，请分批发` };
 
         const existing = new Set((await listWorkFiles(toWork)).map(file => file.path));
+        // ⚠️ 必须在循环前快照：循环里会 existing.add(target)，
+        // 结束后再拿它当「写前状态」就永远是错的（v5.6.1 前的隐性 bug）。
+        const beforePaths = [...existing];
         const copied: Array<{ from: string; path: string; bytes: number; source: string }> = [];
         const failed: Array<{ path: string; error: string }> = [];
 
@@ -3177,6 +3217,8 @@ export async function executeToolCall(
             error: `一个都没复制成功：\n${failed.map(item => `· ${item.path}：${item.error}`).join('\n')}`,
           };
         }
+        // v5.6.1 正面判据：把一堆文件拷进空作品（或单页作品）→ 长成目录结构 → 才种笔记
+        const seeded = shouldSeedNotes(beforePaths, [...existing]) ? await seedWorkNotes(toWork) : false;
         return {
           success: true,
           data: {
@@ -3185,6 +3227,7 @@ export async function executeToolCall(
             total: copied.length,
             failed: failed.length > 0 ? failed : undefined,
             message: `已原样复制 ${copied.length} 个文件进「${toWork}」（字节级，没经过重写）`,
+            guide: seeded ? WORK_GUIDE_POINTER : undefined,
           },
         };
       }
@@ -3219,8 +3262,11 @@ export async function executeToolCall(
         if (!work) return { success: false, error: 'work 必填' };
         const featured = typeof args.featured === 'string' && args.featured.trim() ? args.featured.trim() : undefined;
         const description = typeof args.description === 'string' && args.description.trim() ? args.description.trim() : undefined;
+        // 生成目录页会写 mod.json → 作品从 directory 变成 bundle，这是「作品包」正式成形的一刻
+        const beforePaths = (await listWorkFiles(work)).map(f => f.path);
         const result = await buildWorkCatalog(work, { featured, description });
         if (!result.ok) return { success: false, error: result.message };
+        const seeded = await seedNotesAfterWrite(work, beforePaths);
         return {
           success: true,
           data: {
@@ -3230,6 +3276,7 @@ export async function executeToolCall(
             files: result.files,
             overwritten: result.overwritten,
             message: result.message,
+            guide: seeded ? WORK_GUIDE_POINTER : undefined,
           },
         };
       }
@@ -3241,8 +3288,10 @@ export async function executeToolCall(
         const path = typeof args.path === 'string' && args.path.trim()
           ? args.path.trim()
           : `assets/gen-${Date.now()}.jpg`;
+        const beforePaths = (await listWorkFiles(work)).map(f => f.path);
         const result = await drawTraeImage({ prompt, imageSize: size });
         const saved = await writeWorkBinary(work, path, bytesToBase64(result.bytes));
+        const seeded = await seedNotesAfterWrite(work, beforePaths);
         return {
           success: true,
           data: {
@@ -3253,6 +3302,7 @@ export async function executeToolCall(
             bytes: result.bytes.length,
             message: `${result.cached ? '命中缓存（未扣积分）' : '已生成'}「${saved}」`
               + `，账号 ${result.uid.slice(-6)}。要当封面就调 set_cover（work="${work}"，path="${path}"），不要改 html`,
+            guide: seeded ? WORK_GUIDE_POINTER : undefined,
           },
         };
       }

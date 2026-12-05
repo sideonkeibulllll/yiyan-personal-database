@@ -24,6 +24,7 @@ import {
   isHtmlPath,
   isImagePath,
   listWorkFiles,
+  listWorks,
   migrateLegacyFlatFiles,
   pickEntry,
   readWorkBinary,
@@ -36,6 +37,7 @@ import {
   type WorkFile,
   type WorkManifest,
 } from '@/services/workLibrary';
+import { WORK_NOTE_FILES } from '@/utils/workNotes';
 import { listRecentPages, rememberPage } from '@/services/workRecent';
 import { buildWorkCatalog } from '@/services/workCatalog';
 import {
@@ -159,6 +161,8 @@ export function FileViewPage() {
   const [imageData, setImageData] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [missing, setMissing] = useState(false);
+  /** 缺失原因：gone=作品真没了；unreadable=列表里有它但文件列不出来（旧式散落单文件 / IO 抖动） */
+  const [missingReason, setMissingReason] = useState<'gone' | 'unreadable'>('gone');
   const [mode, setMode] = useState<Mode>('preview');
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
@@ -178,6 +182,8 @@ export function FileViewPage() {
   /** iframe 首帧是否已画出（v4.2.4：暗色主题下避免白闪，见 Files.css .file-view-frame） */
   const [frameReady, setFrameReady] = useState(false);
   const [showAllFiles, setShowAllFiles] = useState(false);
+  /** v5.6.1：作品笔记（guide/README/memory）默认收起，别跟页面混在一起 */
+  const [notesOpen, setNotesOpen] = useState(false);
   const [panel, setPanel] = useState<Panel>(null);
 
   /* v4.2.2：Android 返回键要读「当前是否在编辑/面板打开」，但不想每次状态变都重注册监听 → ref 镜像 */
@@ -297,6 +303,12 @@ export function FileViewPage() {
     await migrateLegacyFlatFiles();
     const list = await listWorkFiles(work);
     if (list.length === 0) {
+      // ⚠️ 「目录读不到」≠「作品不存在」：
+      // listWorkFiles 里 readdir 抛错会被吞成空数组，而 listWorks 还认得这个名字
+      // （典型是 works/ 下旧式散落的单文件，readdir 对文件路径必然失败）。
+      // 以前这里直接判「不存在」，用户会以为作品被删了。
+      const known = (await listWorks()).some(item => item.name === work);
+      setMissingReason(known ? 'unreadable' : 'gone');
       setMissing(true);
       setLoaded(true);
       return;
@@ -322,6 +334,7 @@ export function FileViewPage() {
     setPreviewData(data);
     appDataRef.current = data;
     setMissing(false);
+    setMissingReason('gone');
     setLoaded(true);
     void touchFileOpened(work);
   }, [work, loadFile, requestedPage, location.key]);
@@ -792,6 +805,21 @@ export function FileViewPage() {
     [htmlPages, currentPath],
   );
 
+  /* v5.6.1：作品笔记单独成组（guide.md / README.md / memory.md）。
+   * 它们是给 AI 和主人看的说明，既不是页面也不是资源，混在「全部文件」里只会碍眼。
+   * 卡片上的文件数仍是真实值，这里只是展示分层。
+   */
+  const noteFiles = useMemo(
+    () => files.filter(item => WORK_NOTE_FILES.some(name => name.toLowerCase() === item.path.toLowerCase())),
+    [files],
+  );
+  const contentFiles = useMemo(
+    () => files.filter(item => !noteFiles.some(note => note.path === item.path)),
+    [files, noteFiles],
+  );
+  // 正在看的本来就是笔记时强制展开，免得「打开了却找不到那一行」
+  const notesExpanded = notesOpen || noteFiles.some(item => item.path === currentPath);
+
   /* v4.2.2：每次渲染刷新「退出」的实现 —— 多页作品先回目录页，在目录页再退才离开作品 */
   /* v4.2.3：退出 = 作品内逐层后退（目录→一→二→三 退到二），栈空了才离开作品 */
   backImplRef.current = () => {
@@ -1006,7 +1034,7 @@ export function FileViewPage() {
               </button>
             </div>
             <div className="side-list">
-              {(showAllFiles ? files : htmlPages).map(item => (
+              {(showAllFiles ? contentFiles : htmlPages).map(item => (
                 <button
                   key={item.path}
                   type="button"
@@ -1020,6 +1048,31 @@ export function FileViewPage() {
               ))}
               {!showAllFiles && htmlPages.length === 0 && (
                 <p className="files-empty-hint">这个作品里没有 html 页面。</p>
+              )}
+
+              {/* v5.6.1：作品笔记（guide / README / memory）折叠成一组，默认收起 */}
+              {showAllFiles && noteFiles.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    className="side-group"
+                    onClick={() => setNotesOpen(value => !value)}
+                  >
+                    <span className="side-group-name">作品笔记 {noteFiles.length}</span>
+                    <span className={`side-group-arrow ${notesExpanded ? 'open' : ''}`}>▾</span>
+                  </button>
+                  {notesExpanded && noteFiles.map(item => (
+                    <button
+                      key={item.path}
+                      type="button"
+                      className={`sheet-row sheet-row-note ${item.path === currentPath ? 'active' : ''}`}
+                      onClick={() => { void switchFile(item.path); setPanel(null); }}
+                    >
+                      <span className="sheet-row-name">{item.path}</span>
+                      <span className="sheet-row-meta">{formatFileSize(item.size)}</span>
+                    </button>
+                  ))}
+                </>
               )}
             </div>
           </aside>
@@ -1264,7 +1317,14 @@ export function FileViewPage() {
       {!loaded && <div className="files-empty">加载中…</div>}
       {loaded && missing && (
         <div className="files-empty">
-          <p>这个作品不存在（可能已被删除）。</p>
+          <p>
+            {missingReason === 'gone'
+              ? '这个作品不存在（可能已被删除）。'
+              : '这个作品的文件读不出来（可能是旧版散落的单文件，或存储一时没响应）。'}
+          </p>
+          {missingReason === 'unreadable' && (
+            <p className="files-empty-hint">回列表刷新一次再看；如果一直这样，作品可能需要在列表页重新导入。</p>
+          )}
           <button type="button" className="files-create-btn" onClick={() => navigate('/files', { replace: true })}>回作品列表</button>
         </div>
       )}

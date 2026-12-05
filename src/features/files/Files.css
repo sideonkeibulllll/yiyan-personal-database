@@ -1379,3 +1379,47 @@
   background: rgba(255, 255, 255, 0.04);
   box-shadow: none;
 }
+
+/* ── v5.6.1 作品笔记分组（guide / README / memory 折叠成一组） ── */
+.side-group {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  margin-top: 6px;
+  padding: 0 10px;
+  border: none;
+  border-top: 1px solid var(--color-border-secondary);
+  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  text-align: left;
+  cursor: pointer;
+}
+
+.side-group:active { background: rgba(255, 255, 255, .04); }
+
+.side-group-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  letter-spacing: 0.02em;
+}
+
+.side-group-arrow {
+  flex: none;
+  font-size: var(--text-2xs);
+  opacity: 0.7;
+  transform: rotate(-90deg);
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+
+.side-group-arrow.open { transform: rotate(0deg); }
+
+/* 笔记行比页面行淡一档：它们不是内容 */
+.sheet-row-note { min-height: 40px; font-size: var(--text-sm); color: var(--color-text-secondary); }
+.sheet-row-note.active { color: var(--color-accent-primary); }
