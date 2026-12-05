@@ -112,8 +112,10 @@ function sanitizeNotify(raw: Partial<NotifySettings> | undefined): NotifySetting
   };
 }
 
-/** 组件样式键（与 types 的 WidgetStyleTarget 对齐） */
-const WIDGET_STYLE_TARGETS: WidgetStyleTarget[] = ['memory', 'memoryRefresh', 'todo', 'niko', 'wheel', 'clock'];
+/** 组件样式键（与 types 的 WidgetStyleTarget 对齐，缺一个都会被 sanitize 静默丢掉） */
+const WIDGET_STYLE_TARGETS: WidgetStyleTarget[] = [
+  'memory', 'memoryRefresh', 'todo', 'today', 'week', 'worry', 'capture', 'niko', 'wheel', 'clock',
+];
 
 /** 单个样式值兜底：只认 'blend' / 'ultra'，其余一律 'default' */
 function sanitizeWidgetStyle(raw: unknown): WidgetStyle {

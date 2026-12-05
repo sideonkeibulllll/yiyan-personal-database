@@ -528,7 +528,11 @@ export function RandomPage() {
   }, [deckKey]);
 
 
-  if (isLoading) {
+  // 只有「还没有任何内容可展示」时才整页加载。
+  // 换批 / 应用筛选时必须保留列表与筛选面板的挂载 —— 否则面板会被卸载重挂，
+  // 表现出来就是「点一下标签就跳一下、筛选滚回顶部」，背后的牌堆也跟着闪。
+  const isFirstLoading = isLoading && currentEntries.length === 0 && !showFilter;
+  if (isFirstLoading) {
     return (
       <div className="rp-page">
         <div className="rp-loading">
@@ -563,7 +567,11 @@ export function RandomPage() {
 
       <main className="rp-stage">
         {currentEntries.length > 0 ? (
-          <div className="rp-list ui-stagger" ref={cardsStackRef}>
+          <div
+            className={`rp-list ui-stagger${isLoading ? ' is-refreshing' : ''}`}
+            ref={cardsStackRef}
+            aria-busy={isLoading}
+          >
             {currentEntries.map((entry) => {
               const needsCollapse = collapseLen > 0 && entry.content.length > collapseLen;
               const isExpanded = expandedIds.has(entry.id);

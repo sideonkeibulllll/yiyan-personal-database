@@ -824,3 +824,13 @@
   background: transparent;
   transform: none;
 }
+
+/* 换批 / 应用筛选：列表原位淡出，不整页卸载 —— 筛选面板、滚动位置都不动 */
+.rp-list {
+  transition: opacity var(--duration-fast) var(--ease-out);
+}
+
+.rp-list.is-refreshing {
+  opacity: 0.42;
+  pointer-events: none;
+}
