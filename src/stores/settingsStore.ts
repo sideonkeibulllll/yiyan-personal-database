@@ -6,6 +6,7 @@ import type {
   CloudConfig,
   FixedTimeSlot,
   NotifySettings,
+  PresenceSettings,
   Settings,
   ThemeSettings,
   WidgetSettings,
@@ -49,6 +50,8 @@ interface SettingsStore {
   updateTheme: (config: Partial<ThemeSettings>) => void;
   /** Cloudflare 中转站配置（v2.7.0：密钥手填） */
   updateCloudConfig: (config: Partial<CloudConfig>) => void;
+  /** 在线状态（v6.1.0：往自建状态页推「我在干什么」） */
+  updatePresenceConfig: (config: Partial<PresenceSettings>) => void;
   resetSettings: () => void;
 }
 
@@ -161,6 +164,28 @@ function sanitizeTheme(raw: Partial<ThemeSettings> | undefined): ThemeSettings {
   return customAccent ? { preset, customAccent, strength } : { preset, strength };
 }
 
+/**
+ * 在线状态兜底（v6.1.0）
+ *
+ * 手改 localStorage 或云备份带回老结构时，坏值只退回默认，不让上报变成乱刷：
+ *  - deviceName 限 24 字（服务器页面一行放得下）；
+ *  - secret 去空白、限 128 字；
+ *  - server 只认 http(s)，并去掉尾部斜杠（拼 /api/device/set 时不能出现 //api）。
+ */
+function sanitizePresence(raw: Partial<PresenceSettings> | undefined): PresenceSettings {
+  const r = raw || {};
+  const deviceName = typeof r.deviceName === 'string' ? r.deviceName.trim().slice(0, 24) : '';
+  const secret = typeof r.secret === 'string' ? r.secret.trim().slice(0, 128) : '';
+  const serverRaw = typeof r.server === 'string' ? r.server.trim() : '';
+  return {
+    enabled: r.enabled === true,
+    watchOthers: r.watchOthers === true,
+    deviceName: deviceName || DEFAULT_SETTINGS.presence.deviceName,
+    secret,
+    server: /^https?:\/\/[^\s/]+/i.test(serverRaw) ? serverRaw.replace(/\/+$/, '') : undefined,
+  };
+}
+
 function normalizeSettings(raw: Partial<Settings>): Settings {
   const rawAi: Partial<Settings['ai']> = raw.ai || {};
   const merged: Settings = {
@@ -186,6 +211,8 @@ function normalizeSettings(raw: Partial<Settings>): Settings {
     widget: sanitizeWidget(raw.widget),
     // 主题：老配置没有 theme → 回默认珊瑚，界面和升级前一致
     theme: sanitizeTheme(raw.theme),
+    // 在线状态：老配置没有 presence → 默认全关（升级后不会偷偷开始上报）
+    presence: sanitizePresence(raw.presence),
   };
   merged.ai = migrateAIConfig(merged.ai);
   // v3.4.0: Soul 事实库清洗（只过滤无效项；绝不因缺省清空——坏数据逐项剔除）
@@ -361,6 +388,17 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
     };
     // 立即注入运行时，设置页保存后无需重启
     applyCloudConfig(settings);
+    saveToLocalStorage(settings);
+    saveToDatabase(settings);
+    set({ settings });
+  },
+
+  updatePresenceConfig: (config) => {
+    const settings = {
+      ...get().settings,
+      // 走 sanitize：防止 UI 传入超长设备名 / 空白密钥 / 非法地址
+      presence: sanitizePresence({ ...get().settings.presence, ...config }),
+    };
     saveToLocalStorage(settings);
     saveToDatabase(settings);
     set({ settings });

@@ -2,7 +2,7 @@
  * 应用入口组件
  */
 import { useEffect, useState } from 'react';
-import { AppRouter } from './router';
+import { AppRouter, appRouter } from './router';
 import { Loading } from '@/components/Loading';
 import { getDatabase } from '@/services/database';
 import { getTodoDatabase } from '@/services/todoDatabase';
@@ -12,6 +12,7 @@ import { useSettingsStore } from '@/stores/settingsStore';
 import { useTodoStore } from '@/stores/todoStore';
 import { matchesAutoWeekdays } from '@/utils/todoWeekdays';
 import { cleanupChatUploads } from '@/services/chatUploads';
+import { initStatusReporter } from '@/services/statusReporter';
 
 /** Triangle alert icon */
 const TriangleAlertSvg = () => (
@@ -431,6 +432,12 @@ export function App() {
       cancelled = true;
       dispose?.();
     };
+  }, []);
+
+  // v6.1.0 在线状态：订阅路由变化，把「我在哪个模块」推给自建状态页。
+  // 幂等 + 内部判断（未开总开关 / 未填密钥 / 非安卓端都不会发任何东西）。
+  useEffect(() => {
+    initStatusReporter(appRouter);
   }, []);
 
   if (!isReady) {

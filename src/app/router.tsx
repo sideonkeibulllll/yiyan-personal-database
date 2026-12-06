@@ -26,7 +26,13 @@ const MemoPage = lazy(() => import('@/features/memo/MemoPage').then(m => ({ defa
 const WorryPage = lazy(() => import('@/features/worry/WorryPage').then(m => ({ default: m.WorryPage })));
 const WorryFlowPage = lazy(() => import('@/features/worry/WorryFlowPage').then(m => ({ default: m.WorryFlowPage })));
 
-const router = createHashRouter([
+/**
+ * 路由实例
+ *
+ * v6.1.0：导出给「在线状态」上报器订阅（services/statusReporter 需要 router 实例，
+ * 而 useLocation 只能在 RouterProvider 内部用；TabShell 只覆盖 4 个 tab，不够全）。
+ */
+export const appRouter = createHashRouter([
   { path: '/', element: <TabShell /> },
   { path: '/random', element: <TabShell /> },
   {
@@ -210,5 +216,5 @@ const router = createHashRouter([
 ]);
 
 export function AppRouter() {
-  return <RouterProvider router={router} />;
+  return <RouterProvider router={appRouter} />;
 }

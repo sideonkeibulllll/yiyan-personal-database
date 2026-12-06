@@ -356,6 +356,36 @@ export interface CloudConfig {
   publicDomain?: string;
 }
 
+/**
+ * 在线状态（v6.1.0）：把本应用当 sleepy 客户端，往自建状态页推「我在干什么」。
+ *
+ * 为什么放在设置里而不是独立存储：
+ *  - 与「设备互通」「云端备份」同属「这台设备对外」的口径，云备份可一并带走；
+ *  - 密钥沿用手填策略（同 CloudConfig）：不打包、不进仓库，防止别人拿包冒名顶替。
+ *
+ * 上报粒度（A 模块级，经主人确认）：
+ *  - 自己：`记忆库 · 聊天`（只到功能模块，不带会话名 / 记录标题 / 作品名）；
+ *  - 其他应用：只有应用名（Android 侧 UsageStats 的上限，拿不到对方页面）。
+ */
+export interface PresenceSettings {
+  /** 总开关（默认关；关掉 = 完全静默，连心跳都不发） */
+  enabled: boolean;
+  /** 是否监听所有其他应用（不勾 = 仅上报本应用页面，隐私最强） */
+  watchOthers: boolean;
+  /** 设备显示名（服务器 show_name，多设备区分用） */
+  deviceName: string;
+  /** 上报密钥 —— 与服务器 main.secret 一致，手填 */
+  secret: string;
+  /** 状态页地址（留空用内置 DEFAULT_PRESENCE_SERVER） */
+  server?: string;
+}
+
+/** 内置状态页地址（服务器地址留空时用这个） */
+export const DEFAULT_PRESENCE_SERVER = 'https://sleepy.traesite.cn';
+
+/** 设备固定 ID：一台手机一个 id，重装也不变，避免服务器上堆重复设备 */
+export const PRESENCE_DEVICE_ID = 'yiyan-android';
+
 export interface Settings {
   ai: AIConfig;
   context: ContextConfig;
@@ -371,6 +401,8 @@ export interface Settings {
   theme: ThemeSettings;
   /** Cloudflare 中转站配置（密钥手填） */
   cloud?: CloudConfig;
+  /** 在线状态（v6.1.0：对外展示「我在干什么」） */
+  presence: PresenceSettings;
 }
 
 /**
@@ -1133,6 +1165,13 @@ export const DEFAULT_SETTINGS: Settings = {
     db: 'memory',
     bucket: 'memory',
     publicDomain: '',
+  },
+  // 在线状态（v6.1.0）：默认全关、密钥空 —— 不打开就一个字都不会发出去
+  presence: {
+    enabled: false,
+    watchOthers: false,
+    deviceName: '记忆库',
+    secret: '',
   },
 };
 
