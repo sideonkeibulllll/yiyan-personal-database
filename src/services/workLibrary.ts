@@ -13,6 +13,7 @@
  * - 平铺 files/ 时代的旧文件启动时一键迁移（migrateLegacyFlatFiles）。
  */
 import { Filesystem, Directory } from './filesystemAdapter';
+import { Encoding } from '@capacitor/filesystem';
 import { migrateVersionKeys, purgeFileAssets, migrateFileAssets, snapshotVersion } from './fileAssets';
 import { emitWorkFileWritten } from './workEvents';
 import { clearCurrentWork, getCurrentWork, setCurrentWork } from './workContext';
@@ -341,6 +342,8 @@ export async function listWorkFiles(rawName: string): Promise<WorkFile[]> {
     }
     for (const entry of entries) {
       const base = entry.name.includes('/') ? entry.name.split('/').pop()! : entry.name;
+      // 以 . 开头的是平台自己的附属文件（appData 快照等），不算作品内容
+      if (base.startsWith('.')) continue;
       const rel = prefix ? `${prefix}/${base}` : base;
       if (entry.type === 'directory') {
         await walk(`${dir}/${base}`, rel);
@@ -714,6 +717,35 @@ export async function getWorkFileUri(rawName: string, rel: string): Promise<stri
     return result.uri || null;
   } catch {
     return null;
+  }
+}
+
+/** 平台附属文件：appData 快照，不作为作品内容展示 */
+export const WORK_APPDATA_FILE = '.yiyan-appdata.json';
+
+/**
+ * 把 appData 落一份到作品目录（v5.9.0）。
+ *
+ * 原生文件服务返回宿主脚本时会把这份 JSON 内联到脚本开头，作品首帧就能读到正确的
+ * localStorage —— 否则垫片只能先给空对象，用「进页面先读存档」写法的作品会显示成空状态。
+ *
+ * 这份副本不会出现在作品文件列表里（`listWorkFiles` 会跳过 . 开头的文件）。
+ */
+export async function writeWorkAppDataSnapshot(
+  rawName: string,
+  data: Record<string, string>,
+): Promise<void> {
+  const name = sanitizeWorkName(rawName);
+  try {
+    await Filesystem.writeFile({
+      path: workPath(name, WORK_APPDATA_FILE),
+      data: JSON.stringify(data ?? {}),
+      directory: Directory.Data,
+      encoding: Encoding.UTF8,
+      recursive: true,
+    });
+  } catch {
+    /* 落不了不致命：退化成「宿主推送」的异步同步 */
   }
 }
 

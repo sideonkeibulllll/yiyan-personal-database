@@ -34,6 +34,7 @@ import {
   setWorkCover,
   writeWorkBinary,
   writeWorkText,
+  writeWorkAppDataSnapshot,
   type WorkFile,
   type WorkManifest,
 } from '@/services/workLibrary';
@@ -68,6 +69,7 @@ import { resolveWorkResourceDataUrl, resourceBaseDirOf } from '@/utils/workResou
 import { exportWorkToDevice } from '@/services/workBundle';
 import { bytesToBase64 } from '@/services/traeImage';
 import { mediaKindOf, mimeOfPath } from '@/services/mediaPreview';
+import { workAssetAvailable, workAssetPath } from '@/services/workAssetUrl';
 import { AudioPreview } from './AudioPreview';
 import { VideoPreview } from './VideoPreview';
 import { IconBack, IconCopy, IconCheck, IconEdit, IconTrash, IconRename, IconPlus } from '@/components/icons';
@@ -135,6 +137,14 @@ export function FileViewPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const work = useMemo(() => decodeURIComponent(rawName ?? ''), [rawName]);
+  /**
+   * 原生文件服务是否可用（v5.9.0）。
+   *
+   * true  → iframe 直接吃 `https://localhost/__work__/...`，相对路径 / 站内跳转 /
+   *         CSS url() / fetch 全部交给浏览器，内容不进 JS 堆；
+   * false → Web / Electron，仍然走原来的 srcdoc + 内联。
+   */
+  const assetMode = workAssetAvailable();
 
   // v4.1.0：chat 里的「已写入」卡片会带 ?page=相对路径，点开直接落在那页
   const requestedPage = useMemo(() => {
@@ -262,6 +272,14 @@ export function FileViewPage() {
   const [coverThumbs, setCoverThumbs] = useState<Record<string, string>>({});
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  /**
+   * iframe 当前**实际**加载的地址（v5.9.0）。
+   * 站内点 `<a href>` 是浏览器自己导航的，React 并不知道；
+   * 消息桥收到上报时同步这个值，下次切页才不会把同一页再加载一遍。
+   */
+  const lastNavigatedRef = useRef('');
+  /** 作品内还能不能再退一页（由宿主脚本上报 history.length） */
+  const canIframeBackRef = useRef(false);
   /** 切页后要滚到的锚点（链接写成 page.html#sec2 时用）；iframe 载入后发一次就清空 */
   const pendingScrollRef = useRef('');
   // 桥注入时的初始配置：只跟「日额度/联网开关」有关，不跟已用次数走。
@@ -392,11 +410,14 @@ export function FileViewPage() {
     const data = await getAppData(work);
     setPreviewData(data);
     appDataRef.current = data;
+    // 落一份到作品目录：下次打开时 native 会把这份 JSON 内联进宿主脚本，
+    // 保证作品首帧读 localStorage 就有值（v5.9.0）
+    if (assetMode) void writeWorkAppDataSnapshot(work, data);
     setMissing(false);
     setMissingReason('gone');
     setLoaded(true);
     void touchFileOpened(work);
-  }, [work, loadFile, requestedPage, location.key]);
+  }, [assetMode, work, loadFile, requestedPage, location.key]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -444,7 +465,8 @@ export function FileViewPage() {
   // 预览文档：当前页的相对资源懒内联 + 存储垫片 + 包内链接拦截
   useEffect(() => {
     let cancelled = false;
-    if (!canPreview || !loaded || missing) {
+    // 原生文件服务下不需要拼 srcdoc：浏览器自己去 /__work__/ 取
+    if (assetMode || !canPreview || !loaded || missing) {
       setPreviewDoc(null);
       return;
     }
@@ -459,7 +481,7 @@ export function FileViewPage() {
       setAssetReport(report ? { missing: report.missing, skipped: report.skipped } : null);
     })();
     return () => { cancelled = true; };
-  }, [work, currentPath, previewData, previewToken, canPreview, loaded, missing, isCatalogPage]);
+  }, [assetMode, work, currentPath, previewData, previewToken, canPreview, loaded, missing, isCatalogPage]);
 
   /** 只有当前页的文档已经就绪，才允许渲染 iframe */
   const previewReady = previewDoc !== null && previewDoc.path === currentPath && previewDoc.html !== '';
@@ -473,15 +495,31 @@ export function FileViewPage() {
     return () => window.clearTimeout(timer);
   }, [previewReady, frameReady, currentPath, previewToken]);
 
-  // iframe 消息桥：应用数据回写 + 运行时资源按需加载（v4.2.5）
+  // iframe 消息桥：应用数据回写 + 运行时资源按需加载（v4.2.5 / v5.9.0 加当前页上报）
   useEffect(() => {
     const onMessage = (ev: MessageEvent) => {
       const win = iframeRef.current?.contentWindow;
       if (!win || ev.source !== win) return;
       const data = ev.data as Record<string, unknown> | null;
       if (!data || typeof data !== 'object') return;
-      // 垫片发现相对路径资源（多半是 JS 拼出来的图）→ 读文件回 data URL
-      if (data.__yiyanRes && typeof data.__yiyanRes === 'object') {
+
+      // 宿主脚本上报当前页：真 URL 下站内跳转是浏览器自己做的，这里只做记录
+      if (data.__yiyanPage && typeof data.__yiyanPage === 'object') {
+        const page = data.__yiyanPage as { path?: unknown; canBack?: unknown };
+        canIframeBackRef.current = page.canBack === true;
+        const rel = typeof page.path === 'string' ? page.path : '';
+        if (rel && rel !== currentPath) {
+          // 把「实际地址」同步掉，否则下次切页 React 会把同一页再加载一遍
+          lastNavigatedRef.current = workAssetPath(work, rel);
+          setCurrentPath(rel);
+          void loadFile(rel);
+        }
+        return;
+      }
+
+      // 垫片发现相对路径资源（多半是 JS 拼出来的图）→ 读文件回 data URL。
+      // 真 URL 下浏览器自己解析相对路径，这条桥只在 Web / Electron 上还需要。
+      if (!assetMode && data.__yiyanRes && typeof data.__yiyanRes === 'object') {
         const req = data.__yiyanRes as { id?: unknown; ref?: unknown };
         const id = typeof req.id === 'string' ? req.id : '';
         const ref = typeof req.ref === 'string' ? req.ref : '';
@@ -500,6 +538,9 @@ export function FileViewPage() {
         if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = window.setTimeout(() => {
           void saveAppData(work, appDataRef.current);
+          // 同步一份到作品目录：下次打开时 native 会把它内联进宿主脚本，
+          // 作品首帧就能读到正确的 localStorage（否则要等一次异步往返）
+          void writeWorkAppDataSnapshot(work, appDataRef.current);
         }, 400);
       }
     };
@@ -507,7 +548,7 @@ export function FileViewPage() {
     return () => {
       window.removeEventListener('message', onMessage);
     };
-  }, [work, currentPath]);
+  }, [work, currentPath, assetMode, loadFile]);
 
   // 未落盘的应用数据只能在**卸载时**丢——切页（currentPath 变化）不能清，
   // 否则刚要保存的 localStorage 会跟着旧 effect 一起被清掉（v4.2.5 修）
@@ -517,6 +558,8 @@ export function FileViewPage() {
 
   // iframe 消息桥：包内链接跳转（目录页点卡片 → 切到那一页继续预览）
   useEffect(() => {
+    // 真 URL 下点 <a href> 是浏览器自己导航的，不需要再拦一遍（拦了反而会重复加载）
+    if (assetMode) return;
     const onMessage = (ev: MessageEvent) => {
       const win = iframeRef.current?.contentWindow;
       if (!win || ev.source !== win) return;
@@ -538,7 +581,7 @@ export function FileViewPage() {
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [currentPath, files, loadFile, flash, entry, work]);
+  }, [assetMode, currentPath, files, loadFile, flash, entry, work]);
 
   // ===== 作品内 AI：请求 → 宿主调用 → 原路回传 =====
   const executeAi = useCallback(async (id: string, req: PendingAiAsk['req']) => {
@@ -823,6 +866,7 @@ export function FileViewPage() {
     if (!window.confirm(`清空「${work}」的全部应用数据？作品里记的内容会全没。`)) return;
     await clearAppData(work);
     appDataRef.current = {};
+    if (assetMode) void writeWorkAppDataSnapshot(work, {});
     setPreviewData({});
     setPreviewToken(t => t + 1);
     setAppStat({ keys: 0, bytes: 0 });
@@ -863,6 +907,20 @@ export function FileViewPage() {
     }
     if (path !== entry) rememberPage(work, path);
     setEditing(false);
+
+    if (assetMode) {
+      // 真 URL：直接让 iframe 导航。不重建 iframe —— 重建会把作品自己的状态（搜索、滚动）清掉。
+      const el = iframeRef.current;
+      const target = workAssetPath(work, path);
+      if (el && lastNavigatedRef.current !== target) {
+        lastNavigatedRef.current = target;
+        el.src = target;
+      }
+      setCurrentPath(path);
+      await loadFile(path);
+      return;
+    }
+
     setCurrentPath(path);
     await loadFile(path);
   };
@@ -903,6 +961,19 @@ export function FileViewPage() {
   backImplRef.current = () => {
     setEditing(false);
     setPanel(null);
+
+    if (assetMode) {
+      // 真 URL 下 iframe 自己维护会话历史：先在作品内部退一页，页面状态不会丢
+      if (canIframeBackRef.current) {
+        canIframeBackRef.current = false;
+        iframeRef.current?.contentWindow?.postMessage({ __yiyanBack: 1 }, '*');
+        return;
+      }
+      if (backTo) navigate(backTo, { replace: true });
+      else goBack(navigate, '/files');
+      return;
+    }
+
     const stack = navStackRef.current;
     const prev = stack.pop();
     if (prev && prev !== currentPath) {
@@ -916,6 +987,23 @@ export function FileViewPage() {
     }
     if (backTo) navigate(backTo, { replace: true });
     else goBack(navigate, '/files');
+  };
+
+  /**
+   * iframe 首帧回调（v5.9.0）。
+   * 真 URL 与 srcdoc 共用：淡入、补发 AI 额度、处理待滚动的锚点。
+   */
+  const handleFrameLoad = () => {
+    // 等首帧真的画出来再淡入（直接 set 会在白底那一帧就显示）
+    requestAnimationFrame(() => setFrameReady(true));
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    // 额度是运行时才知道的，iframe 加载完补一次（宿主脚本会缓存下来给 yiyanAI.quota 用）
+    win.postMessage({ __yiyanAiCfg: aiCfgRef.current }, '*');
+    const hash = pendingScrollRef.current;
+    if (!hash) return;
+    pendingScrollRef.current = '';
+    win.postMessage({ __yiyanScrollTo: hash }, '*');
   };
 
   // ===== 悬浮球拖动（拖完记住位置，点按钮不误触） =====
@@ -1646,22 +1734,27 @@ export function FileViewPage() {
         <div className="file-view-body"><pre>{text}</pre></div>
       )}
 
-      {loaded && !missing && !editing && canPreview && mode === 'preview' && previewReady && (
+      {loaded && !missing && !editing && canPreview && mode === 'preview' && (assetMode || previewReady) && (
         <iframe
-          key={`${currentPath}-${previewToken}`}
-          ref={iframeRef}
+          // 真 URL 下只在换作品时重建：站内跳转靠 iframe 自己的历史，
+          // 用 currentPath 当 key 会把用户刚点开的那一页又重建一次（搜索和滚动全丢）
+          key={assetMode ? `asset-${work}` : `${currentPath}-${previewToken}`}
+          ref={el => {
+            iframeRef.current = el;
+            if (!el || !assetMode) return;
+            // src 不交给 React 管：站内导航后 React 里记的还是旧地址，
+            // 让它 diff 会把页面「纠正」回去再加载一遍
+            const target = workAssetPath(work, currentPath);
+            if (lastNavigatedRef.current !== target) {
+              lastNavigatedRef.current = target;
+              el.src = target;
+            }
+          }}
           className={`file-view-frame ${frameReady ? 'ready' : ''}`}
           title={work}
           sandbox="allow-scripts allow-forms allow-popups allow-modals"
-          srcDoc={previewDoc?.html ?? ''}
-          onLoad={() => {
-            // 等首帧真的画出来再淡入（直接 set 会在白底那一帧就显示）
-            requestAnimationFrame(() => setFrameReady(true));
-            const hash = pendingScrollRef.current;
-            if (!hash) return;
-            pendingScrollRef.current = '';
-            iframeRef.current?.contentWindow?.postMessage({ __yiyanScrollTo: hash }, '*');
-          }}
+          srcDoc={assetMode ? undefined : previewDoc?.html ?? ''}
+          onLoad={handleFrameLoad}
         />
       )}
     </div>
