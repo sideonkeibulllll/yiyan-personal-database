@@ -13,6 +13,51 @@
   font-weight: 600;
 }
 
+/* 状态页入口（v6.2.0）：整块可点，右边一枚箭头 —— 不抢表单的注意力 */
+.presence-entry {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  margin-bottom: var(--space-5);
+  padding: var(--space-4);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-secondary);
+  box-shadow: var(--edge-top);
+  color: var(--color-text-tertiary);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background var(--duration-fast) var(--ease-out),
+    transform var(--duration-fast) var(--ease-spring);
+}
+
+.presence-entry:active {
+  transform: scale(var(--press));
+  background: var(--color-bg-tertiary);
+}
+
+.presence-entry-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.presence-entry-title {
+  font-size: var(--text-base);
+  font-weight: 550;
+  letter-spacing: -0.01em;
+  color: var(--color-text-primary);
+}
+
+.presence-entry-hint {
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  color: var(--color-text-tertiary);
+}
+
 /* 非安卓端提示卡 */
 .presence-unsupported {
   margin-bottom: var(--space-4);

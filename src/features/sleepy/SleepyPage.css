@@ -1,0 +1,465 @@
+/**
+ * 状态页样式（v6.2.0）
+ *
+ * 三条口径，和 theme.css / PageHeader 一致：
+ * 1. 分层靠明度差，不靠卡片。页面只有三段：现在、统计、在场，用细线分隔。
+ * 2. 珊瑚橙只落在「今天」这个数字和状态点上，别处一律文本色。
+ * 3. 服务端背景图只做纹理：压暗、降饱和、顶部往下渐隐，绝不抢正文。
+ *
+ * 字号 / 间距 / 圆角全部引用 theme.css 的封闭刻度，不写裸数值。
+ */
+
+.sl-page {
+  position: relative;
+  width: 100%;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--color-bg-primary);
+  animation: fadeIn var(--duration-normal) var(--ease-out) both;
+}
+
+/* ══════════ 滚动区 ══════════ */
+
+.sl-scroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 0 var(--page-pad-x) calc(var(--safe-bottom) + var(--space-10));
+}
+
+/* 背景图：只在上半屏存在，往下渐隐到底色里 */
+.sl-bg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 72vh;
+  background-size: cover;
+  background-position: center top;
+  background-repeat: no-repeat;
+  opacity: 0.2;
+  filter: saturate(0.55) contrast(1.05);
+  -webkit-mask-image: linear-gradient(180deg, #000 0%, rgba(0, 0, 0, 0.5) 46%, transparent 100%);
+  mask-image: linear-gradient(180deg, #000 0%, rgba(0, 0, 0, 0.5) 46%, transparent 100%);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.sl-scroll > :not(.sl-bg) {
+  position: relative;
+  z-index: 1;
+}
+
+/* ══════════ 刷新 ══════════ */
+
+.sl-refresh {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-full);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  transition:
+    color var(--duration-fast) var(--ease-out),
+    background var(--duration-fast) var(--ease-out),
+    transform var(--duration-fast) var(--ease-spring);
+}
+
+.sl-refresh:active {
+  transform: scale(0.9);
+  background: rgba(var(--ink-rgb), 0.06);
+  color: var(--color-text-primary);
+}
+
+.sl-refresh.is-spinning svg {
+  animation: spin 0.9s linear infinite;
+}
+
+.sl-refresh:disabled {
+  cursor: default;
+  color: var(--color-text-tertiary);
+}
+
+/* ══════════ 现在 ══════════ */
+
+.sl-now {
+  padding: var(--space-6) 0 var(--space-5);
+}
+
+.sl-site {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+}
+
+.sl-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full);
+  flex: 0 0 auto;
+}
+
+.sl-dot--awake {
+  background: var(--color-success);
+  box-shadow: 0 0 0 3px rgba(70, 224, 165, 0.14), 0 0 10px rgba(70, 224, 165, 0.5);
+}
+
+.sl-dot--away {
+  background: var(--color-text-disabled);
+}
+
+.sl-dot--plain {
+  background: var(--color-accent-primary);
+  box-shadow: 0 0 0 3px var(--color-accent-subtle);
+}
+
+.sl-site-name {
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--color-text-primary);
+}
+
+.sl-site-tag {
+  font-size: var(--text-2xs);
+  letter-spacing: 0.08em;
+  padding: 1px var(--space-2);
+  border-radius: var(--radius-full);
+  background: rgba(var(--ink-rgb), 0.06);
+  color: var(--color-text-tertiary);
+}
+
+.sl-site-age {
+  margin-left: auto;
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 「我在干什么」——整页唯一的大字 */
+.sl-activity {
+  margin-top: var(--space-4);
+  font-size: var(--text-3xl);
+  line-height: 1.16;
+  letter-spacing: -0.015em;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+}
+
+/* 中长文本（9~16 字）：降一档，仍保留标题感 */
+.sl-activity.is-medium {
+  font-size: var(--text-xl);
+  line-height: 1.32;
+  letter-spacing: -0.012em;
+}
+
+/* 长文本（老客户端的整条窗口标题）：再降一档，最多两行，多出来的省略 */
+.sl-activity.is-long {
+  font-size: var(--text-lg);
+  line-height: 1.45;
+  letter-spacing: -0.008em;
+  font-weight: 550;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
+.sl-activity.is-idle {
+  font-weight: 550;
+  color: var(--color-text-tertiary);
+}
+
+.sl-activity-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  font-size: var(--text-md);
+  color: var(--color-text-tertiary);
+}
+
+.sl-sep {
+  opacity: 0.45;
+}
+
+.sl-offline {
+  font-size: var(--text-2xs);
+  padding: 1px var(--space-2);
+  border-radius: var(--radius-full);
+  border: 1px solid var(--color-border-primary);
+  color: var(--color-text-disabled);
+}
+
+.sl-desc {
+  margin-top: var(--space-4);
+  max-width: 30em;
+  font-size: var(--text-md);
+  line-height: 1.75;
+  color: var(--color-text-tertiary);
+}
+
+/* ══════════ 统计 ══════════ */
+
+.sl-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding: var(--space-5) 0;
+  border-top: 1px solid var(--color-border-secondary);
+  border-bottom: 1px solid var(--color-border-secondary);
+}
+
+.sl-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding-left: var(--space-3);
+}
+
+.sl-stat:first-child {
+  padding-left: 0;
+}
+
+.sl-stat + .sl-stat {
+  border-left: 1px solid var(--color-border-secondary);
+}
+
+.sl-stat-value {
+  font-size: var(--text-xl);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  color: var(--color-text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 今天：唯一的珊瑚数字 */
+.sl-stat:first-child .sl-stat-value {
+  color: var(--color-accent-primary);
+}
+
+.sl-stat-label {
+  font-size: var(--text-2xs);
+  letter-spacing: 0.14em;
+  color: var(--color-text-tertiary);
+  white-space: nowrap;
+}
+
+/* ══════════ 在场 ══════════ */
+
+.sl-section {
+  padding-top: var(--space-6);
+}
+
+.sl-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-1);
+}
+
+.sl-section-title {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  color: var(--color-text-secondary);
+}
+
+.sl-section-meta {
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.sl-empty-line {
+  padding: var(--space-4) 0;
+  font-size: var(--text-md);
+  color: var(--color-text-tertiary);
+}
+
+.sl-devices {
+  list-style: none;
+}
+
+.sl-device {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--color-border-secondary);
+}
+
+.sl-device:last-child {
+  border-bottom: none;
+}
+
+.sl-device.is-offline {
+  opacity: 0.55;
+}
+
+.sl-device-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--color-text-disabled);
+  flex: 0 0 auto;
+}
+
+.sl-device-dot.is-live {
+  background: var(--color-success);
+}
+
+.sl-device-name {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  /* 设备名是「认设备」的关键，最多让到 46%，别被右侧的窗口标题挤成「Windo…」 */
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 46%;
+  font-size: var(--text-md);
+  color: var(--color-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sl-device-self {
+  flex: 0 0 auto;
+  font-size: var(--text-2xs);
+  line-height: 1.6;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-full);
+  border: 1px solid var(--color-border-accent);
+  color: var(--color-accent-primary);
+}
+
+.sl-device-what {
+  /* flex-basis 必须是 0：给 auto 的话它会先按内容宽度要位置，把设备名压扁 */
+  flex: 1 1 0;
+  min-width: 0;
+  text-align: right;
+  font-size: var(--text-md);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sl-device-age {
+  flex: 0 0 auto;
+  width: 4.6em;
+  text-align: right;
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ══════════ 底部 ══════════ */
+
+.sl-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-top: var(--space-6);
+  font-size: var(--text-xs);
+  color: var(--color-text-disabled);
+}
+
+.sl-stale {
+  margin-top: var(--space-3);
+  font-size: var(--text-xs);
+  color: var(--color-warning);
+}
+
+/* ══════════ 骨架 / 重试 ══════════ */
+
+.sl-skeleton {
+  padding-top: var(--space-6);
+}
+
+.sl-sk-line {
+  display: block;
+  border-radius: var(--radius-xs);
+  background: rgba(var(--ink-rgb), 0.05);
+  animation: pulse 1.6s var(--ease-in-out) infinite;
+}
+
+.sl-sk-line.is-sm {
+  width: 76px;
+  height: 10px;
+}
+
+.sl-sk-line.is-lg {
+  width: 52%;
+  height: 30px;
+  margin-top: var(--space-4);
+  border-radius: var(--radius-sm);
+}
+
+.sl-sk-line.is-md {
+  width: 34%;
+  height: 12px;
+  margin-top: var(--space-3);
+}
+
+.sl-sk-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-3);
+  margin-top: var(--space-8);
+}
+
+.sl-sk-grid span {
+  height: 44px;
+  border-radius: var(--radius-xs);
+  background: rgba(var(--ink-rgb), 0.04);
+  animation: pulse 1.6s var(--ease-in-out) infinite;
+}
+
+.sl-retry {
+  height: 36px;
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-full);
+  background: var(--color-bg-elevated);
+  color: var(--color-text-primary);
+  font-size: var(--text-md);
+  cursor: pointer;
+  box-shadow: var(--edge-top);
+  transition: transform var(--duration-fast) var(--ease-spring);
+}
+
+.sl-retry:active {
+  transform: scale(var(--press));
+}
+
+/* ══════════ 宽屏 ══════════ */
+
+@media (min-width: 720px) {
+  .sl-scroll {
+    padding-left: var(--space-8);
+    padding-right: var(--space-8);
+  }
+
+  .sl-now,
+  .sl-stats,
+  .sl-section,
+  .sl-foot {
+    max-width: 680px;
+    margin-left: auto;
+    margin-right: auto;
+  }
+}

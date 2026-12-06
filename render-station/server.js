@@ -118,6 +118,8 @@ const server = createServer(async (req, res) => {
       ok: true,
       service: 'music-render-station',
       version: '2.6.0',
+      formats: ['wav', 'mp3'],
+      bitrates: [96, 128, 192],
       sample_rate: RENDER_LIMITS.sampleRate,
       max_seconds: RENDER_LIMITS.maxSeconds,
       instruments: INSTRUMENTS,

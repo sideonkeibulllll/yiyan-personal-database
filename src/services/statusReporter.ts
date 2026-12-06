@@ -79,6 +79,7 @@ const PAGE_RULES: Array<[RegExp, string]> = [
   [/^\/export(\/|$)/, '导出'],
   [/^\/search(\/|$)/, '搜索'],
   [/^\/settings(\/|$)/, '设置'],
+  [/^\/sleepy(\/|$)/, '状态页'],
   [/^\/random(\/|$)/, '随机浏览'],
   [/^\/$/, '首页'],
 ];

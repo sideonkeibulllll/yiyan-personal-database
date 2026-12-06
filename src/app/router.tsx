@@ -25,6 +25,7 @@ const WheelPage = lazy(() => import('@/features/wheel/WheelPage').then(m => ({ d
 const MemoPage = lazy(() => import('@/features/memo/MemoPage').then(m => ({ default: m.MemoPage })));
 const WorryPage = lazy(() => import('@/features/worry/WorryPage').then(m => ({ default: m.WorryPage })));
 const WorryFlowPage = lazy(() => import('@/features/worry/WorryFlowPage').then(m => ({ default: m.WorryFlowPage })));
+const SleepyPage = lazy(() => import('@/features/sleepy/SleepyPage').then(m => ({ default: m.SleepyPage })));
 
 /**
  * 路由实例
@@ -44,6 +45,15 @@ export const appRouter = createHashRouter([
     ),
   },
   { path: '/settings', element: <TabShell /> },
+  {
+    // v6.2.0：状态页本地镜像（入口在「设置 → 在线状态」）
+    path: '/sleepy',
+    element: (
+      <Suspense fallback={<Loading />}>
+        <SleepyPage />
+      </Suspense>
+    ),
+  },
   {
     path: '/tags',
     element: (

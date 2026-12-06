@@ -15,6 +15,8 @@
  * 隐私口径（A 模块级）：只报功能模块名，不带会话名 / 记录标题 / 作品名。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { IconChevronRight } from '@/components/icons';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { DEFAULT_PRESENCE_SERVER } from '@/types';
 import {
@@ -26,6 +28,7 @@ import type { PresenceRuntime } from '@/services/statusReporter';
 import './PresencePanel.css';
 
 export function PresencePanel() {
+  const navigate = useNavigate();
   const presence = useSettingsStore(state => state.settings.presence);
   const updatePresenceConfig = useSettingsStore(state => state.updatePresenceConfig);
 
@@ -100,6 +103,15 @@ export function PresencePanel() {
         （聊天 / 待办 / 文件与作品…），<b>不报</b>会话名、记录内容、作品名。
         其他应用最多只到应用名 —— 这是安卓系统的上限，不是我们偷懒。
       </div>
+
+      {/* 状态页入口（v6.2.0）：只读公开接口，不填密钥也能看 */}
+      <button type="button" className="presence-entry" onClick={() => navigate('/sleepy')}>
+        <span className="presence-entry-text">
+          <span className="presence-entry-title">打开状态页</span>
+          <span className="presence-entry-hint">看这台设备在别人眼里长什么样 · 只读，不需要密钥</span>
+        </span>
+        <IconChevronRight size={18} />
+      </button>
 
       {!native && (
         <div className="presence-unsupported">

@@ -3,7 +3,7 @@
   "version": "2.6.0",
   "private": true,
   "type": "module",
-  "description": "Music render station: score JSON in, WAV out",
+  "description": "Music render station: score JSON in, WAV or MP3 out",
   "engines": {
     "node": ">=20"
   },
