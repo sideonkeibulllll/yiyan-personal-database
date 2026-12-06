@@ -40,7 +40,8 @@ import {
   updateFileMeta,
   type FileMeta,
 } from '@/services/fileAssets';
-import { loadWorkCovers } from '@/utils/workCover';
+import { loadWorkCovers, readCoverDataUrl } from '@/utils/workCover';
+import { WORK_ASSET_PREFIX } from '@/services/workAssetUrl';
 import { bytesToBase64 } from '@/services/traeImage';
 import { describeBundleResult, importBundle, looksLikeZip } from '@/services/workBundle';
 import { localDateKey } from '@/utils/localDate';
@@ -461,7 +462,20 @@ export function FileManagerPage({ embedded = false }: FileManagerPageProps) {
         >
           <span className="files-tile-thumb">
             {cover ? (
-              <img className="files-tile-img" src={cover} alt="" loading="lazy" />
+              <img
+                className="files-tile-img"
+                src={cover}
+                alt=""
+                loading="lazy"
+                onError={() => {
+                  // 原生文件服务没起来（旧版 APK 降级安装 / 拦截器异常）时回落成读图，
+                  // 否则整页封面会一起裂开。回落后的 data URL 不再命中这个分支，不会循环。
+                  if (!cover.startsWith(WORK_ASSET_PREFIX)) return;
+                  void readCoverDataUrl(work.name, work.cover, work.coverSize).then(url => {
+                    if (url) setCoverMap(prev => ({ ...prev, [work.name]: url }));
+                  });
+                }}
+              />
             ) : (
               <span className={`files-tile-fallback ${isHtmlPath(work.name) ? 'html' : ''}`}>{fileBadge(work.name)}</span>
             )}
