@@ -17,6 +17,14 @@ interface BackupPanelProps {
   onDeleteBackup: (filename: string) => void;
 }
 
+/** 体积人类可读 */
+function formatBytes(bytes: number): string {
+  if (!bytes) return '0KB';
+  if (bytes < 1024) return `${bytes}B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)}KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)}MB`;
+}
+
 export function BackupPanel({
   backups,
   backupBusy,
@@ -68,8 +76,17 @@ export function BackupPanel({
                   {new Date(item.manifest.timestamp).toLocaleString('zh-CN')}
                 </div>
                 <div className="backup-item-meta">
-                  {item.format === 'indexed' ? '索引式 · ' : ''}
-                  {item.manifest.entryCount} 条 · {item.manifest.todoCount} 待办 · {(item.size / 1024).toFixed(1)}KB
+                  {[
+                    item.format === 'indexed' ? '索引式' : 'zip',
+                    `${item.manifest.entryCount} 条`,
+                    `${item.manifest.todoCount} 待办`,
+                    ...((item.manifest.workCount ?? 0) > 0 ? [`${item.manifest.workCount} 作品`] : []),
+                    ...((item.manifest.fileCount ?? 0) > 0 ? [`${item.manifest.fileCount} 文件`] : []),
+                    ...((item.manifest.chatImageCount ?? 0) > 0 ? [`${item.manifest.chatImageCount} 聊天图`] : []),
+                    ...((item.manifest.memoImageCount ?? 0) > 0 ? [`${item.manifest.memoImageCount} 备忘图`] : []),
+                    ...((item.manifest.skippedFileCount ?? 0) > 0 ? [`跳过 ${item.manifest.skippedFileCount} 个>5MB`] : []),
+                    ...((item.manifest.fileCount ?? 0) > 0 ? [formatBytes(item.manifest.blobBytes ?? 0)] : []),
+                  ].join(' · ')}
                 </div>
               </div>
               <div className="backup-item-actions">

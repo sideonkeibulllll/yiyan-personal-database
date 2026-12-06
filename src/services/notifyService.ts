@@ -58,7 +58,7 @@ const BODY_MAX = 50;
 
 /* ═══════════════ 对外类型 ═══════════════ */
 
-/** 通知权限状态（'unsupported' = 当前平台不支持，如 Web / Electron） */
+/** 通知权限状态（'unsupported' = 当前平台不支持，如 Web） */
 export type NotifyPermission = 'granted' | 'denied' | 'prompt' | 'unsupported';
 
 /** 一次排程执行的结果报告 */
@@ -76,7 +76,7 @@ export interface ScheduleReport {
 
 /* ═══════════════ 平台判断 ═══════════════ */
 
-/** 当前平台是否支持本地通知（仅 Android 原生；Web / Electron 走降级提示） */
+/** 当前平台是否支持本地通知（仅 Android 原生；Web 走降级提示） */
 export function isNotifySupported(): boolean {
   try {
     return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';

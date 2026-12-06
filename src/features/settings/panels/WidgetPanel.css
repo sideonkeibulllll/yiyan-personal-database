@@ -3,7 +3,7 @@
  * 仅本面板使用；不要往 SettingsPage.css 里塞本模块样式。
  */
 
-/* 不支持提示卡（Web / Electron） */
+/* 不支持提示卡（Web） */
 .widget-unsupported {
   margin-top: var(--space-3);
   padding: var(--space-4);

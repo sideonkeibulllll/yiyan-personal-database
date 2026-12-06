@@ -1,7 +1,6 @@
 /**
  * 原生平台数据库服务
  * 使用 Capacitor SQLite
- * Electron 环境下通过适配器转发到主进程的 sql.js
  */
 import { Capacitor } from '@capacitor/core';
 import { CapacitorSQLite, SQLiteConnection, SQLiteDBConnection } from '@capacitor-community/sqlite';
@@ -17,7 +16,7 @@ import { splitKeywords, escapeLike, rankAndFilter, relevanceScore } from '@/util
 const SQL_PARAM_CHUNK = 400;
 /** 小集合走 `IN (...)`，大集合直接全表读一次（避免几十次跨桥往返） */
 const IN_FILTER_THRESHOLD = 2000;
-/** 孤儿清理只跑一次（Electron 的 sql.js 默认不开外键） */
+/** 孤儿清理只跑一次 */
 const ORPHAN_CLEANUP_FLAG = 'yiyan_entry_orphan_cleanup_v1';
 /**
  * 关键词搜索分页时的候选窗口下限（v6.1.0）
@@ -40,24 +39,16 @@ class NativeDatabaseService implements IDatabaseService {
   private sqlite: SQLiteConnection;
   private db: SQLiteDBConnection | null = null;
   private isInitialized = false;
-  private isElectron: boolean;
 
-  constructor(electron = false) {
-    this.isElectron = electron;
-    if (electron) {
-      // Electron 模式：使用适配器
-      const adapter = (globalThis as any).__ELECTRON_SQLITE__;
-      this.sqlite = new adapter.SQLiteConnection();
-    } else {
-      this.sqlite = getSharedSQLiteConnection();
-    }
+  constructor() {
+    this.sqlite = getSharedSQLiteConnection();
   }
 
   async init(): Promise<void> {
     if (this.isInitialized && this.db) return;
 
-    // Web 平台需要特殊处理（Electron 不需要）
-    if (!this.isElectron && Capacitor.getPlatform() === 'web') {
+    // Web 平台需要特殊处理
+    if (Capacitor.getPlatform() === 'web') {
       await import('jeep-sqlite/loader');
       await customElements.whenDefined('jeep-sqlite');
       await this.sqlite.initWebStore();
@@ -278,8 +269,8 @@ class NativeDatabaseService implements IDatabaseService {
   }
 
   /**
-   * SQLite 默认关闭外键；Android 插件 open 时会自动打开，但 Electron 的 sql.js 不会。
-   * 这里显式补一次，保证 ON DELETE CASCADE 在三端一致生效。
+   * SQLite 默认关闭外键；Android 插件 open 时会自动打开。
+   * 这里显式补一次，保证 ON DELETE CASCADE 稳定生效。
    */
   private async enableForeignKeys(): Promise<void> {
     if (!this.db) return;
@@ -291,7 +282,7 @@ class NativeDatabaseService implements IDatabaseService {
   }
 
   /**
-   * 一次性清理历史孤儿关联（Electron 旧版本删除条目/标签留下的）。
+   * 一次性清理历史孤儿关联。
    * 用 localStorage 旗标避免每次启动都扫全表；失败则不写旗标，下次再试。
    */
   private async cleanupOrphans(): Promise<void> {
@@ -429,7 +420,7 @@ class NativeDatabaseService implements IDatabaseService {
 
   /**
    * 批量删除条目 + 显式清理子表。
-   * 不依赖 SQLite 外键开关（Electron 的 sql.js 默认关闭），
+   * 不依赖 SQLite 外键开关，
    * 按 300 一批切分，保证老 Android 的 999 参数上限也不会被击穿。
    */
   async deleteEntries(ids: string[]): Promise<void> {
@@ -642,7 +633,7 @@ class NativeDatabaseService implements IDatabaseService {
   async deleteTag(tagId: string): Promise<void> {
     if (!this.db) throw new Error('Database not initialized');
     await this.inTransaction(async () => {
-      // 先清关联，再删标签：Electron 没开外键时也不会留孤儿
+      // 先清关联，再删标签：外键未开时也不会留孤儿
       await this.db!.run('DELETE FROM entry_tags WHERE tag_id = ?', [tagId]);
       await this.db!.run('DELETE FROM tags WHERE id = ?', [tagId]);
     });

@@ -117,6 +117,18 @@ async function d1MigrateSchema(): Promise<void> {
   } catch {
     // 列已存在（新库建表时已含 / 已迁移过）→ 忽略
   }
+  // v2.1：对话会话的摘要条数与思考设置（老库需要补列，新库建表时已含）
+  for (const sql of [
+    'ALTER TABLE chat_sessions ADD COLUMN message_count INTEGER',
+    'ALTER TABLE chat_sessions ADD COLUMN thinking_enabled INTEGER',
+    'ALTER TABLE chat_sessions ADD COLUMN thinking_effort TEXT',
+  ]) {
+    try {
+      await d1Query(sql, []);
+    } catch {
+      // 列已存在 → 忽略
+    }
+  }
 }
 
 /**

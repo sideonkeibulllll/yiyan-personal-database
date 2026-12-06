@@ -15,7 +15,6 @@
  * （AI 工具 `list_works` 的 `with_cover_meta` 仍会自己读 html 探测，那是显式请求，另算。）
  */
 import { isImagePath, readWorkBinary, sanitizeRelPath, worksCacheToken, type WorkInfo } from '@/services/workLibrary';
-import { workAssetAvailable, workCoverUrl } from '@/services/workAssetUrl';
 
 const EXT_MIME: Record<string, string> = {
   png: 'image/png',
@@ -89,24 +88,10 @@ export async function readCoverDataUrl(
 /**
  * 列表页批量取封面：只读封面那一张图，不碰入口 html、不重复扫目录。
  * 拿不到封面的作品不出现在结果里（卡片走 fallback 图标）。
- *
- * v5.9.0：安卓上直接给 URL（`/__work__/<作品>/<封面>?v=<写令牌>`），
- * 解码、缓存、离屏回收全交给 WebView —— 列表页一个字节都不读进 JS。
- * 作品多的时候这一步省掉的是「读盘 + base64 + 常驻 Map」三份成本。
  */
 export async function loadWorkCovers(works: WorkInfo[]): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
-
-  if (workAssetAvailable()) {
-    for (const work of works) {
-      if (typeof work.coverSize === 'number' && work.coverSize > COVER_LIST_MAX_BYTES) continue;
-      const url = workCoverUrl(work.name, work.cover);
-      if (url) out[work.name] = url;
-    }
-    return out;
-  }
-
-  // Web / Electron：没有文件服务，仍走 base64，按 4 个一批压住内存峰值
+  // 封面读盘按 4 个一批：作品多 + 封面大时，一次性 Promise.all 会把内存顶起来
   for (let i = 0; i < works.length; i += 4) {
     await Promise.all(works.slice(i, i + 4).map(async work => {
       const url = await readCoverDataUrl(work.name, work.cover, work.coverSize);

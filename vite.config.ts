@@ -9,7 +9,12 @@ export default defineConfig({
       '@': path.resolve(__dirname, './src'),
     },
   },
-  base: './', // Electron 加载本地文件需要相对路径
+  base: './', // Capacitor 加载本地文件需要相对路径
+  // Worker 里要动态 import MP3 编码器（780KB 的 wasm，只在渲染音乐时才加载），
+  // 默认的 iife 输出不支持代码分割，必须显式用 ES module（与 new Worker(..., {type:'module'}) 对齐）
+  worker: {
+    format: 'es',
+  },
   optimizeDeps: {
     exclude: ['jeep-sqlite'],
   },

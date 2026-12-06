@@ -8,7 +8,7 @@
  * 落点：
  * - Android / iOS：`Documents/yiyan-images/`（与备份 zip 同一个公共目录，
  *   文件管理器里能直接看到）
- * - Web / Electron：走浏览器下载
+ * - Web：走浏览器下载
  */
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from '@/services/filesystemAdapter';

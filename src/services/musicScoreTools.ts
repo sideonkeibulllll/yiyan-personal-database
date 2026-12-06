@@ -189,9 +189,14 @@ export function estimateTrackRms(score: MusicScore): TrackRmsStat[] {
   });
 }
 
-/** 16bit PCM WAV → 22.05kHz 单声道（迭代预览用，体积约为原来的 1/4） */
-export function toPreviewWav(wav: Uint8Array): Uint8Array {
-  if (wav.length < 44) return wav;
+/**
+ * 16bit PCM WAV → 左右声道浮点（v5.10.0）
+ *
+ * 只服务于「云端渲染站还是老版本、只回 WAV」这一条兜底路径：
+ * 拿到 WAV 后本地再压一遍 MP3，避免 40MB 的中间产物落进作品目录。
+ */
+export function decodeWavToFloat(wav: Uint8Array): { left: Float32Array; right: Float32Array; sampleRate: number } | null {
+  if (wav.length < 44) return null;
   let offset = 12;
   let channels = 0;
   let sampleRate = 0;
@@ -202,7 +207,6 @@ export function toPreviewWav(wav: Uint8Array): Uint8Array {
     const id = String.fromCharCode(wav[offset], wav[offset + 1], wav[offset + 2], wav[offset + 3]);
     const size = new DataView(wav.buffer, wav.byteOffset + offset + 4, 4).getUint32(0, true);
     if (id === 'fmt ') {
-      // fmt 块内：+8 audioFormat, +10 channels, +12 sampleRate, +22 bits
       channels = new DataView(wav.buffer, wav.byteOffset + offset + 10, 2).getUint16(0, true);
       sampleRate = new DataView(wav.buffer, wav.byteOffset + offset + 12, 4).getUint32(0, true);
       bits = new DataView(wav.buffer, wav.byteOffset + offset + 22, 2).getUint16(0, true);
@@ -213,43 +217,19 @@ export function toPreviewWav(wav: Uint8Array): Uint8Array {
     }
     offset += 8 + size + (size % 2);
   }
-  if (channels !== 2 || sampleRate !== 44100 || bits !== 16) return wav;
+  if (bits !== 16 || (channels !== 1 && channels !== 2)) return null;
 
-  const frames = Math.floor(dataLen / 4);
-  const outFrames = Math.floor(frames / 2);
-  if (outFrames <= 0) return wav;
-  const out = new Uint8Array(44 + outFrames * 2);
-  const outView = new DataView(out.buffer);
+  const frames = Math.floor(dataLen / (2 * channels));
+  if (frames <= 0) return null;
+  const left = new Float32Array(frames);
+  const right = new Float32Array(frames);
   const src = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
-  const ascii = (at: number, text: string) => {
-    for (let i = 0; i < text.length; i++) out[at + i] = text.charCodeAt(i);
-  };
-  ascii(0, 'RIFF');
-  outView.setUint32(4, 36 + outFrames * 2, true);
-  ascii(8, 'WAVE');
-  ascii(12, 'fmt ');
-  outView.setUint32(16, 16, true);
-  outView.setUint16(20, 1, true);
-  outView.setUint16(22, 1, true);
-  outView.setUint32(24, 22050, true);
-  outView.setUint32(28, 44100, true);
-  outView.setUint16(32, 2, true);
-  outView.setUint16(34, 16, true);
-  ascii(36, 'data');
-  outView.setUint32(40, outFrames * 2, true);
-
-  for (let i = 0; i < outFrames; i++) {
-    let sum = 0;
-    for (let k = 0; k < 2; k++) {
-      const base = dataStart + (i * 2 + k) * 4;
-      const l = src.getInt16(base, true);
-      const r = src.getInt16(base + 2, true);
-      sum += (l + r) * 0.5;
-    }
-    const v = Math.max(-32768, Math.min(32767, Math.round(sum / 2)));
-    outView.setInt16(44 + i * 2, v, true);
+  for (let i = 0; i < frames; i++) {
+    const base = dataStart + i * 2 * channels;
+    left[i] = src.getInt16(base, true) / 32768;
+    right[i] = channels === 2 ? src.getInt16(base + 2, true) / 32768 : left[i];
   }
-  return out;
+  return { left, right, sampleRate };
 }
 
 /** 从 16bit PCM WAV 里读峰值/削波数 */
@@ -279,6 +259,32 @@ export function pcmStats(wav: Uint8Array): { peakDb: number; clipping: number } 
   }
   return {
     peakDb: peak > 0 ? Number((20 * Math.log10(peak / 32768)).toFixed(1)) : -120,
+    clipping,
+  };
+}
+
+/**
+ * 浮点干声的峰值/削波统计（v5.10.0）
+ *
+ * 编码成 mp3 之后没法再从字节里量 peak（是有损压缩后的包络），
+ * 所以在合成完、进编码器之前就量掉，字段名和 WAV 时代保持一致，
+ * 免得下游 AI 的自检逻辑要改。
+ */
+export function floatPcmStats(left: Float32Array, right: Float32Array): { peakDb: number; clipping: number } {
+  let peak = 0;
+  let clipping = 0;
+  const scan = (buf: Float32Array) => {
+    for (let i = 0; i < buf.length; i++) {
+      const v = buf[i];
+      const a = v < 0 ? -v : v;
+      if (a > peak) peak = a;
+      if (a >= 0.999) clipping += 1;
+    }
+  };
+  scan(left);
+  scan(right);
+  return {
+    peakDb: peak > 0 ? Number((20 * Math.log10(peak)).toFixed(1)) : -120,
     clipping,
   };
 }

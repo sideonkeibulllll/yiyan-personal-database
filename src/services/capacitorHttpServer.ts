@@ -3,7 +3,7 @@
  *
  * 对接 @cantoo/capacitor-http-server 插件，提供统一的 TS 接口。
  * - 原生平台（Android）：调用插件启动本地 HTTP 服务，事件驱动接收请求
- * - Web/Electron 平台：空实现（Web 不支持，Electron 走 sync.ts 的 Node.js HTTPS）
+ * - Web 平台：空实现（Web 不支持）
  *
  * 架构：
  * - start() 启动 Foreground Service（Android），监听端口
@@ -11,7 +11,6 @@
  * - 收到的 body 可能是 bodyText / bodyBase64 / bodyFilePath 三种形式
  */
 import { Capacitor, registerPlugin } from '@capacitor/core';
-import { isElectron } from './electronAdapter';
 
 /** 插件类型定义（与 @cantoo/capacitor-http-server 接口一致） */
 export interface StartOptions {
@@ -79,7 +78,7 @@ interface HttpServerPlugin {
 /**
  * 获取插件实例
  * - 原生平台：registerPlugin('HttpServer')
- * - Web/Electron：返回 null
+ * - Web：返回 null
  */
 let pluginInstance: HttpServerPlugin | null = null;
 let pluginLoaded = false;
@@ -87,9 +86,6 @@ let pluginLoaded = false;
 async function getPlugin(): Promise<HttpServerPlugin | null> {
   if (pluginLoaded) return pluginInstance;
   pluginLoaded = true;
-
-  // Electron 走 Node.js HTTPS，不需要这个插件
-  if (isElectron()) return null;
 
   const platform = Capacitor.getPlatform();
   if (platform !== 'android' && platform !== 'ios') return null;

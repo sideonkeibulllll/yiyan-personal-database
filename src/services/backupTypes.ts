@@ -29,6 +29,20 @@ export interface BackupManifest {
   appVersion: string;
   /** 对话会话数量（v2.0.0 新增） */
   chatSessionCount?: number;
+  /** 作品数量（v2.1 新增） */
+  workCount?: number;
+  /** 备份携带的文件块数量（作品文件 / 原图 / 聊天图片 / 备忘录图片，v2.1 新增） */
+  fileCount?: number;
+  /** 聊天图片数量（v2.1 新增） */
+  chatImageCount?: number;
+  /** 备忘录图片数量（v2.1 新增） */
+  memoImageCount?: number;
+  /** 文件块原始字节总数（v2.1 新增） */
+  blobBytes?: number;
+  /** 因超过 5MB 未备份的文件数（v2.1 新增） */
+  skippedFileCount?: number;
+  /** 随备份携带的 localStorage 键数（v2.1 新增） */
+  localDataKeys?: number;
 }
 
 /** 备份条目（用于列表显示） */
@@ -64,6 +78,14 @@ export interface RestoreResult {
   chatSessionsSkipped?: number;
   /** 聊天图片文件恢复数量（v3.5.3 新增；路径直接沿用备份内路径） */
   chatImagesRestored?: number;
+  /** 文件块恢复数量（v2.1：作品 / 原图 / 聊天图片，不含备忘录图片） */
+  filesRestored?: number;
+  /** 文件块缺失数量（v2.1） */
+  filesSkipped?: number;
+  /** 备忘录图片恢复张数（v2.1） */
+  memoImagesRestored?: number;
+  /** localStorage 业务数据恢复的键数量（v2.1） */
+  localDataRestored?: number;
   /** 错误信息 */
   errors: string[];
 }

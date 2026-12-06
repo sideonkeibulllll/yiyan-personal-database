@@ -38,6 +38,20 @@ export interface RenderedAudio {
   sampleRate: number;
 }
 
+/**
+ * 浮点干声（v5.10.0）
+ *
+ * 编码成 MP3 时要的是 Float32 而不是 16bit 打包字节：省掉一次
+ * int16 往返，也免得编码器再把量化噪声放大一遍。
+ * 直线是「合成 → 编码」；WAV 只是 renderScore() 的一个附带出口。
+ */
+export interface RenderedPcm {
+  left: Float32Array;
+  right: Float32Array;
+  duration: number;
+  sampleRate: number;
+}
+
 function midiToHz(m: number): number {
   return 440 * Math.pow(2, (m - 69) / 12);
 }
@@ -339,7 +353,8 @@ function getPiano(midi: number, vel: number): Float32Array {
   return buf;
 }
 
-export function renderScore(score: MusicScore): RenderedAudio {
+/** 合成主流程：返回浮点干声（左右声道），不做位深打包 */
+export function renderScorePcm(score: MusicScore): RenderedPcm {
   validate(score);
   const tempo = Math.min(300, Math.max(20, Number(score.tempo) || 90));
   const beatSec = 60 / tempo;
@@ -421,8 +436,6 @@ export function renderScore(score: MusicScore): RenderedAudio {
   }
 
   const gain = peak > 1e-6 ? 0.9 / peak : 1;
-  const pcm = new Uint8Array(N * 4);
-  const view = new DataView(pcm.buffer);
   for (let i = 0; i < N; i++) {
     let l = dryL[i] * gain;
     let r = dryR[i] * gain;
@@ -430,11 +443,24 @@ export function renderScore(score: MusicScore): RenderedAudio {
     if (l < -0.999) l = -0.999;
     if (r > 0.999) r = 0.999;
     if (r < -0.999) r = -0.999;
-    view.setInt16(i * 4, Math.round(l * 32767), true);
-    view.setInt16(i * 4 + 2, Math.round(r * 32767), true);
+    dryL[i] = l;
+    dryR[i] = r;
   }
 
-  return { wav: encodeWav(pcm), duration: N / SR, sampleRate: SR };
+  return { left: dryL, right: dryR, duration: N / SR, sampleRate: SR };
+}
+
+/** 浮点干声 → 16bit 立体声 WAV（仅在需要无损/兼容老作品时用） */
+export function renderScore(score: MusicScore): RenderedAudio {
+  const pcm = renderScorePcm(score);
+  const N = pcm.left.length;
+  const bytes = new Uint8Array(N * 4);
+  const view = new DataView(bytes.buffer);
+  for (let i = 0; i < N; i++) {
+    view.setInt16(i * 4, Math.round(pcm.left[i] * 32767), true);
+    view.setInt16(i * 4 + 2, Math.round(pcm.right[i] * 32767), true);
+  }
+  return { wav: encodeWav(bytes), duration: pcm.duration, sampleRate: pcm.sampleRate };
 }
 
 function encodeWav(pcm: Uint8Array): Uint8Array {

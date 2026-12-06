@@ -2,9 +2,9 @@
  * 图片附件服务
  *
  * 负责：
- * - 跨平台选图（Android 相册/拍照；Win/Electron/Web 文件选择器）
+ * - 跨平台选图（Android 相册/拍照；Web 文件选择器）
  * - 图片压缩（Canvas API，原图长边≤1920 质量90%，缩略图长边400 质量75%）
- * - 文件系统存储与读取（通过 filesystemAdapter，Electron/Android 自动适配）
+ * - 文件系统存储与读取（通过 filesystemAdapter，Android 自动适配）
  * - 删除附件文件
  *
  * 存储路径约定：
@@ -15,7 +15,6 @@
  */
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from './filesystemAdapter';
-import { isElectron } from './electronAdapter';
 import { mirrorChatImageToDocuments } from './chatMediaExport';
 import { getDatabase } from './database';
 import type { Attachment } from '@/types';
@@ -42,7 +41,7 @@ const ATTACHMENT_DIR = 'attachments';
 /**
  * 从相册选图（多选）
  * - Android：优先用 @capacitor/camera（动态 import，未装则回退到 input）
- * - Win/Electron/Web：用 <input type="file" multiple accept="image/*">
+ * - Web：用 <input type="file" multiple accept="image/*">
  *
  * 注意：Android 上 Camera.pickImages 与 input 回退只能二选一，
  * 不能先试 Camera 再“回退”到 input——因为 Camera 的取消会触发 resolve([])，
@@ -52,7 +51,7 @@ const ATTACHMENT_DIR = 'attachments';
  */
 export async function pickImages(limit = 9): Promise<SelectedImage[]> {
   // Android：用原生 Camera 插件，不再回退到 input
-  if (!isElectron() && Capacitor.getPlatform() === 'android') {
+  if (Capacitor.getPlatform() === 'android') {
     try {
       const { Camera } = await import('@capacitor/camera');
       const photo = await Camera.pickImages({
@@ -79,10 +78,10 @@ export async function pickImages(limit = 9): Promise<SelectedImage[]> {
 
 /**
  * 拍照（仅 Android）
- * - Win/Electron 不支持拍照，返回 null
+ * - Web 不支持拍照，返回 null
  */
 export async function takePhoto(): Promise<SelectedImage | null> {
-  if (isElectron() || Capacitor.getPlatform() !== 'android') {
+  if (Capacitor.getPlatform() !== 'android') {
     return null;
   }
   try {
@@ -758,7 +757,7 @@ export async function deleteEntryAttachmentFiles(attachments: Attachment[]): Pro
     const result = await Filesystem.readdir({ path: dir, directory: Directory.Data });
     if (!result.files || result.files.length === 0) {
       // Filesystem 没有 rmdir API，空目录留着不影响功能
-      // Android/Electron 都会忽略空目录
+      // Android 会忽略空目录
     }
   } catch {
     // 目录不存在或读取失败，忽略

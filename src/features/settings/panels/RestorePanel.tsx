@@ -85,6 +85,18 @@ export function RestorePanel({
           <p>待办: 新增 {restoreResult.todosImported} 条 · 跳过 {restoreResult.todosSkipped} 条</p>
           <p>标签: 新增 {restoreResult.tagsImported} · 跳过 {restoreResult.tagsSkipped}</p>
           <p>组: 新增 {restoreResult.groupsImported} · 跳过 {restoreResult.groupsSkipped}</p>
+          {((restoreResult.filesRestored ?? 0) > 0 || (restoreResult.filesSkipped ?? 0) > 0) && (
+            <p>
+              文件: 恢复 {restoreResult.filesRestored ?? 0} 个
+              {(restoreResult.filesSkipped ?? 0) > 0 ? ` · 失败 ${restoreResult.filesSkipped}` : ''}
+            </p>
+          )}
+          {((restoreResult.memoImagesRestored ?? 0) > 0) && (
+            <p>备忘录图片: 恢复 {restoreResult.memoImagesRestored} 张</p>
+          )}
+          {((restoreResult.localDataRestored ?? 0) > 0) && (
+            <p>本地数据: 恢复 {restoreResult.localDataRestored} 项（备忘录/转盘/怕了么/AI 记忆）</p>
+          )}
           {restoreResult.errors.length > 0 && (
             <p className="import-errors">错误: {restoreResult.errors.join(', ')}</p>
           )}

@@ -42,7 +42,7 @@
   line-height: 1.6;
 }
 
-/* 不支持提示卡（Web / Electron） */
+/* 不支持提示卡（Web） */
 .notify-unsupported {
   margin-top: var(--space-3);
   padding: var(--space-4);

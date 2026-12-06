@@ -120,3 +120,70 @@ export async function renderOnStation(score: unknown): Promise<{ wav: Uint8Array
   const duration = Number(res.headers.get('X-Audio-Seconds') || 0);
   return { wav, duration };
 }
+
+/**
+ * 云端渲染，直接要 MP3（v5.10.0）
+ *
+ * 服务端支持 `format=mp3` 就直接回压缩流；老版本渲染站（只会回 WAV）
+ * 会在这里返回 null，由调用方决定「本地再压一遍」还是直接落 WAV。
+ */
+export async function renderOnStationMp3(
+  score: unknown,
+  bitrate: number,
+): Promise<{ mp3: Uint8Array; duration: number; peakDb?: number; clipping?: number } | null> {
+  const cfg = loadMusicRenderConfig();
+  const url = normalizeUrl(cfg.url);
+  if (!url) throw new Error('未配置渲染站地址');
+  if (!cfg.token) throw new Error('未配置访问令牌（设置 → 音乐渲染 → 令牌）');
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 180_000);
+  let res: Response;
+  try {
+    res = await fetch(`${url}/api/render?format=mp3&kbps=${bitrate}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Render-Token': cfg.token,
+      },
+      body: JSON.stringify(score),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('渲染站 180 秒没有返回（超时）');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const data = (await res.json()) as { error?: string };
+      if (data && data.error) detail = data.error;
+    } catch {
+      /* 非 JSON 错误体 */
+    }
+    throw new Error(detail);
+  }
+
+  const type = (res.headers.get('Content-Type') || '').toLowerCase();
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  const duration = Number(res.headers.get('X-Audio-Seconds') || 0);
+  if (!type.includes('mpeg') && !type.includes('mp3')) return null;
+  if (bytes.length < 1024) return null;
+
+  // 峰值只有渲染站有（压完就量不出来了），有就带回来给自检用
+  const peakHeader = res.headers.get('X-Peak-Db');
+  const clipHeader = res.headers.get('X-Clipping');
+  const peakDb = peakHeader === null ? undefined : Number(peakHeader);
+  const clipping = clipHeader === null ? undefined : Number(clipHeader);
+  return {
+    mp3: bytes,
+    duration,
+    peakDb: Number.isFinite(peakDb as number) ? peakDb : undefined,
+    clipping: Number.isFinite(clipping as number) ? clipping : undefined,
+  };
+}

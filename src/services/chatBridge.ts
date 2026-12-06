@@ -985,16 +985,16 @@ export const BRIDGE_TOOLS: BridgeTool[] = [
   /* === v5.8.0: 音乐渲染（一次调用完成，不再靠文件监听 + 轮询） === */
   {
     name: 'render_music',
-    description: '把乐谱渲染成 WAV，一次调用直接返回结果，不需要写文件触发、也不需要读 render.json 轮询。\n参数：engine（local 默认，快/离线/5 种音色；cloud 采样全，需要设置里配置渲染站）、quality（默认 preview：22.05k 单声道、体积约 1/4，先保证能打开能自检；最终交付传 full：44.1k 立体声）、score（完整乐谱对象）或 scorePath（作品内乐谱文件路径，二选一；指向之前的备份时会自动忽略 meta）、output（WAV 路径，默认 music/<曲名>-<时间>.wav）、pianoroll（默认 true）。\n如果要在结果里看分段统计，在 score 里加 sections: [{name, startBar, endBar}]（4/4 拍，每小节 4 拍）。\n每次调用都会在 music/backups/ 留一份 {meta, score} 备份；返回音频路径、备份路径、卷帘图路径，以及 duration/tracks/notes/peakDb/clipping/sections/trackRms，方便你自检。\n失败会返回带 path 的错误（如 tracks[2].notes[17].pitch），直接 edit_file 改那一行再调一次。',
+    description: '把乐谱渲染成 MP3，一次调用直接返回结果，不需要写文件触发、也不需要读 render.json 轮询。压缩是自动的：不用传格式，落盘就是 mp3（240 秒的曲子也只有 2~4MB）。\n参数：engine（local 默认，快/离线/5 种音色；cloud 采样全，需要设置里配置渲染站）、quality（默认 preview=96k，够分辨音色与力度；交付传 full=128k）、score（完整乐谱对象）或 scorePath（作品内乐谱文件路径，二选一；指向之前的备份时会自动忽略 meta）、output（输出路径，默认 music/<曲名>-<时间>.mp3；显式写 .wav 才出无损大文件）、pianoroll（默认 true）。\n如果要在结果里看分段统计，在 score 里加 sections: [{name, startBar, endBar}]（4/4 拍，每小节 4 拍）。\n每次调用都会在 music/backups/ 留一份 {meta, score} 备份；返回音频路径、备份路径、卷帘图路径，以及 format/bitrate/bytes/duration/tracks/notes/peakDb/clipping/sections/trackRms，方便你自检。\n失败会返回带 path 的错误（如 tracks[2].notes[17].pitch），直接 edit_file 改那一行再调一次。',
     parameters: {
       type: 'object',
       properties: {
         work: { type: 'string', description: '作品名（可省略，默认当前作品）' },
         engine: { type: 'string', description: 'local（默认）或 cloud' },
-        quality: { type: 'string', description: 'preview（22.05k 单声道，默认给 local）或 full（44.1k 立体声，默认给 cloud）' },
+        quality: { type: 'string', description: 'preview（96k，默认）或 full（128k）' },
         score: { type: 'object', description: '完整乐谱对象；与 scorePath 二选一', additionalProperties: true },
         scorePath: { type: 'string', description: '作品内乐谱文件路径；与 score 二选一；可以是之前的备份文件' },
-        output: { type: 'string', description: 'WAV 输出路径，默认 music/<曲名>-<时间>.wav' },
+        output: { type: 'string', description: '输出路径，默认 music/<曲名>-<时间>.mp3；写 .wav 才会出 WAV' },
         pianoroll: { type: 'boolean', description: '是否生成钢琴卷帘图，默认 true' },
       },
       required: [],

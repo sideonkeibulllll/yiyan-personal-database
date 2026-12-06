@@ -8,7 +8,6 @@
  */
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from './filesystemAdapter';
-import { isElectron } from './electronAdapter';
 import type { TodoAttachment, Attachment } from '@/types';
 
 /** 选中的图片（未压缩的原始 base64，不含 data: 前缀） */
@@ -31,7 +30,7 @@ const ATTACHMENT_DIR = 'todo_attachments';
 // ==================== 选图 ====================
 
 export async function pickImages(limit = 9): Promise<SelectedImage[]> {
-  if (!isElectron() && Capacitor.getPlatform() === 'android') {
+  if (Capacitor.getPlatform() === 'android') {
     try {
       const { Camera } = await import('@capacitor/camera');
       const photo = await Camera.pickImages({

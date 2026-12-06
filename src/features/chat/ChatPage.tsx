@@ -73,7 +73,6 @@ import {
 } from '@/services/attachmentService';
 import { saveChatUpload, copyIntoUploads } from '@/services/chatUploads';
 import { Capacitor } from '@capacitor/core';
-import { isElectron } from '@/services/electronAdapter';
 import { loadSessionsSync, createId, generateTitle, buildModelOptions, parseModelValue, truncateApiMessagesSafely, loadChatDrafts, saveChatDraft, deleteChatDraft, buildUserMessageContent } from './chatUtils';
 import type { ApiMessage, ApiContentPart } from './chatUtils';
 import { getCurrentWork, setCurrentWork } from '@/services/workContext';
@@ -568,9 +567,9 @@ export function ChatPage() {
    * 所以入口不再置灰、不再弹确认：能发就发，服务端不接受时用 400 文案直说。
    */
 
-  /** 是否展示「拍照」：仅 Android 有原生相机（Web/Electron 走文件选择器） */
+  /** 是否展示「拍照」：仅 Android 有原生相机（Web 走文件选择器） */
   const showCameraButton = useMemo(
-    () => !isElectron() && Capacitor.getPlatform() === 'android',
+    () => Capacitor.getPlatform() === 'android',
     []
   );
 

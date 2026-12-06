@@ -54,7 +54,7 @@ const CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, X-Render-Token',
-  'Access-Control-Expose-Headers': 'Content-Disposition, X-Render-Seconds, X-Audio-Seconds',
+  'Access-Control-Expose-Headers': 'Content-Disposition, X-Render-Seconds, X-Audio-Seconds, X-Audio-Format, X-Peak-Db, X-Clipping',
 };
 
 const RENDER_TOKEN = process.env.RENDER_TOKEN || '';
@@ -117,7 +117,7 @@ const server = createServer(async (req, res) => {
     json(res, 200, {
       ok: true,
       service: 'music-render-station',
-      version: '2.5.0',
+      version: '2.6.0',
       sample_rate: RENDER_LIMITS.sampleRate,
       max_seconds: RENDER_LIMITS.maxSeconds,
       instruments: INSTRUMENTS,
@@ -175,17 +175,48 @@ const server = createServer(async (req, res) => {
       }
       const started = Date.now();
       const result = renderScore(score);
+
+      // v2.6.0：format=mp3 直接回压缩流（96/128/192k）。
+      // 未装编码依赖或编码失败时静默退回 WAV，客户端会自己压。
+      const wantsMp3 = (url.searchParams.get('format') || '').toLowerCase() === 'mp3';
+      let payload = result.wav;
+      let type = 'audio/wav';
+      let ext = 'wav';
+      let peakDb;
+      let clipping;
+      if (wantsMp3) {
+        try {
+          const { wavToMp3 } = await import('./src/mp3.js');
+          const encoded = await wavToMp3(result.wav, url.searchParams.get('kbps'));
+          if (encoded) {
+            payload = encoded.bytes;
+            type = 'audio/mpeg';
+            ext = 'mp3';
+            peakDb = encoded.peakDb;
+            clipping = encoded.clipping;
+          }
+        } catch {
+          /* 依赖缺失 → 保持 WAV */
+        }
+      }
+
       const elapsed = ((Date.now() - started) / 1000).toFixed(2);
-      res.writeHead(200, {
+      const headers = {
         ...CORS,
-        'Content-Type': 'audio/wav',
-        'Content-Length': result.wav.length,
-        'Content-Disposition': `attachment; filename="${encodeURIComponent(safeName(score.title))}.wav"`,
+        'Content-Type': type,
+        'Content-Length': payload.length,
+        'Content-Disposition': `attachment; filename="${encodeURIComponent(safeName(score.title))}.${ext}"`,
+        'X-Audio-Format': ext,
         'X-Render-Seconds': elapsed,
         'X-Audio-Seconds': result.duration.toFixed(2),
         'Cache-Control': 'no-store',
-      });
-      res.end(result.wav);
+      };
+      if (peakDb !== undefined) {
+        headers['X-Peak-Db'] = String(peakDb);
+        headers['X-Clipping'] = String(clipping);
+      }
+      res.writeHead(200, headers);
+      res.end(payload);
       return;
     } catch (err) {
       const status = err && err.status ? err.status : 400;

@@ -4,7 +4,7 @@
  * 设计要点：
  * - **一个转盘 = 一条记录**：选项与历史都以 JSON 内嵌在同一份数据里，
  *   读写永远只涉及 1 条，不产生"一个选项一条记录"的碎片化存储。
- * - 落盘用 localStorage（Web / Android WebView / Electron 三端都可用且持久），
+ * - 落盘用 localStorage（Web / Android WebView 两端都可用且持久），
  *   键名 `yiyan_wheels_v1`，整体是一个 Wheel[] 数组。
  *   —— 早期版本曾直接操作 SQLite 底层连接，但 Web 端（localStorage 实现）
  *      没有 `.db` 属性，导致浏览器下转盘完全打不开；改为此方案后三端一致。

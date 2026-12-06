@@ -24,6 +24,12 @@ export interface CloudBackupResult {
   attachmentsUploaded: number;
   /** 软删除同步数 */
   deletionsSynced: number;
+  /** 新增/更新到 R2 的文件数（v2.1：作品 / 附件原图 / 聊天图片 / 备忘录图片） */
+  filesUploaded?: number;
+  /** 因超过 5MB 未备份的作品资源文件数（v2.1） */
+  filesSkipped?: number;
+  /** 同步到 D1 的 localStorage 键数（v2.1） */
+  localKvSynced?: number;
   /** 耗时（ms） */
   duration: number;
   /** 错误信息 */
@@ -50,6 +56,12 @@ export interface CloudRestoreResult {
   templatesPulled: number;
   /** 从 R2 下载的附件数 */
   attachmentsDownloaded: number;
+  /** 从 R2 补回的文件数（v2.1：作品 / 附件原图 / 聊天图片 / 备忘录图片） */
+  filesDownloaded?: number;
+  /** 已有/无法恢复而跳过的文件数（v2.1） */
+  filesSkipped?: number;
+  /** 从 D1 写回 localStorage 的键数（v2.1） */
+  localKvRestored?: number;
   /** 耗时（ms） */
   duration: number;
   /** 错误信息 */
@@ -91,6 +103,15 @@ export interface D1BackupBatch {
 
 /** R2 中附件存储的 key 前缀 */
 export const R2_ATTACHMENT_PREFIX = 'attachments/';
+
+/**
+ * R2 中备份文件（作品 / 聊天图片 / 备忘录图片 / 附件原图）的 key 前缀（v2.1）
+ * 完整 key：`files/<area>/<path>`，path 按目录段做 URI 编码。
+ */
+export const R2_FILE_PREFIX = 'files/';
+
+/** 文件资产区域（与本地备份的 BlobArea 对齐） */
+export type CloudFileArea = 'works' | 'attachments' | 'chat-images' | 'memo-images';
 
 /** D1 初始化 SQL（建表语句） */
 export const D1_INIT_SQL = `
@@ -229,6 +250,29 @@ CREATE TABLE IF NOT EXISTS chat_sessions (
   mcp_enabled_tools TEXT,
   mcp_search_results TEXT,
   created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  backup_batch_id TEXT,
+  message_count INTEGER,
+  thinking_enabled INTEGER,
+  thinking_effort TEXT
+);
+
+-- v2.1：文件资产清单（作品 / 附件原图 / 聊天图片 / 备忘录图片）
+-- 文件本体在 R2（files/<area>/<path>），这里只存「有什么、内容哈希是多少」
+CREATE TABLE IF NOT EXISTS files (
+  area TEXT NOT NULL,
+  path TEXT NOT NULL,
+  sha TEXT NOT NULL,
+  size INTEGER DEFAULT 0,
+  is_deleted INTEGER DEFAULT 0,
+  backup_batch_id TEXT,
+  PRIMARY KEY (area, path)
+);
+
+-- v2.1：localStorage 业务数据（备忘录 / 转盘 / 怕了么 / AI 记忆）
+CREATE TABLE IF NOT EXISTS local_kv (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
   updated_at INTEGER NOT NULL,
   backup_batch_id TEXT
 );

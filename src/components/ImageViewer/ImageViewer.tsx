@@ -25,7 +25,7 @@ interface ImageViewerProps {
 /**
  * 是否为触屏设备（决定用双指缩放还是双击缩放）
  *
- * 用 Capacitor.getPlatform() 精准判断：android/ios 走双指缩放，web（含 Electron）走双击缩放。
+ * 用 Capacitor.getPlatform() 精准判断：android/ios 走双指缩放，web 走双击缩放。
  * 不用 'ontouchstart' in window，因为部分 Capacitor WebView 不可靠，会导致真机误走双击分支。
  */
 const IS_TOUCH = (() => {

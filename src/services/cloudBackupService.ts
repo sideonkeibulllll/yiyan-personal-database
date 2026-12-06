@@ -37,14 +37,28 @@ import { getTodoDatabase } from './todoDatabase';
 import { Filesystem, Directory } from './filesystemAdapter';
 import { contentHash } from '@/features/datamanager/types';
 import {
+  LOCAL_DATA_KEYS,
+  POST_RESTORE_CACHE_KEYS,
+  WORK_MEDIA_MAX_BYTES,
+  base64ByteLength,
+  base64ToUtf8,
+  listDirRecursive,
+  readAllMemoImages,
+  sha256OfBase64,
+  writeAllMemoImages,
+} from './backupAssets';
+import { invalidateAllWorksCache } from './workLibrary';
+import {
   R2_ATTACHMENT_PREFIX,
+  R2_FILE_PREFIX,
 } from './cloudBackupTypes';
 import type {
   CloudBackupResult,
   CloudRestoreResult,
+  CloudFileArea,
 } from './cloudBackupTypes';
 
-const APP_VERSION = '6.1.0';
+const APP_VERSION = '6.2.0';
 const SYNC_STATE_KEY = 'last_backup_ts';
 
 /** 并发批处理（限制并发数，避免一次性发起过多 I/O） */
@@ -423,8 +437,10 @@ export async function backupToCloud(): Promise<CloudBackupResult> {
   const changedSessions = localChatSessions.filter(s => s.updatedAt > lastBackupTs);
   try {
     await d1BatchInsert(
-      `INSERT OR REPLACE INTO chat_sessions (id, title, messages, model, mcp_enabled_tools, mcp_search_results, created_at, updated_at, backup_batch_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT OR REPLACE INTO chat_sessions
+         (id, title, messages, model, mcp_enabled_tools, mcp_search_results,
+          created_at, updated_at, backup_batch_id, message_count, thinking_enabled, thinking_effort)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       changedSessions.map(session => [
         session.id,
         session.title,
@@ -435,17 +451,226 @@ export async function backupToCloud(): Promise<CloudBackupResult> {
         session.createdAt,
         session.updatedAt,
         result.batchId,
+        // v2.1：摘要条数 + 思考设置（原来云端完全没有这三列）
+        session.messageCount ?? null,
+        session.thinkingEnabled === undefined ? null : (session.thinkingEnabled ? 1 : 0),
+        session.thinkingEffort ?? null,
       ]),
     );
   } catch (err) {
     result.errors.push(`chat_sessions 批量同步失败: ${err instanceof Error ? err.message : String(err)}`);
   }
 
+  // ===== 同步文件资产 + localStorage 业务数据（v2.1）=====
+  await syncFileAssets(result);
+  await syncLocalKv(result);
+
   // ===== 更新同步状态 =====
   await d1SetSyncState(SYNC_STATE_KEY, String(startTime));
 
   result.duration = Date.now() - startTime;
   return result;
+}
+
+/* ============ 文件资产同步（v2.1） ============ */
+
+/** R2 key：files/<area>/<path>，逐段 URI 编码（中文 / 空格 / 特殊符号都能存） */
+function r2FileKey(area: CloudFileArea, path: string): string {
+  // path 一般已经是 `works/xxx` 这种带区域前缀的 Data 相对路径，避免出现 files/works/works/...
+  const rel = path.startsWith(`${area}/`) ? path.slice(area.length + 1) : path;
+  const encoded = rel.split('/').map(seg => encodeURIComponent(seg)).join('/');
+  return `${R2_FILE_PREFIX}${area}/${encoded}`;
+}
+
+/** 按扩展名猜 Content-Type（R2 只是存对象，不需要很精确） */
+function mimeOf(path: string): string {
+  const ext = (/\.([a-zA-Z0-9]+)$/.exec(path)?.[1] || '').toLowerCase();
+  if (ext === 'png') return 'image/png';
+  if (ext === 'webp') return 'image/webp';
+  if (ext === 'gif') return 'image/gif';
+  if (ext === 'svg') return 'image/svg+xml';
+  if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
+  if (ext === 'html' || ext === 'htm') return 'text/html; charset=utf-8';
+  if (ext === 'css') return 'text/css; charset=utf-8';
+  if (ext === 'js' || ext === 'mjs') return 'text/javascript; charset=utf-8';
+  if (ext === 'json') return 'application/json';
+  if (ext === 'md') return 'text/markdown; charset=utf-8';
+  if (ext === 'wav') return 'audio/wav';
+  if (ext === 'mp3') return 'audio/mpeg';
+  if (ext === 'mp4') return 'video/mp4';
+  if (ext === 'pdf') return 'application/pdf';
+  return 'application/octet-stream';
+}
+
+/**
+ * 同步文件资产到 R2（按内容 sha 增量）
+ *
+ * 口径与本地备份一致：
+ * - 作品库单文件 >5MB 跳过（资源型资产）
+ * - 附件原图 / 聊天图片 / 备忘录图片不设上限
+ * - chat-files 上传缓存不备份
+ */
+async function syncFileAssets(result: CloudBackupResult): Promise<void> {
+  result.filesUploaded = 0;
+  result.filesSkipped = 0;
+
+  // 云端已有清单（sha 相同就不必重传）
+  let existing: any[] = [];
+  try {
+    existing = await d1Query('SELECT area, path, sha, is_deleted FROM files', []);
+  } catch (err) {
+    result.errors.push(`files 表读取失败: ${err instanceof Error ? err.message : String(err)}`);
+    return;
+  }
+  const known = new Map<string, string>();
+  const allKeys = new Set<string>();
+  for (const r of existing) {
+    const k = `${r.area}\u0000${r.path}`;
+    allKeys.add(k);
+    if (r.is_deleted !== 1) known.set(k, r.sha || '');
+  }
+
+  const rows: any[][] = [];
+  const seen = new Set<string>();
+  let skippedCount = 0;
+
+  /** 单个文件：算 sha → 需要才传 R2 → 记一行清单 */
+  const handleFile = async (area: CloudFileArea, path: string, base64: string, mime?: string) => {
+    const k = `${area}\u0000${path}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    const size = base64ByteLength(base64);
+    const sha = await sha256OfBase64(base64);
+    if (known.get(k) !== sha) {
+      await r2PutBase64Image(r2FileKey(area, path), base64, mime || mimeOf(path));
+      result.filesUploaded = (result.filesUploaded ?? 0) + 1;
+    }
+    rows.push([area, path, sha, size, result.batchId]);
+  };
+
+  /** 从本地 Data 读一个文件再处理（读不到就静默跳过） */
+  const handleDataFile = async (area: CloudFileArea, path: string, maxBytes?: number) => {
+    try {
+      const res = await Filesystem.readFile({ path, directory: Directory.Data });
+      const b64 = res.data as string;
+      if (maxBytes !== undefined && base64ByteLength(b64) > maxBytes) {
+        skippedCount++;
+        result.errors.push(`超过 5MB 未上传: ${path}`);
+        return;
+      }
+      await handleFile(area, path, b64);
+    } catch {
+      /* 文件缺失（换机 / 被清理）→ 跳过 */
+    }
+  };
+
+  try {
+    // 作品库（>5MB 的资源文件跳过）
+    const workFiles = await listDirRecursive('works');
+    await runBatch(workFiles, 3, async (wf) => {
+      const p = `works/${wf.rel}`;
+      if (wf.size > WORK_MEDIA_MAX_BYTES) {
+        skippedCount++;
+        result.errors.push(`超过 5MB 未上传: ${p}`);
+        return;
+      }
+      await handleDataFile('works', p, WORK_MEDIA_MAX_BYTES);
+    });
+
+    // 附件原图/缩略图由既有的 attachments_meta + R2 链路负责，这里不重复上传
+    // （本地备份没有云端的附件表，所以本地那一份仍然要把原图塞进块池）
+
+    // 聊天图片
+    const chatFiles = await listDirRecursive('chat-images');
+    await runBatch(chatFiles, 3, async (cf) => {
+      await handleDataFile('chat-images', `chat-images/${cf.rel}`);
+    });
+
+    // 备忘录图片（IndexedDB → R2）
+    const memoImages = await readAllMemoImages();
+    for (const mi of memoImages) {
+      await handleFile('memo-images', `${mi.id}.jpg`, mi.base64, 'image/jpeg');
+    }
+  } catch (err) {
+    result.errors.push(`文件资产收集失败: ${err instanceof Error ? err.message : String(err)}`);
+  }
+
+  // 写清单（一次批量）
+  if (rows.length > 0) {
+    try {
+      await d1BatchInsert(
+        `INSERT OR REPLACE INTO files (area, path, sha, size, is_deleted, backup_batch_id)
+         VALUES (?, ?, ?, ?, 0, ?)`,
+        rows,
+      );
+    } catch (err) {
+      result.errors.push(`files 清单写入失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  // 本地已不存在的文件 → 云端标记删除（只动已知的，不误删）
+  const delParams: any[][] = [];
+  for (const r of existing) {
+    if (r.is_deleted === 1) continue;
+    if (!seen.has(`${r.area}\u0000${r.path}`)) delParams.push([r.area, r.path]);
+  }
+  if (delParams.length > 0) {
+    try {
+      await d1BatchInsert('UPDATE files SET is_deleted = 1 WHERE area = ? AND path = ?', delParams);
+    } catch (err) {
+      result.errors.push(`files 删除同步失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  result.filesSkipped = skippedCount;
+}
+
+/**
+ * 同步 localStorage 业务数据到 D1
+ *
+ * 单条超过 100KB（备忘录正文可能几 MB）改存 R2，D1 里只留 `#r2#<key>` 引用 ——
+ * 避免撞 D1 的单行大小限制。
+ */
+async function syncLocalKv(result: CloudBackupResult): Promise<void> {
+  result.localKvSynced = 0;
+  const rows: any[][] = [];
+  const R2_INLINE_LIMIT = 100 * 1024;
+
+  for (const k of LOCAL_DATA_KEYS) {
+    let v: string | null = null;
+    try {
+      v = localStorage.getItem(k);
+    } catch {
+      continue;
+    }
+    if (v === null) continue;
+    try {
+      let stored = v;
+      if (v.length > R2_INLINE_LIMIT) {
+        const key = `${R2_FILE_PREFIX}local-kv/${encodeURIComponent(k)}.txt`;
+        // 大文本按 utf8 → base64 上传（r2PutBase64Image 只负责按字节 PUT）
+        const b64 = btoa(Array.from(new TextEncoder().encode(v), b => String.fromCharCode(b)).join(''));
+        await r2PutBase64Image(key, b64, 'text/plain; charset=utf-8');
+        stored = `#r2#${key}`;
+      }
+      rows.push([k, stored, Date.now(), result.batchId]);
+    } catch (err) {
+      result.errors.push(`本地数据同步失败 ${k}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  if (rows.length > 0) {
+    try {
+      await d1BatchInsert(
+        `INSERT OR REPLACE INTO local_kv (key, value, updated_at, backup_batch_id)
+         VALUES (?, ?, ?, ?)`,
+        rows,
+      );
+      result.localKvSynced = rows.length;
+    } catch (err) {
+      result.errors.push(`local_kv 写入失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
 }
 
 /** ============ 恢复 ============ */
@@ -481,6 +706,8 @@ export async function restoreFromCloud(): Promise<CloudRestoreResult> {
   // ===== 拉取所有未删除的 entries =====
   const d1Entries = await d1Query('SELECT * FROM entries WHERE is_deleted = 0', []);
   const existingHashes = await db.getAllContentHashes();
+  /** v2.1：云端 entry id → 本地新建 id（附件恢复要靠它找对归属条目） */
+  const cloudToLocalEntryId = new Map<string, string>();
 
   for (const row of d1Entries) {
     const hash = row.content_hash;
@@ -503,6 +730,7 @@ export async function restoreFromCloud(): Promise<CloudRestoreResult> {
         updatedAt: row.updated_at,
         copyCount: row.copy_count || 0,
       });
+      cloudToLocalEntryId.set(row.id, newId);
       existingHashes.add(hash);
       result.entriesPulled++;
     } catch (err) {
@@ -625,12 +853,46 @@ export async function restoreFromCloud(): Promise<CloudRestoreResult> {
   const existingAttIds = new Set((await db.getAllAttachments()).map(a => a.id));
 
   const newAttRows = d1Attachments.filter((row: any) => !existingAttIds.has(row.id));
+
+  /**
+   * v2.1：把「云端 entry id」解析成「本地 entry id」。
+   * 云端恢复条目时会重新生成 id，附件如果按旧 id 找就永远找不到（= 换机后图全裂）。
+   * 顺序：本次新建的映射 → 同 id 已存在 → 按正文 hash 反查。
+   */
+  const cloudEntryHash = new Map<string, string>();
+  let localHashToEntryId: Map<string, string> | null = null;
+  const resolveLocalEntryId = async (cloudEntryId: string): Promise<string | null> => {
+    const mapped = cloudToLocalEntryId.get(cloudEntryId);
+    if (mapped) return mapped;
+    try {
+      const direct = await db.getEntryById(cloudEntryId);
+      if (direct) return direct.id;
+    } catch {
+      /* 没这个方法 / 没这条记录 → 继续按 hash 找 */
+    }
+    if (cloudEntryHash.size === 0 && newAttRows.length > 0) {
+      try {
+        const rows = await d1Query('SELECT id, content_hash FROM entries WHERE is_deleted = 0', []);
+        for (const r of rows) if (r.content_hash) cloudEntryHash.set(r.id, r.content_hash);
+      } catch {
+        /* 查不到就放弃 hash 反查 */
+      }
+    }
+    const hash = cloudEntryHash.get(cloudEntryId);
+    if (!hash) return null;
+    if (!localHashToEntryId) {
+      const all = await db.getAllEntries();
+      localHashToEntryId = new Map(all.map(en => [contentHash(en.content || ''), en.id]));
+    }
+    return localHashToEntryId.get(hash) ?? null;
+  };
+
   await runBatch(newAttRows, 4, async (row: any) => {
     try {
-      const localEntry = await db.getEntryById(row.entry_id);
-      if (!localEntry) return;
+      const localEntryId = await resolveLocalEntryId(row.entry_id);
+      if (!localEntryId) return;
 
-      const dir = `attachments/${localEntry.id}`;
+      const dir = `attachments/${localEntryId}`;
       const thumbPath = `${dir}/${row.id}_thumb.jpg`;
       const filePath = `${dir}/${row.id}_orig.jpg`;
 
@@ -660,7 +922,7 @@ export async function restoreFromCloud(): Promise<CloudRestoreResult> {
 
       await db.addAttachment({
         id: row.id,
-        entryId: localEntry.id,
+        entryId: localEntryId,
         filePath,
         thumbPath,
         mimeType: row.mime_type || 'image/jpeg',
@@ -686,11 +948,16 @@ export async function restoreFromCloud(): Promise<CloudRestoreResult> {
           id: row.id,
           title: row.title,
           messages: JSON.parse(row.messages),
+          messageCount: row.message_count ?? undefined,
           createdAt: row.created_at,
           updatedAt: row.updated_at,
           model: row.model || undefined,
           mcpEnabledTools: row.mcp_enabled_tools ? JSON.parse(row.mcp_enabled_tools) : undefined,
           mcpSearchResults: row.mcp_search_results ? JSON.parse(row.mcp_search_results) : undefined,
+          thinkingEnabled: row.thinking_enabled === null || row.thinking_enabled === undefined
+            ? undefined
+            : row.thinking_enabled === 1,
+          thinkingEffort: row.thinking_effort || undefined,
         });
       } catch (err) {
         result.errors.push(`restore chat_session ${row.id}: ${err instanceof Error ? err.message : String(err)}`);
@@ -700,8 +967,120 @@ export async function restoreFromCloud(): Promise<CloudRestoreResult> {
     result.errors.push(`restore chat_sessions: ${err instanceof Error ? err.message : String(err)}`);
   }
 
+  // ===== 恢复文件资产（v2.1）：作品 / 附件原图 / 聊天图片 / 备忘录图片 =====
+  await restoreFileAssets(result);
+
+  // ===== 恢复 localStorage 业务数据（v2.1） =====
+  await restoreLocalKv(result);
+
+  // 作品缓存必须失效，否则作品墙继续显示旧快照
+  for (const k of POST_RESTORE_CACHE_KEYS) {
+    try {
+      localStorage.removeItem(k);
+    } catch {
+      /* 忽略 */
+    }
+  }
+  invalidateAllWorksCache();
+
   result.duration = Date.now() - startTime;
   return result;
+}
+
+/**
+ * 从云端补回文件资产（合并模式：本地已有同内容就跳过）
+ * 注意：只补缺失，不删除本地文件 —— 云端恢复是「合并」，不是「覆盖」。
+ */
+async function restoreFileAssets(result: CloudRestoreResult): Promise<void> {
+  result.filesDownloaded = 0;
+  result.filesSkipped = 0;
+
+  let rows: any[] = [];
+  try {
+    rows = await d1Query('SELECT area, path, sha, size FROM files WHERE is_deleted = 0', []);
+  } catch (err) {
+    result.errors.push(`files 表读取失败: ${err instanceof Error ? err.message : String(err)}`);
+    return;
+  }
+  if (rows.length === 0) return;
+
+  const memoRows: { id: string; base64: string }[] = [];
+  let downloaded = 0;
+  let skipped = 0;
+
+  await runBatch(rows, 3, async (row) => {
+    const area = row.area as CloudFileArea;
+    const path = String(row.path);
+    try {
+      // 附件区域由 attachments_meta 链路恢复（它会按本地 entry id 重新组织目录）
+      if (area === 'attachments') {
+        skipped++;
+        return;
+      }
+      // memo 图片不落文件系统，最后统一写 IndexedDB
+      if (area !== 'memo-images') {
+        // 本地已有同大小文件 → 认为已恢复，跳过（省流量）
+        try {
+          const local = await Filesystem.readFile({ path, directory: Directory.Data });
+          if (base64ByteLength(local.data as string) === Number(row.size)) {
+            skipped++;
+            return;
+          }
+        } catch {
+          /* 本地没有 → 继续下载 */
+        }
+      }
+      const base64 = await r2GetBase64(r2FileKey(area, path));
+      if (area === 'memo-images') {
+        memoRows.push({ id: path.replace(/\.jpg$/, ''), base64 });
+      } else {
+        await Filesystem.writeFile({ path, data: base64, directory: Directory.Data, recursive: true });
+      }
+      downloaded++;
+    } catch (err) {
+      skipped++;
+      result.errors.push(`文件恢复失败 ${path}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  });
+
+  if (memoRows.length > 0) {
+    const ok = await writeAllMemoImages(memoRows);
+    result.filesDownloaded = (result.filesDownloaded ?? 0) + ok;
+  }
+  result.filesDownloaded = (result.filesDownloaded ?? 0) + downloaded;
+  result.filesSkipped = skipped;
+}
+
+/**
+ * 从云端写回 localStorage 业务数据（合并语义：本地已有该键就不动，避免覆盖更新的本地内容）
+ */
+async function restoreLocalKv(result: CloudRestoreResult): Promise<void> {
+  result.localKvRestored = 0;
+  let rows: any[] = [];
+  try {
+    rows = await d1Query('SELECT key, value FROM local_kv', []);
+  } catch (err) {
+    result.errors.push(`local_kv 读取失败: ${err instanceof Error ? err.message : String(err)}`);
+    return;
+  }
+
+  let n = 0;
+  for (const row of rows) {
+    const key = String(row.key);
+    try {
+      if (localStorage.getItem(key) !== null) continue; // 本地已有更新数据 → 不覆盖
+      let value = String(row.value);
+      if (value.startsWith('#r2#')) {
+        const r2Key = value.slice(4);
+        value = base64ToUtf8(await r2GetBase64(r2Key));
+      }
+      localStorage.setItem(key, value);
+      n++;
+    } catch (err) {
+      result.errors.push(`本地数据恢复失败 ${key}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  result.localKvRestored = n;
 }
 
 /** ============ 查询云端备份信息 ============ */

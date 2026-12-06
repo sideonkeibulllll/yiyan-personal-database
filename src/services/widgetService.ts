@@ -100,7 +100,7 @@ const YiyanWidget = registerPlugin<YiyanWidgetPlugin>('YiyanWidget');
 
 /* ═══════════════ 对外接口 ═══════════════ */
 
-/** 当前平台是否支持桌面橱窗（仅 Android 原生；Web / Electron 走降级提示） */
+/** 当前平台是否支持桌面橱窗（仅 Android 原生；Web 走降级提示） */
 export function isWidgetSupported(): boolean {
   try {
     return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
@@ -294,7 +294,7 @@ let autoSyncInited = false;
  * 订阅 todoStore → 快照相关字段指纹变化 → 防抖 2.5s 推送最新快照到桌面组件；
  * 页面切到后台（visibilitychange → hidden）时若仍有待处理变动则立即 flush，
  * 保证「在 App 里完成/新增待办 → 切回桌面，组件已是最新」。
- * 仅安卓原生端注册（Web / Electron 直接返回）。幂等：重复调用只注册一次。
+ * 仅安卓原生端注册（Web 直接返回）。幂等：重复调用只注册一次。
  */
 export function initTodoAutoSync(): void {
   if (autoSyncInited || !isWidgetSupported()) return;

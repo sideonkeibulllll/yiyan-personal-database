@@ -12,10 +12,9 @@
  * - 应用层：发送方 → 接收方弹窗选择 → 导入或仅保存
  *
  * 注：在 Capacitor 环境中需要相应原生插件支持 mDNS 和本地 HTTP 服务。
- * 在 Web/Electron 环境中使用浏览器 API 或 Node.js API。
+ * 在 Web 环境中使用浏览器 API。
  */
 import { Capacitor } from '@capacitor/core';
-import { isElectron } from './electronAdapter';
 import type {
   DiscoveredDevice,
   TrustedDevice,
@@ -54,7 +53,6 @@ function getDeviceName(): string {
     const ua = navigator.userAgent;
     if (/android/i.test(ua)) name = 'Android 设备';
     else if (/iphone|ipad|ipod/i.test(ua)) name = 'iOS 设备';
-    else if (/electron/i.test(ua)) name = '桌面端';
     else name = 'Web 设备';
     localStorage.setItem(KEY, name);
   }
@@ -113,21 +111,10 @@ export function isTrustedDevice(deviceId: string): boolean {
 
 /**
  * 获取本机局域网 IP 地址
- * - Electron: 通过 IPC 直接读取网络接口（更快更准）
  * - Web/移动端: 使用 WebRTC RTCPeerConnection API（STUN）
  * 失败时返回空字符串
  */
 export async function getLocalIp(): Promise<string> {
-  // Electron 环境优先使用 IPC
-  if (isElectron()) {
-    try {
-      const ip = await (window as any).electronAPI.sync.getLocalIp();
-      if (ip) return ip;
-    } catch {
-      // fallthrough to WebRTC
-    }
-  }
-
   return new Promise((resolve) => {
     const ips = new Set<string>();
     let resolved = false;
@@ -176,7 +163,7 @@ export async function getLocalIp(): Promise<string> {
 /**
  * 开始广播本设备
  * 在 Capacitor 原生环境中调用原生插件
- * 在 Web/Electron 中使用 WebSocket 广播或手动 IP 输入
+ * 在 Web 中使用 WebSocket 广播或手动 IP 输入
  */
 export async function startBroadcast(port: number): Promise<void> {
   const platform = Capacitor.getPlatform();
@@ -242,7 +229,6 @@ function hashStr(s: string): string {
  * 发送握手请求，验证目标设备
  *
  * 协议选择：
- * - 目标是 Electron（自签 HTTPS）：Electron 走 fetch（主进程已忽略证书）；原生走 CapacitorHttp（绕过证书）
  * - 目标是手机（插件纯 HTTP）：所有平台走 fetch/CapacitorHttp 请求 http://
  *
  * 探测策略：先尝试 HTTPS（兼容旧电脑端），失败再尝试 HTTP（新手机端）
@@ -256,7 +242,7 @@ export async function handshake(
   port: number,
   timeoutMs: number = 5000,
 ): Promise<DeviceHandshake | null> {
-  // 原生平台用 CapacitorHttp（已 patch fetch），Web/Electron 用原生 fetch
+  // 原生平台用 CapacitorHttp（已 patch fetch），Web 用原生 fetch
   // 二者接口一致，可直接用 fetch
   const tryProtocol = async (protocol: 'https' | 'http'): Promise<DeviceHandshake | null> => {
     try {
@@ -280,14 +266,14 @@ export async function handshake(
 
   // 原生平台（Android）：先试 HTTP（手机端接收方用插件起的是 HTTP）
   // 避免每次都先试 HTTPS 拖慢握手速度
-  if (!isElectron() && Capacitor.getPlatform() === 'android') {
+  if (Capacitor.getPlatform() === 'android') {
     const httpResult = await tryProtocol('http');
     if (httpResult) return httpResult;
     // HTTP 失败可能是电脑端 HTTPS 接收方，再试 HTTPS
     return await tryProtocol('https');
   }
 
-  // Electron/Web：先试 HTTPS（电脑端默认 HTTPS）
+  // Web：先试 HTTPS
   const httpsResult = await tryProtocol('https');
   if (httpsResult) return httpsResult;
   // HTTPS 失败可能是手机端 HTTP 接收方，再试 HTTP
@@ -325,7 +311,7 @@ export async function handshakeAndCreateDevice(
  * 发送数据 zip 到目标设备
  *
  * 协议探测：根据握手时确定的协议发送
- * - 目标是电脑端（Electron HTTPS）：https
+ * - 目标是电脑端（HTTPS）：https
  * - 目标是手机端（插件 HTTP）：http
  *
  * 注：原生平台 fetch 已被 CapacitorHttp patch，可直接用 fetch
@@ -345,7 +331,7 @@ export async function sendZipToDevice(
 ): Promise<ReceiveResponse> {
   const totalBytes = zipBase64.length;
 
-  // 根据目标设备类型选协议：手机用 HTTP（插件），电脑用 HTTPS（Electron）
+  // 根据目标设备类型选协议：手机用 HTTP（插件），电脑用 HTTPS
   const protocol = device.type === 'phone' ? 'http' : 'https';
   const url = `${protocol}://${device.ip}:${device.port}/receive`;
 
@@ -424,7 +410,6 @@ export async function sendZipToDevice(
 /**
  * 本地 HTTP 服务端（接收方）
  * 在原生环境中使用 Capacitor 本地服务器插件
- * 在 Electron 中使用 Node.js http/https 模块
  */
 
 /** 接收数据时的回调（由 UI 层设置） */
@@ -439,31 +424,14 @@ export function setReceiveHandler(handler: ReceiveHandler | null): void {
 /**
  * 启动本地服务端
  *
- * 三种平台支持：
- * - Electron：Node.js HTTPS 服务（自签证书，主进程已忽略证书错误）
+ * 两种平台支持：
  * - Android：capacitor-http-server 插件（纯 HTTP + Foreground Service）
  * - Web：不支持
  *
  * @param preferPort 首选端口
- * @returns 实际端口（Electron 走 sync.getPort 查询；Android 由插件返回）
+ * @returns 实际端口（Android 由插件返回）
  */
 export async function startLocalServer(preferPort: number): Promise<number> {
-  if (isElectron()) {
-    // Electron 环境：通过 IPC 启动主进程的 HTTPS 服务
-    const actualPort = await (window as any).electronAPI.sync.startServer(preferPort);
-    // 注册接收回调
-    (window as any).electronAPI.sync.onReceiveRequest((request: any) => {
-      if (currentReceiveHandler) {
-        currentReceiveHandler(request, request.data).then((action) => {
-          (window as any).electronAPI.sync.resolveReceive(action);
-        });
-      } else {
-        (window as any).electronAPI.sync.resolveReceive('reject');
-      }
-    });
-    return actualPort;
-  }
-
   const platform = Capacitor.getPlatform();
   if (platform === 'web') {
     throw new Error('Web 平台不支持启动本地服务器');
@@ -631,11 +599,6 @@ async function handleNativeRequest(event: any): Promise<void> {
  * 停止本地服务
  */
 export async function stopLocalServer(): Promise<void> {
-  if (isElectron()) {
-    await (window as any).electronAPI.sync.stopServer();
-    return;
-  }
-
   const platform = Capacitor.getPlatform();
   if (platform === 'web') return;
 
@@ -772,7 +735,7 @@ export async function listRemoteOriginalIds(device: DiscoveredDevice): Promise<s
 /**
  * 从目标设备拉取指定附件的原图，写入本地文件系统
  *
- * 协议选择：手机端用 HTTP（插件），电脑端用 HTTPS（Electron）
+ * 协议选择：手机端用 HTTP（插件），电脑端用 HTTPS
  * 失败时回退尝试另一协议
  *
  * @param device 目标设备

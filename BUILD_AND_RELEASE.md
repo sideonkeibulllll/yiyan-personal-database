@@ -9,9 +9,9 @@
 - **项目路径**: `C:\Users\tianming\Desktop\test\yiyan-personal-database`
 - **GitHub 仓库**: https://github.com/sideonkeibulllll/yiyan-personal-database.git
 - **包名 (applicationId)**: `com.yiyan.memorydb`
-- **当前最新版本**: `[v6.1.0]` ← **推送完成后必须更新此项**
-- **当前 versionCode**: `[112]` ← **每次发版必须 +1**
-- **当前 versionName**: `[6.1.0]` ← **每次发版必须同步更新**
+- **当前最新版本**: `[v6.2.0]` ← **推送完成后必须更新此项**
+- **当前 versionCode**: `[113]` ← **每次发版必须 +1**
+- **当前 versionName**: `[6.2.0]` ← **每次发版必须同步更新**
 
 ---
 
@@ -76,12 +76,11 @@ git push origin vx.y.z --force
 1. **commit message 格式**: `vx.y.z: 简要描述变更内容`
 2. **强制推送**: 项目历史中多次使用 `--force`，因为本地可能 rebase。如果普通 push 被拒绝，使用 `--force`
 3. **标签必须推送**: `git push origin vx.y.z`，否则 GitHub 上看不到 release tag
-4. **不要上传 APK/EXE 到 GitHub Release**: 二进制文件只放在本地 `release/` 目录
+4. **不要上传 APK 到 GitHub Release**: 二进制文件只放在本地 `release/` 目录
 
 ### GitHub Release 规则
 
 - ❌ **禁止上传 APK 到 GitHub Release**
-- ❌ **禁止上传 EXE 到 GitHub Release**
 - ✅ 只推送代码和 tag，不创建带二进制附件的 Release
 - ✅ Release Notes 写在本地 `release/` 目录下的 `.md` 文件中
 
@@ -156,58 +155,7 @@ release/
 
 ---
 
-## 四、EXE 构建（Electron）
-
-### 构建时机
-
-⚠️ **未明确要求请不要构建 EXE！** 只有用户明确说"构建 exe"或"打包桌面版"时才执行。
-
-### 构建步骤
-
-```powershell
-Set-Location "C:\Users\tianming\Desktop\test\yiyan-personal-database"
-
-# 一键构建（前端 + Electron 编译 + 打包 + electron-builder）
-npm run electron:build
-
-# 构建产物在 release-electron/ 目录
-# 安装包: release-electron/记忆库 Setup x.y.z.exe
-# 免安装版: release-electron/win-unpacked/记忆库.exe
-```
-
-### electron:build 流程详解
-
-`npm run electron:build` 实际执行以下步骤：
-
-1. `npm run build` — 构建前端到 `dist/`
-2. `npm run electron:compile` — 编译 Electron 主进程 TypeScript 到 `dist-electron/`
-3. `npm run electron:pack-app` — 手动打包 app 目录到 `release-electron/win-unpacked/resources/app/`
-   - 使用 `electron/build-app.cjs` 脚本
-   - 递归收集依赖树（包括嵌套依赖）
-   - 复制 `dist/`、`dist-electron/`、`package.json` 到 app 目录
-   - 重命名 `electron.exe` → `记忆库.exe` 并注入图标
-4. `npx electron-builder --win --prepackaged release-electron/win-unpacked` — 生成 NSIS 安装包
-
-### EXE 构建要点
-
-1. **安装包命名**: electron-builder 自动命名为 `记忆库 Setup x.y.z.exe`（取自 `package.json` 的 `version`）
-2. **应用图标**: `electron/build/icon.ico`
-3. **安装程序配置**: `package.json` 中的 `"build"` 字段 + `electron/build/installer.nsh`
-4. **sql.js WASM 文件**: 需要作为 `extraResources` 打包，路径 `resources/sql-wasm.wasm`
-5. **不要上传到 GitHub Release**: EXE 只保留在本地 `release-electron/` 目录
-
-### 常见 EXE 构建问题
-
-| 问题 | 原因 | 解决方案 |
-|------|------|---------|
-| electron-builder EPERM rename | 文件被占用 | 关闭正在运行的 exe，删除 `release-electron/` 重试 |
-| 依赖缺失运行时报错 | 依赖未正确收集 | 检查 `build-app.cjs` 中 `rootProdDeps` 列表 |
-| sql.js wasm 找不到 | 未复制到 extraResources | 检查 `build-app.cjs` 步骤5的 wasm 复制逻辑 |
-| 图标未应用 | rcedit 路径未找到 | 检查 electron-builder 缓存中的 rcedit-x64.exe |
-
----
-
-## 五、发布后必做清单
+## 四、发布后必做清单
 
 ### AI 完成推送/构建后，必须更新本文档以下字段：
 
@@ -224,18 +172,15 @@ npm run electron:build
 
 ---
 
-## 六、快速参考
+## 五、快速参考
 
 ### 关键文件路径
 
 | 文件 | 用途 |
 |------|------|
-| `package.json` | 项目配置 + 版本号 + Electron 构建配置 |
+| `package.json` | 项目配置 + 版本号 |
 | `android/app/build.gradle` | Android APK 版本号 + 构建配置 |
 | `capacitor.config.ts` | Capacitor 配置 |
-| `electron/build-app.cjs` | Electron 手动打包脚本 |
-| `electron/build/icon.ico` | 应用图标 |
-| `electron/build/installer.nsh` | NSIS 安装程序自定义脚本 |
 
 ### 关键命令速查
 
@@ -245,9 +190,7 @@ npm run electron:build
 | 同步 Android | `npx cap sync android` |
 | 构建 APK debug | `cd android; .\gradlew.bat assembleDebug` |
 | 构建 APK release | `cd android; .\gradlew.bat assembleRelease` |
-| 构建 EXE | `npm run electron:build` |
 | 启动 dev 服务器 | `npm run dev` |
-| Electron 开发模式 | `npm run electron:dev` |
 
 ### Git 推送速查
 

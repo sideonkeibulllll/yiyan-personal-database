@@ -479,7 +479,7 @@ function blobToBase64(blob: Blob): Promise<string> {
 /**
  * 导出到用户找得到的地方：
  * - 原生：`Documents/yiyan-works/<作品名>.mod.zip`
- * - Web / Electron：浏览器下载
+ * - Web：浏览器下载
  */
 export async function exportWorkToDevice(rawWork: string): Promise<{ ok: boolean; where?: string; error?: string; files?: number }> {
   const result = await exportWorkBundle(rawWork);

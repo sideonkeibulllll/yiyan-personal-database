@@ -38,7 +38,6 @@ import {
   pullMissingOriginals,
   getMissingOriginals,
 } from '@/services/syncService';
-import { isElectron } from '@/services/electronAdapter';
 import { restoreFromBase64Zip, saveReceivedZip } from '@/services/backupService';
 // 云端备份模块改为动态 import（v2.1.2）：
 // - 避免进入设置页面就加载 R2Client/cloudBackupService（即使已移除 AWS SDK，仍可减少初始 chunk）
@@ -375,7 +374,7 @@ export function SettingsPage() {
   const [localIpLoading, setLocalIpLoading] = useState(false);
   const [localIpCopied, setLocalIpCopied] = useState(false);
 
-  // 接收服务状态（Electron 或 Android 原生可用）
+  // 接收服务状态（Android 原生可用）
   const [serverRunning, setServerRunning] = useState(false);
   const [serverPort, setServerPort] = useState<number | null>(null);
   const [serverBusy, setServerBusy] = useState(false);
@@ -383,9 +382,7 @@ export function SettingsPage() {
 
   // 检测原生平台是否支持本地服务器
   useEffect(() => {
-    if (!isElectron()) {
-      isHttpServerSupported().then(setNativeServerSupported);
-    }
+    isHttpServerSupported().then(setNativeServerSupported);
   }, []);
 
   // 接收到数据时的弹窗
@@ -454,7 +451,15 @@ export function SettingsPage() {
     setBackupMessage('正在创建备份...');
     try {
       const manifest = await createBackup('manual');
-      setBackupMessage(`备份成功: ${manifest.entryCount} 条记录, ${manifest.todoCount} 条待办`);
+      const extras: string[] = [];
+      if ((manifest.workCount ?? 0) > 0) extras.push(`${manifest.workCount} 个作品`);
+      if ((manifest.fileCount ?? 0) > 0) extras.push(`${manifest.fileCount} 个文件`);
+      if ((manifest.blobBytes ?? 0) > 0) extras.push(`${((manifest.blobBytes ?? 0) / 1024 / 1024).toFixed(1)}MB 资产`);
+      if ((manifest.skippedFileCount ?? 0) > 0) extras.push(`跳过 ${manifest.skippedFileCount} 个 >5MB 文件`);
+      setBackupMessage(
+        `备份成功: ${manifest.entryCount} 条记录, ${manifest.todoCount} 条待办` +
+        (extras.length > 0 ? `, ${extras.join(', ')}` : '')
+      );
       await refreshBackups();
     } catch (err) {
       setBackupMessage(`备份失败: ${err instanceof Error ? err.message : '未知错误'}`);
@@ -489,7 +494,7 @@ export function SettingsPage() {
   // ====== 恢复处理 ======
 
   const handleRestoreFromBackup = async (filename: string) => {
-    if (!confirm(`确定从 ${filename} 恢复?\n当前数据将被覆盖（恢复前会自动备份）`)) return;
+    if (!confirm(`确定从 ${filename} 恢复?\n当前数据将被覆盖（恢复前会自动备份）\n作品库、附件原图、聊天图片、备忘录/转盘/怕了么/AI 记忆都会按备份还原`)) return;
     setRestoreBusy(true);
     setRestoreResult(null);
     try {
@@ -744,7 +749,9 @@ export function SettingsPage() {
         `✅ 备份完成 (${(result.duration / 1000).toFixed(1)}s)\n` +
         `条目 ${result.entriesSynced} · 待办 ${result.todosSynced} · ` +
         `标签 ${result.tagsSynced} · 附件上传 ${result.attachmentsUploaded} · ` +
-        `删除同步 ${result.deletionsSynced}`
+        `文件 ${result.filesUploaded ?? 0} · 本地数据 ${result.localKvSynced ?? 0} · ` +
+        `删除同步 ${result.deletionsSynced}` +
+        ((result.filesSkipped ?? 0) > 0 ? `\n（${result.filesSkipped} 个超过 5MB 的作品资源文件未上传）` : '')
       );
       await refreshCloudState();
     } catch (err) {
@@ -756,7 +763,7 @@ export function SettingsPage() {
 
   const handleCloudRestore = async () => {
     if (!cloudModule) return;
-    if (!confirm('确定从云端恢复数据？\n（合并模式：跳过已存在的条目）')) return;
+    if (!confirm('确定从云端恢复数据？\n（合并模式：跳过已存在的条目，缺失的作品/图片文件会一并补回）')) return;
     setCloudBusy(true);
     setCloudMessage('正在从云端恢复...');
     setCloudRestoreResult(null);
@@ -767,7 +774,8 @@ export function SettingsPage() {
         `✅ 恢复完成 (${(result.duration / 1000).toFixed(1)}s)\n` +
         `条目 +${result.entriesPulled}/${result.entriesSkipped} 跳过 · ` +
         `待办 +${result.todosPulled}/${result.todosSkipped} 跳过 · ` +
-        `附件下载 ${result.attachmentsDownloaded}`
+        `附件下载 ${result.attachmentsDownloaded} · ` +
+        `文件补回 ${result.filesDownloaded ?? 0} · 本地数据 ${result.localKvRestored ?? 0}`
       );
     } catch (err) {
       setCloudMessage(`恢复失败: ${err instanceof Error ? err.message : '未知错误'}`);

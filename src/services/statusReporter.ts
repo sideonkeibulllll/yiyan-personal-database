@@ -370,7 +370,7 @@ function routerBridgePath(): string {
 /* ═══════════════ 给设置面板用的查询 ═══════════════ */
 
 export interface PresenceRuntime {
-  /** 本端是否安卓（web / electron 不上报，面板据此提示） */
+  /** 本端是否安卓（web 不上报，面板据此提示） */
   native: boolean;
   /** 前台服务是否在跑 */
   serviceRunning: boolean;

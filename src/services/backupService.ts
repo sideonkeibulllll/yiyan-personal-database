@@ -20,7 +20,22 @@ import { Filesystem, Directory } from './filesystemAdapter';
 import { getDatabase } from './database';
 import { getTodoDatabase } from './todoDatabase';
 import { loadChatSessions } from './chatSessionService';
+import { invalidateAllWorksCache } from './workLibrary';
 import { contentHash } from '@/features/datamanager/types';
+import {
+  LOCAL_DATA_KEYS,
+  POST_RESTORE_CACHE_KEYS,
+  WORK_MEDIA_MAX_BYTES,
+  base64ByteLength,
+  base64ToUtf8,
+  listDirRecursive,
+  readAllMemoImages,
+  sha256Hex,
+  sha256OfBase64,
+  utf8ToBase64,
+  writeAllMemoImages,
+} from './backupAssets';
+import type { BlobArea } from './backupAssets';
 import type { Entry, Tag, Group, Link, Settings, Attachment, Todo, TodoTag, TodoTemplate, TodoTemplateItem } from '@/types';
 import type {
   BackupManifest,
@@ -32,7 +47,14 @@ import type {
 const BACKUP_DIR = 'backups';
 const STORE_DATA_DIR = 'backup-store/data';
 const STORE_ATT_DIR = 'backup-store/att';
+/** v2.1：文件块池（works / 附件原图 / 聊天图片 / 备忘录图片，按内容哈希去重） */
+const STORE_BLOB_DIR = 'backup-store/blob';
 const APP_VERSION = '2.1.4';
+
+/**
+ * 文件大小上限 / localStorage 键清单 / 恢复后要清的缓存键
+ * 统一放在 backupAssets.ts（云端备份也用同一套，避免两边漂移）。
+ */
 
 /** 索引式备份保留策略 */
 const PRUNE_LIMIT: Record<BackupType, number> = { auto: 14, manual: 10 };
@@ -61,7 +83,6 @@ function getDeviceName(): string {
     const ua = navigator.userAgent;
     if (/android/i.test(ua)) name = 'Android 设备';
     else if (/iphone|ipad|ipod/i.test(ua)) name = 'iOS 设备';
-    else if (/electron/i.test(ua)) name = '桌面端';
     else name = 'Web 设备';
     localStorage.setItem(KEY, name);
   }
@@ -83,6 +104,15 @@ function formatTimestamp(ts: number): string {
   const d = new Date(ts);
   const pad = (n: number) => n.toString().padStart(2, '0');
   return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+}
+
+/**
+ * v2.1：清单文件名精确到毫秒。
+ * 原来只到秒 —— 恢复前的自动备份若和刚创建的手动备份落在同一秒，
+ * 空清单会把真实清单覆盖掉（实测会把备份清成空）。
+ */
+function formatTimestampMs(ts: number): string {
+  return `${formatTimestamp(ts)}_${String(ts % 1000).padStart(3, '0')}`;
 }
 
 /** 确保目录存在 */
@@ -135,93 +165,6 @@ function stableStringify(value: unknown): string {
   return '{' + keys.map(k => JSON.stringify(k) + ':' + stableStringify(obj[k])).join(',') + '}';
 }
 
-/** SHA-256（纯 JS 同步实现，跨平台结果一致） */
-function sha256Ascii(ascii: string): string {
-  const rightRotate = (value: number, amount: number) => (value >>> amount) | (value << (32 - amount));
-  const maxWord = Math.pow(2, 32);
-  let result = '';
-  const words: number[] = [];
-  const asciiBitLength = ascii.length * 8;
-  const hash: number[] = [];
-  const k: number[] = [];
-  let primeCounter = 0;
-  const isComposite: Record<number, number> = {};
-  for (let candidate = 2; primeCounter < 64; candidate++) {
-    if (!isComposite[candidate]) {
-      for (let i = 0; i < 313; i += candidate) isComposite[i] = candidate;
-      hash[primeCounter] = (Math.pow(candidate, 0.5) * maxWord) | 0;
-      k[primeCounter++] = (Math.pow(candidate, 1 / 3) * maxWord) | 0;
-    }
-  }
-  ascii += '\x80';
-  while (ascii.length % 64 - 56) ascii += '\x00';
-  for (let i = 0; i < ascii.length; i++) {
-    const j = ascii.charCodeAt(i);
-    if (j >> 8) return '';
-    words[i >> 2] |= j << ((3 - i) % 4) * 8;
-  }
-  words[words.length] = (asciiBitLength / maxWord) | 0;
-  words[words.length] = asciiBitLength;
-  for (let j = 0; j < words.length;) {
-    const w = words.slice(j, (j += 16));
-    const oldHash = hash.slice(0);
-    for (let i = 0; i < 64; i++) {
-      const w15 = w[i - 15], w2 = w[i - 2];
-      const a = hash[0], e = hash[4];
-      const temp1 = hash[7]
-        + (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25))
-        + ((e & hash[5]) ^ ((~e) & hash[6]))
-        + k[i]
-        + (w[i] = (i < 16) ? w[i] : (
-            w[i - 16]
-            + (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3))
-            + w[i - 7]
-            + (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))
-          ) | 0
-        );
-      const temp2 = (rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22))
-        + ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
-      hash.unshift((temp1 + temp2) | 0);
-      hash.pop();
-      hash[4] = (hash[4] + temp1) | 0;
-    }
-    for (let i = 0; i < 8; i++) {
-      hash[i] = (hash[i] + oldHash[i]) | 0;
-    }
-  }
-  for (let i = 0; i < 8; i++) {
-    for (let jj = 3; jj + 1; jj--) {
-      const b = (hash[i] >> (jj * 8)) & 255;
-      result += ((b < 16) ? 0 : '') + b.toString(16);
-    }
-  }
-  return result;
-}
-
-/** 对 UTF-8 字符串计算 SHA-256（hex） */
-function sha256Hex(input: string): string {
-  const bytes = new TextEncoder().encode(input);
-  let latin1 = '';
-  for (let i = 0; i < bytes.length; i++) latin1 += String.fromCharCode(bytes[i]);
-  return sha256Ascii(latin1);
-}
-
-/** UTF-8 文本 → base64 */
-function utf8ToBase64(text: string): string {
-  const bytes = new TextEncoder().encode(text);
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-  return btoa(binary);
-}
-
-/** base64 → UTF-8 文本 */
-function base64ToUtf8(b64: string): string {
-  const binary = atob(b64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return new TextDecoder().decode(bytes);
-}
-
 /** 并发批处理执行（限制并发数，避免一次性发起过多 I/O） */
 async function runBatch<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const results: R[] = new Array(items.length);
@@ -240,10 +183,21 @@ async function runBatch<T, R>(items: T[], limit: number, fn: (item: T) => Promis
  *  索引式备份：清单与块
  *  ============================================================ */
 
-/** 索引式清单（v2 备份格式） */
+/** 一条文件引用（v2.1）：按 sha 指向共享块池 */
+interface BlobRef {
+  area: BlobArea;
+  /** 相对 Directory.Data 的路径（memo-images 例外：值是图片 id） */
+  path: string;
+  /** 内容 SHA-256（块池文件名） */
+  sha: string;
+  /** 原始字节数 */
+  size: number;
+}
+
+/** 索引式清单（v2 备份格式；v2.1 增加文件块与 localStorage 快照） */
 interface IndexedManifest {
   format: 'indexed';
-  version: '2.0';
+  version: '2.0' | '2.1';
   timestamp: number;
   type: BackupType;
   deviceId: string;
@@ -253,6 +207,13 @@ interface IndexedManifest {
     entries: number; tags: number; groups: number; links: number;
     todos: number; todoTags: number; templates: number;
     attachments: number; chatSessions: number;
+    /** v2.1 */
+    works?: number;
+    workFiles?: number;
+    chatImages?: number;
+    memoImages?: number;
+    blobBytes?: number;
+    localDataKeys?: number;
   };
   refs: {
     entries: string[];
@@ -266,22 +227,29 @@ interface IndexedManifest {
     chatSessions: string[];
     attachments: string[];
     thumbs: string[];
+    /** v2.1：文件块（老清单没有该字段，读时按空数组兜底） */
+    blobs?: BlobRef[];
+    /** v2.1：localStorage 业务数据快照块哈希 */
+    localData?: string | null;
+    /** v2.1：因超过大小上限被跳过的作品资源文件 */
+    skipped?: { path: string; size: number }[];
   };
 }
 
-/** 清单文件名：auto_20260901_120000.json */
+/** 清单文件名：auto_20260901_120000_123.json（v2.1 起带毫秒） */
 function indexedFilename(type: BackupType, ts: number): string {
-  return `${type}_${formatTimestamp(ts)}.json`;
+  return `${type}_${formatTimestampMs(ts)}.json`;
 }
 
-/** 解析清单文件名：{ type, yyyymmdd }，非清单返回 null */
+/** 解析清单文件名：{ type, yyyymmdd }，非清单返回 null（兼容 v2.0 无毫秒格式） */
 function parseIndexedFilename(name: string): { type: BackupType; yyyymmdd: string; ts: number } | null {
-  const m = /^(auto|manual)_(\d{8})_(\d{6})\.json$/.exec(name);
+  const m = /^(auto|manual)_(\d{8})_(\d{6})(?:_(\d{3}))?\.json$/.exec(name);
   if (!m) return null;
-  const [, type, ymd, hms] = m;
+  const [, type, ymd, hms, ms] = m;
   const ts = new Date(
     Number(ymd.slice(0, 4)), Number(ymd.slice(4, 6)) - 1, Number(ymd.slice(6, 8)),
     Number(hms.slice(0, 2)), Number(hms.slice(2, 4)), Number(hms.slice(4, 6)),
+    Number(ms || 0),
   ).getTime();
   return { type: type as BackupType, yyyymmdd: ymd, ts };
 }
@@ -309,18 +277,28 @@ function indexedToCompatManifest(m: IndexedManifest): BackupManifest {
     groupCount: m.counts.groups,
     appVersion: m.appVersion,
     chatSessionCount: m.counts.chatSessions,
+    // v2.1 资产统计（老清单没有 → 0）
+    workCount: m.counts.works ?? 0,
+    fileCount: (m.refs.blobs ?? []).length,
+    chatImageCount: m.counts.chatImages ?? 0,
+    memoImageCount: m.counts.memoImages ?? 0,
+    blobBytes: m.counts.blobBytes ?? 0,
+    skippedFileCount: (m.refs.skipped ?? []).length,
+    localDataKeys: m.counts.localDataKeys ?? 0,
   };
 }
 
 /** 读取块池现有块名集合（不含扩展名） */
-async function listStoredChunks(): Promise<{ data: Set<string>; att: Set<string> }> {
-  const [dataFiles, attFiles] = await Promise.all([
+async function listStoredChunks(): Promise<{ data: Set<string>; att: Set<string>; blob: Set<string> }> {
+  const [dataFiles, attFiles, blobFiles] = await Promise.all([
     readDir(STORE_DATA_DIR, Directory.Documents),
     readDir(STORE_ATT_DIR, Directory.Documents),
+    readDir(STORE_BLOB_DIR, Directory.Documents),
   ]);
   return {
     data: new Set(dataFiles.map(f => f.name.replace(/\.json$/, ''))),
     att: new Set(attFiles.map(f => f.name.replace(/\.jpg$/, ''))),
+    blob: new Set(blobFiles.map(f => f.name)),
   };
 }
 
@@ -350,7 +328,8 @@ async function collectBackupData(): Promise<{
     db.getAllTags(),
     db.getAllGroups(),
     db.getSettings(),
-    todoDb.getAllTodos(),
+    // v2.1：回收站里的待办也要备份（原来默认排除已删，恢复后回收站内容凭空消失）
+    todoDb.getAllTodos({ includeDeleted: true }),
     todoDb.getAllTodoTags(),
     todoDb.getAllTemplates(),
     todoDb.getAllTemplateItems(),
@@ -370,7 +349,6 @@ async function collectBackupData(): Promise<{
 
   return { entries, tags, groups, links, settings, allTodos, allTodoTags, templatesWithItems, allAttachments, chatSessions };
 }
-
 /**
  * 创建索引式备份（v2 主路径）
  * 数据写入共享块池（去重），再生成轻量清单
@@ -399,6 +377,91 @@ export async function createBackup(type: BackupType = 'manual'): Promise<BackupM
     }
     return hash;
   };
+
+  /** 写入一个文件块（base64 原样存），返回 sha 与字节数 */
+  const writeBlobChunk = async (base64: string): Promise<{ sha: string; size: number }> => {
+    const sha = await sha256OfBase64(base64);
+    const size = base64ByteLength(base64);
+    if (!stored.blob.has(sha)) {
+      await Filesystem.writeFile({
+        path: `${STORE_BLOB_DIR}/${sha}`,
+        data: base64,
+        directory: Directory.Documents,
+        recursive: true,
+      });
+      stored.blob.add(sha);
+      newChunks.push(sha);
+    }
+    return { sha, size };
+  };
+
+  // === 文件块（v2.1）：作品库 / 附件原图 / 聊天图片 / 备忘录图片 ===
+  const blobRefs: BlobRef[] = [];
+  const skipped: { path: string; size: number }[] = [];
+  let blobBytes = 0;
+
+  const addBlobFile = async (area: BlobArea, dataPath: string, maxBytes?: number): Promise<void> => {
+    try {
+      const res = await Filesystem.readFile({ path: dataPath, directory: Directory.Data });
+      const base64 = res.data as string;
+      // readdir 拿不到大小（部分平台给 0）时，这里用真实字节数兜底判断上限
+      if (maxBytes !== undefined && base64ByteLength(base64) > maxBytes) {
+        skipped.push({ path: dataPath, size: base64ByteLength(base64) });
+        return;
+      }
+      const { sha, size } = await writeBlobChunk(base64);
+      blobRefs.push({ area, path: dataPath, sha, size });
+      blobBytes += size;
+    } catch {
+      // 文件读不出来（已被删 / 权限）→ 跳过，不阻断整个备份
+    }
+  };
+
+  // 作品库：整棵目录树；单个超 5MB 的资源文件（wav/mp4 等）跳过并记录
+  const workFiles = await listDirRecursive('works');
+  const workNames = new Set<string>();
+  await runBatch(workFiles, 4, async (wf) => {
+    const rel = `works/${wf.rel}`;
+    workNames.add(wf.rel.split('/')[0]);
+    if (wf.size > WORK_MEDIA_MAX_BYTES) {
+      skipped.push({ path: rel, size: wf.size });
+      return;
+    }
+    await addBlobFile('works', rel, WORK_MEDIA_MAX_BYTES);
+  });
+
+  // 附件原图（数据资产，不设大小限制）
+  await runBatch(allAttachments, 4, async (att) => {
+    if (att?.filePath) await addBlobFile('attachments', att.filePath);
+  });
+
+  // 聊天图片（整目录：覆盖历史残留文件，避免只认会话里引用的）
+  const chatImgFiles = await listDirRecursive('chat-images');
+  await runBatch(chatImgFiles, 4, async (cf) => {
+    await addBlobFile('chat-images', `chat-images/${cf.rel}`);
+  });
+
+  // 备忘录图片（IndexedDB → 文件块）
+  const memoImages = await readAllMemoImages();
+  for (const mi of memoImages) {
+    const { sha, size } = await writeBlobChunk(mi.base64);
+    blobRefs.push({ area: 'memo-images', path: mi.id, sha, size });
+    blobBytes += size;
+  }
+
+  // localStorage 业务数据（备忘录 / 转盘 / 怕了么 / AI 记忆）
+  const localSnapshot: Record<string, string> = {};
+  for (const k of LOCAL_DATA_KEYS) {
+    try {
+      const v = localStorage.getItem(k);
+      if (v !== null) localSnapshot[k] = v;
+    } catch {
+      /* 隐私模式等读不到就跳过 */
+    }
+  }
+  const localDataChunk = Object.keys(localSnapshot).length > 0
+    ? await writeDataChunk(localSnapshot)
+    : null;
 
   // === 附件元数据块（含缩略图哈希）+ 缩略图内容块 ===
   // 先并发读源缩略图（I/O 大头），再写块
@@ -468,7 +531,7 @@ export async function createBackup(type: BackupType = 'manual'): Promise<BackupM
   // === 写清单 ===
   const manifest: IndexedManifest = {
     format: 'indexed',
-    version: '2.0',
+    version: '2.1',
     timestamp: ts,
     type,
     deviceId: getDeviceId(),
@@ -478,12 +541,21 @@ export async function createBackup(type: BackupType = 'manual'): Promise<BackupM
       entries: entries.length, tags: tags.length, groups: groups.length, links: links.length,
       todos: allTodos.length, todoTags: allTodoTags.length, templates: templatesWithItems.length,
       attachments: allAttachments.length, chatSessions: chatSessions.length,
+      works: workNames.size,
+      workFiles: blobRefs.filter(b => b.area === 'works').length,
+      chatImages: blobRefs.filter(b => b.area === 'chat-images').length,
+      memoImages: blobRefs.filter(b => b.area === 'memo-images').length,
+      blobBytes,
+      localDataKeys: Object.keys(localSnapshot).length,
     },
     refs: {
       entries: entryChunks, tags: tagChunks, groups: groupChunks, links: linkChunks,
       settings: settingsChunk, todos: todoChunks, todoTags: todoTagChunks,
       templates: templateChunks, chatSessions: chatChunks,
       attachments: attachmentChunks, thumbs: thumbChunks,
+      blobs: blobRefs,
+      localData: localDataChunk,
+      skipped,
     },
   };
 
@@ -537,6 +609,9 @@ export async function gcOrphanChunks(): Promise<number> {
         for (const h of list) referenced.add(h);
       }
       if (m.refs.settings) referenced.add(m.refs.settings);
+      // v2.1：文件块 + localStorage 快照块也要算引用，否则会被误回收
+      if (m.refs.localData) referenced.add(m.refs.localData);
+      for (const b of (m.refs.blobs ?? [])) referenced.add(b.sha);
     } catch {
       // 坏清单跳过（保守起见不清理其块）
     }
@@ -544,10 +619,16 @@ export async function gcOrphanChunks(): Promise<number> {
 
   // 删除未引用块
   let removed = 0;
-  for (const dir of [STORE_DATA_DIR, STORE_ATT_DIR]) {
+  const chunkDirs: { dir: string; strip: RegExp }[] = [
+    { dir: STORE_DATA_DIR, strip: /\.json$/ },
+    { dir: STORE_ATT_DIR, strip: /\.jpg$/ },
+    // 文件块没有扩展名，直接用文件名作为哈希
+    { dir: STORE_BLOB_DIR, strip: /(?:)/ },
+  ];
+  for (const { dir, strip } of chunkDirs) {
     const chunks = await readDir(dir, Directory.Documents);
     for (const c of chunks) {
-      const hash = c.name.replace(/\.(json|jpg)$/, '');
+      const hash = c.name.replace(strip, '');
       if (!referenced.has(hash)) {
         await deleteFile(`${dir}/${c.name}`, Directory.Documents);
         removed++;
@@ -658,8 +739,8 @@ export async function deleteBackup(filename: string): Promise<void> {
  * 恢复前自动创建当前数据的备份
  */
 export async function restoreFromBackup(filename: string): Promise<RestoreResult> {
-  // 1. 自动备份当前数据
-  await createBackup('manual');
+  // 1. 自动备份当前数据（v2.1：用 auto 类型，不挤占用户 10 份手动备份的配额）
+  await createBackup('auto');
 
   if (filename.endsWith('.json')) {
     return await restoreFromIndexed(filename);
@@ -739,6 +820,29 @@ async function restoreFromIndexed(filename: string): Promise<RestoreResult> {
   for (const t of existingTodoTags) await todoDb.deleteTodoTag(t.id);
   const existingTemplates = await todoDb.getAllTemplates();
   for (const t of existingTemplates) await todoDb.deleteTemplate(t.id);
+
+  // === 清空将被备份覆盖的文件区域（v2.1，覆盖式语义） ===
+  // 只清「备份里确实有该类文件」的区域：
+  // 老清单（v2.0）没有 blobs，一律不清，避免把现在的作品/原图删了却恢复不回来。
+  const blobs = manifest.refs.blobs ?? [];
+  const areasInBackup = new Set(blobs.map(b => b.area));
+  for (const area of ['works', 'chat-images', 'attachments'] as const) {
+    if (!areasInBackup.has(area)) continue;
+    const areaFiles = await listDirRecursive(area);
+    for (const f of areaFiles) {
+      await deleteFile(`${area}/${f.rel}`, Directory.Data);
+    }
+    try {
+      const fsAny = Filesystem as unknown as {
+        rmdir?: (opts: { path: string; directory: Directory; recursive?: boolean }) => Promise<void>;
+      };
+      if (typeof fsAny.rmdir === 'function') {
+        await fsAny.rmdir({ path: area, directory: Directory.Data, recursive: true });
+      }
+    } catch {
+      /* 空目录留着不影响（列表会跳过空目录） */
+    }
+  }
 
   // === 导入标签（保留原 id） ===
   for (const tag of tags) {
@@ -885,11 +989,15 @@ async function restoreFromIndexed(filename: string): Promise<RestoreResult> {
           id: session.id,
           title: session.title || '未命名对话',
           messages: session.messages || [],
+          // v2.1：补回摘要条数与思考设置（原来恢复后这三个字段静默丢失）
+          messageCount: session.messageCount,
           createdAt: session.createdAt || Date.now(),
           updatedAt: session.updatedAt || Date.now(),
           model: session.model,
           mcpEnabledTools: session.mcpEnabledTools,
           mcpSearchResults: session.mcpSearchResults,
+          thinkingEnabled: session.thinkingEnabled,
+          thinkingEffort: session.thinkingEffort,
         });
         result.chatSessionsImported = (result.chatSessionsImported ?? 0) + 1;
       } catch (err) {
@@ -932,6 +1040,75 @@ async function restoreFromIndexed(filename: string): Promise<RestoreResult> {
       result.errors.push(`附件元数据导入失败 att=${att.id}: ${String(err)}`);
     }
   }
+
+  // === 恢复文件块（v2.1）：作品库 / 附件原图 / 聊天图片 / 备忘录图片 ===
+  if (blobs.length > 0) {
+    let restored = 0;
+    let missing = 0;
+    const memoImageRows: { id: string; base64: string }[] = [];
+
+    await runBatch(blobs, 4, async (b) => {
+      try {
+        const res = await Filesystem.readFile({
+          path: `${STORE_BLOB_DIR}/${b.sha}`,
+          directory: Directory.Documents,
+        });
+        const base64 = res.data as string;
+        if (b.area === 'memo-images') {
+          memoImageRows.push({ id: b.path, base64 });
+        } else {
+          await Filesystem.writeFile({
+            path: b.path,
+            data: base64,
+            directory: Directory.Data,
+            recursive: true,
+          });
+        }
+        restored++;
+      } catch {
+        missing++;
+        result.errors.push(`文件块缺失: ${b.path}`);
+      }
+    });
+
+    if (memoImageRows.length > 0) {
+      result.memoImagesRestored = await writeAllMemoImages(memoImageRows);
+    }
+    result.filesRestored = restored;
+    result.filesSkipped = missing;
+  }
+  // 备份时因超 5MB 被跳过的作品资源文件，也要在结果里如实告知
+  for (const s of (manifest.refs.skipped ?? [])) {
+    result.errors.push(`因超过 5MB 未备份: ${s.path}（${(s.size / 1024 / 1024).toFixed(1)}MB）`);
+  }
+
+  // === 恢复 localStorage 业务数据（备忘录 / 转盘 / 怕了么 / AI 记忆） ===
+  if (manifest.refs.localData) {
+    const snapshot = await readChunk(manifest.refs.localData) as Record<string, string> | null;
+    if (snapshot && typeof snapshot === 'object') {
+      let n = 0;
+      for (const [k, v] of Object.entries(snapshot)) {
+        if (typeof v !== 'string') continue;
+        try {
+          localStorage.setItem(k, v);
+          n++;
+        } catch {
+          result.errors.push(`本地数据写入失败: ${k}`);
+        }
+      }
+      result.localDataRestored = n;
+    }
+  }
+
+  // === 恢复后失效作品缓存（否则作品墙显示恢复前的幽灵快照） ===
+  for (const k of POST_RESTORE_CACHE_KEYS) {
+    try {
+      localStorage.removeItem(k);
+    } catch {
+      /* 忽略 */
+    }
+  }
+  invalidateAllWorksCache();
 
   return result;
 }
@@ -1064,7 +1241,7 @@ export async function exportToDownload(type: BackupType = 'manual'): Promise<Bac
 
   // 生成 zip 为 Blob，通过 <a download> 方式触发浏览器/WebView 下载
   // 这种方式在所有平台都能正常工作：
-  // - Web/Electron: 保存到 Downloads 目录
+  // - Web: 保存到 Downloads 目录
   // - Android APK: WebView 下载管理器保存到 /storage/emulated/0/Download/
   // - 不需要任何存储权限
   const zipBlobBytes = await zip.generateAsync({ type: 'arraybuffer', compression: 'DEFLATE' });

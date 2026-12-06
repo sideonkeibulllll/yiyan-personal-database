@@ -14,7 +14,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { formatFileSize } from '@/services/workLibrary';
 import {
   decodePeaks,
-  fetchWavPeaks,
   formatClock,
   isWavPath,
   loadMediaBlob,
@@ -24,7 +23,6 @@ import {
   wavPeaks,
   type MediaPeaks,
 } from '@/services/mediaPreview';
-import { workAssetUrl } from '@/services/workAssetUrl';
 
 /** 小文件才整份解码取波形：解码内存 ≈ 秒数 × 采样率 × 声道 × 4 字节 */
 const DECODE_PEAK_LIMIT = 12 * 1024 * 1024;
@@ -151,28 +149,7 @@ export function AudioPreview({ work, path, size, tracks, onSwitch }: AudioPrevie
     }
 
     void (async () => {
-      /*
-       * 原生文件服务优先（v5.9.0）。
-       * WebView 自己按需读盘、按需 seek，40MB 的 wav 在 JS 这边是零字节。
-       * 波形单独用 Range 分块取，内存峰值恒定在一块 1MB 以内。
-       */
-      const assetUrl = workAssetUrl(work, path);
-      if (assetUrl) {
-        setSrc(assetUrl);
-        setStage('ready');
-        void (async () => {
-          let nextPeaks: MediaPeaks | null = null;
-          if (isWavPath(path)) {
-            nextPeaks = await fetchWavPeaks(assetUrl, BUCKETS);
-          } else if (size > 0 && size <= DECODE_PEAK_LIMIT) {
-            nextPeaks = await decodePeaks(assetUrl, BUCKETS);
-          }
-          if (!cancelled && nextPeaks) setPeaks(nextPeaks);
-        })();
-        return;
-      }
-
-      // 超大文件：没有文件服务时只能交给原生流式地址（没有波形，但能播能拖）
+      // 超大文件：不整份搬进 JS，交给原生流式地址（没有波形，但能播能拖）
       if (size > MEDIA_BYTE_LIMIT) {
         const native = await resolveNativeMediaUrl(work, path);
         if (cancelled) return;
@@ -250,13 +227,6 @@ export function AudioPreview({ work, path, size, tracks, onSwitch }: AudioPrevie
   }, [cache]);
 
   /* ---------- 波形重绘 ---------- */
-
-  // 流式地址下 audio.duration 可能先返回 NaN / Infinity：等波形算完再用它兜底
-  useEffect(() => {
-    if (!peaks || !peaks.duration) return;
-    if (Number.isFinite(duration) && duration > 0) return;
-    setDuration(peaks.duration);
-  }, [peaks, duration]);
 
   useEffect(() => {
     const canvas = canvasRef.current;

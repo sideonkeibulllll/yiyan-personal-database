@@ -3,7 +3,6 @@
  *
  * 状态与同步逻辑由父组件 SettingsPage 持有，本组件只负责展示。
  */
-import { isElectron } from '@/services/electronAdapter';
 import type {
   DiscoveredDevice,
   TrustedDevice,
@@ -83,7 +82,7 @@ export function SyncPanel({
     <div className="settings-panel-content">
       <h2 className="panel-title">设备互通</h2>
 
-      {(isElectron() || nativeServerSupported) && (
+      {nativeServerSupported && (
         <>
           <div className="settings-subsection-title">接收服务</div>
           <div className="form-group">

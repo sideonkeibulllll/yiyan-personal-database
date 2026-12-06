@@ -13,7 +13,7 @@
  * 之前 40MB 的 wav 要在 JS 里过一遍 base64（体积 ×4/3）、再拼进 srcdoc，
  * 32 位 renderer 直接顶到 OOM；走 URL 之后 WebView 流式读盘，JS 侧一个字节都不碰。
  *
- * 其他平台（Web / Electron）返回 null，调用方回落到原来的内联路径。
+ * 其他平台（Web）返回 null，调用方回落到原来的内联路径。
  */
 import { Capacitor } from '@capacitor/core';
 import { sanitizeWorkName, sanitizeRelPath, worksCacheToken } from '@/services/workLibrary';

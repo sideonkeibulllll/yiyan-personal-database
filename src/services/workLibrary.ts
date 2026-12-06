@@ -527,7 +527,7 @@ export function peekWorksSnapshot(): WorkInfo[] | null {
 }
 
 /** 目录 stat 取 mtime（拿不到就返回 null，调用方退化成深扫）
- *  注：filesystemAdapter 只封了必要方法，stat 在 Capacitor 有、electron 封装里没有——
+ *  注：filesystemAdapter 只封了必要方法，stat 在 Capacitor 有、适配层里没有——
  *  这里按「能力探测」调用，缺失就退化成全扫，不影响正确性。 */
 async function statDirMtime(path: string): Promise<number | null> {
   const fs = Filesystem as unknown as {
@@ -545,6 +545,15 @@ async function statDirMtime(path: string): Promise<number | null> {
 /** 缓存令牌：封面 data URL 缓存靠它判断自己是否过期 */
 export function worksCacheToken(): number {
   return worksCacheVersion;
+}
+
+/**
+ * 整体作废作品缓存（v2.1 备份恢复专用）：
+ * 恢复会整片替换 Data/works，缓存与快照都必须清掉，
+ * 否则作品墙会继续显示恢复前的幽灵数据。
+ */
+export function invalidateAllWorksCache(): void {
+  invalidateWorksCache();
 }
 
 /**
@@ -843,7 +852,7 @@ export function writeWorkBinary(rawName: string, rel: string, base64: string): P
  *
  * 给音频/视频播放器用：不把 40MB 文件读成 base64 再塞进 WebView，
  * 交给原生 MediaPlayer 从文件流式播放，内存和主线程都轻得多。
- * Web / Electron 适配层没有 getUri，返回 null，由调用方退回 Blob。
+ * Web 适配层没有 getUri，返回 null，由调用方退回 Blob。
  */
 export async function getWorkFileUri(rawName: string, rel: string): Promise<string | null> {
   const name = sanitizeWorkName(rawName);
@@ -1023,7 +1032,7 @@ export async function deleteWork(rawName: string): Promise<void> {
   for (const file of files) {
     await deleteWorkFile(name, file.path);
   }
-  // 目录本身也要删：Capacitor 6 有 rmdir（recursive），Electron 适配层没有就退化成 deleteFile。
+  // 目录本身也要删：Capacitor 6 有 rmdir（recursive），没有就退化成 deleteFile。
   // 删不掉时 listWorks 会跳过空目录，不至于再显示成 0 B 卡片。
   try {
     const fsAny = Filesystem as unknown as {

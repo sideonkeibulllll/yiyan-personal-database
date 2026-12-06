@@ -1,6 +1,6 @@
 {
   "name": "music-render-station",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "private": true,
   "type": "module",
   "description": "Music render station: score JSON in, WAV out",
@@ -9,5 +9,8 @@
   },
   "scripts": {
     "start": "node server.js"
+  },
+  "dependencies": {
+    "wasm-media-encoders": "^0.7.0"
   }
 }

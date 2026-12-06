@@ -4,7 +4,7 @@
  * 一表多篇：每篇备忘录 = 一条记录，正文整段存 content。
  * lastAnchor 记录「上次聚焦的 # 标题纯文本」，进入时自动定位。
  *
- * 落盘用 localStorage（Web / Android WebView / Electron 三端一致且持久），
+ * 落盘用 localStorage（Web / Android WebView 两端一致且持久），
  * 键名 `yiyan_memos_v1`，整体是 MemoDoc[] 数组。
  */
 import type { MemoDoc } from '@/types';

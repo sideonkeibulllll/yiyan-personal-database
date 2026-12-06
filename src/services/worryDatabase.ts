@@ -2,7 +2,7 @@
  * 「怕了么」担心记录数据服务（消除担心功能）
  *
  * 设计要点（参照 wheelDatabase.ts 先例）：
- * - **落盘用 localStorage**（Web / Android WebView / Electron 三端都可用且持久），
+ * - **落盘用 localStorage**（Web / Android WebView 两端都可用且持久），
  *   键名 `yiyan_worries_v1`，整体是一个 WorryRecord[] 数组。
  *   —— 不碰三端 SQLite 数据层，零回归风险。
  * - **不进任何备份**（云备份与本地备份均不含，与转盘同待遇）。

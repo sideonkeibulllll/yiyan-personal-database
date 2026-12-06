@@ -894,7 +894,7 @@ function ugHeaders(credential: TraeCredential): Record<string, string> {
     'X-User-Region': 'CN',
     'X-Device-Id': credential.device_id,
   }
-  // Web / Electron：受 CORS 白名单限制，只能带精简头（多了会 Failed to fetch）。
+  // Web：受 CORS 白名单限制，只能带精简头（多了会 Failed to fetch）。
   // 原生端走 CapacitorHttp（无预检），补上官方客户端同款头 —— claim 比 status 校验更严
   // （设备指纹 / machine_id 绑定），缺头正是「积分能查、签到没反应」的常见原因。
   if (Capacitor.getPlatform() === 'web') return minimal

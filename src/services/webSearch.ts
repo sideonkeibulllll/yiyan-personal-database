@@ -20,7 +20,7 @@
  *    - `POST /v1/tools/fetch` → 网页正文直接给 Markdown。
  *    - 计费：5 元 / 1000 次**成功**请求（≈0.5 分/次，失败/空结果不计费）。
  *
- * 两家接口都允许跨域（实测回显 origin），所以 Web / Electron / 原生都能直连，
+ * 两家接口都允许跨域（实测回显 origin），所以 Web / 原生都能直连，
  * 不需要任何中转服务。原生端仍然走 CapacitorHttp（顺带绕开混合内容限制）。
  *
  * @module services/webSearch

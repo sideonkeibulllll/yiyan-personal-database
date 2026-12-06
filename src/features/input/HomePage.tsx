@@ -14,7 +14,6 @@ import type { Todo } from '@/types';
 import { TagSelector } from '@/components/TagSelector/TagSelector';
 import { getDatabase } from '@/services/database';
 import { pickImages, takePhoto, type SelectedImage } from '@/services/attachmentService';
-import { isElectron } from '@/services/electronAdapter';
 import './HomePage.css';
 
 type InputMode = 'input' | 'tag' | 'info';
@@ -619,8 +618,8 @@ export function HomePage() {
     setPendingImages(prev => prev.filter((_, i) => i !== idx));
   }, []);
 
-  // 是否展示拍照按钮：仅 Android（Electron/Web 不显示）
-  const showCameraButton = !isElectron() && Capacitor.getPlatform() === 'android';
+  // 是否展示拍照按钮：仅 Android（Web 不显示）
+  const showCameraButton = Capacitor.getPlatform() === 'android';
 
   // 选择添加标签
   const handleAddTag = useCallback(async () => {

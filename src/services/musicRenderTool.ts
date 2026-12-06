@@ -9,16 +9,18 @@
  */
 import { readWorkTextFull, writeWorkBinary, writeWorkText } from './workLibrary';
 import { bytesToBase64 } from './traeImage';
-import { renderScoreAsync } from './musicRenderClient';
-import { renderOnStation } from './musicRenderService';
+import { renderMp3Async, renderScoreAsync } from './musicRenderClient';
+import { renderOnStation, renderOnStationMp3 } from './musicRenderService';
+import { encodeMp3, looksLikeMp3, type Mp3Bitrate } from './musicEncoder';
 import type { MusicScore } from './musicEngine';
 import {
   MusicInputError,
   analyzeSections,
+  decodeWavToFloat,
   estimateTrackRms,
+  floatPcmStats,
   isPlainObject,
   pcmStats,
-  toPreviewWav,
   validateScore,
   type SectionStat,
   type TrackRmsStat,
@@ -40,6 +42,9 @@ export interface RenderMusicData {
   work: string;
   engine: 'local' | 'cloud';
   quality: 'preview' | 'full';
+  /** v5.10.0：默认就是 mp3；只有 output 显式写 .wav 才会是 wav */
+  format: 'mp3' | 'wav';
+  bitrate?: number;
   audio: string;
   backup: string;
   pianoroll?: string;
@@ -47,8 +52,9 @@ export interface RenderMusicData {
   duration: number;
   tracks: number;
   notes: number;
-  peakDb: number;
-  clipping: number;
+  /** 云端 mp3 由渲染站编码，拿不到原始峰值 → 此时不给这个字段 */
+  peakDb?: number;
+  clipping?: number;
   range: [number, number] | [];
   sections: SectionStat[];
   trackRms: TrackRmsStat[];
@@ -270,25 +276,80 @@ export async function renderMusicInWork(args: RenderMusicArgs): Promise<RenderMu
 
   const engineRaw = typeof args.engine === 'string' ? args.engine.trim().toLowerCase() : '';
   const engine: 'local' | 'cloud' = engineRaw === 'cloud' ? 'cloud' : 'local';
-  let wav: Uint8Array;
+
+  const title = slugify(score.title);
+  const ts = stamp();
+  // 压缩是自动的（v5.10.0）：默认出 mp3，调用方和下游 AI 都不用关心；
+  // 只有 output 显式写 .wav 才走无损——留给「要再编辑/再压」的极少数场景。
+  const outputArg = typeof args.output === 'string' ? args.output.trim() : '';
+  const wantsWav = /\.wav$/i.test(outputArg);
+  const format: 'mp3' | 'wav' = wantsWav ? 'wav' : 'mp3';
+  const output = (() => {
+    const base = outputArg || `music/${title}-${ts}.${format}`;
+    if (/\.(mp3|wav)$/i.test(base)) return base;
+    return `${base}.${format}`;
+  })();
+  const backup = `music/backups/${ts}-${title}-${shortRand()}.json`;
+  const wantPianoroll = args.pianoroll !== false;
+  const pngPath = wantPianoroll ? output.replace(/\.(mp3|wav)$/i, '.png') : '';
+
+  const qualityRaw = typeof args.quality === 'string' ? args.quality.trim().toLowerCase() : '';
+  // 96k 试听足够分辨音色/力度/平衡，128k 给交付；再往上对合成音色没有可闻收益
+  const quality: 'preview' | 'full' = qualityRaw === 'full' ? 'full' : 'preview';
+  const bitrate: Mp3Bitrate = quality === 'full' ? 128 : 96;
+
+  let audioBytes: Uint8Array;
   let duration = 0;
   let elapsed: number | undefined;
+  let stats: { peakDb: number; clipping: number } | undefined;
   const warnings: string[] = [];
 
   try {
     if (engine === 'cloud') {
-      const result = await renderOnStation(score);
-      wav = result.wav;
-      duration = result.duration;
+      const cloudMp3 = wantsWav ? null : await renderOnStationMp3(score, bitrate);
+      if (cloudMp3 && looksLikeMp3(cloudMp3.mp3)) {
+        audioBytes = cloudMp3.mp3;
+        duration = cloudMp3.duration;
+        if (cloudMp3.peakDb !== undefined && cloudMp3.clipping !== undefined) {
+          stats = { peakDb: cloudMp3.peakDb, clipping: cloudMp3.clipping };
+        }
+      } else {
+        // 老渲染站只会回 WAV：本地再压一遍，别让 40MB 中间产物落进作品目录
+        const result = await renderOnStation(score);
+        duration = result.duration;
+        if (wantsWav) {
+          audioBytes = result.wav;
+          stats = pcmStats(result.wav);
+        } else {
+          const pcm = decodeWavToFloat(result.wav);
+          if (!pcm) throw new Error('渲染站返回的 WAV 解析失败');
+          stats = floatPcmStats(pcm.left, pcm.right);
+          audioBytes = await encodeMp3(pcm.left, pcm.right, pcm.sampleRate, bitrate);
+          warnings.push('渲染站未支持 MP3 直出，已在本机压缩；渲染站更新后会直接传压缩流。');
+        }
+      }
     } else {
-      const result = await renderScoreAsync(score);
-      wav = result.audio.wav;
-      duration = result.audio.duration;
-      elapsed = Number(result.elapsed.toFixed(2));
       const unsupported = Array.from(new Set(instruments.filter(name => !LOCAL_INSTRUMENTS.has(name))));
       if (unsupported.length > 0) {
         warnings.push(`local 引擎不支持 ${unsupported.join('、')}，这些轨道会回落成钢琴；最终请用 engine: "cloud"。`);
       }
+      if (wantsWav) {
+        const result = await renderScoreAsync(score);
+        audioBytes = result.audio.wav;
+        duration = result.audio.duration;
+        elapsed = Number(result.elapsed.toFixed(2));
+        stats = pcmStats(result.audio.wav);
+      } else {
+        const result = await renderMp3Async(score, bitrate);
+        audioBytes = result.mp3;
+        duration = result.duration;
+        elapsed = Number(result.elapsed.toFixed(2));
+        stats = result.stats;
+      }
+    }
+
+    if (format === 'mp3' && !looksLikeMp3(audioBytes)) {
+      throw new Error('编码结果异常：拿到的不是合法 MP3（帧头缺失）');
     }
   } catch (err) {
     return { ok: false, error: `渲染失败：${err instanceof Error ? err.message : '未知错误'}` };
@@ -303,27 +364,6 @@ export async function renderMusicInWork(args: RenderMusicArgs): Promise<RenderMu
     duration = (endBeat * 60) / tempo;
   }
 
-  const title = slugify(score.title);
-  const ts = stamp();
-  const output = (() => {
-    const raw = typeof args.output === 'string' ? args.output.trim() : '';
-    const base = raw || `music/${title}-${ts}.wav`;
-    return /\.wav$/i.test(base) ? base : `${base}.wav`;
-  })();
-  const backup = `music/backups/${ts}-${title}-${shortRand()}.json`;
-
-  const wantPianoroll = args.pianoroll !== false;
-  const pngPath = wantPianoroll ? output.replace(/\.wav$/i, '.png') : '';
-
-  const qualityRaw = typeof args.quality === 'string' ? args.quality.trim().toLowerCase() : '';
-  // 默认一律 preview（22.05k 单声道）：先保证能打开、能自检；最终交付再显式传 full
-  const quality: 'preview' | 'full' = qualityRaw === 'full' ? 'full' : 'preview';
-
-  // 迭代预览默认 22.05k 单声道：240 秒也从 42MB 降到约 10MB，
-  // 避免每次渲染都往 WebView 里塞 40MB base64。
-  if (quality === 'preview') wav = toPreviewWav(wav);
-
-  const stats = pcmStats(wav);
   const sections = analyzeSections(score, (score as unknown as { sections?: unknown }).sections);
   const trackRms = estimateTrackRms(score);
 
@@ -331,16 +371,18 @@ export async function renderMusicInWork(args: RenderMusicArgs): Promise<RenderMu
     createdAt: new Date().toISOString(),
     engine,
     quality,
+    format,
+    bitrate: format === 'mp3' ? bitrate : undefined,
     work,
     output,
     scorePath: sourcePath || null,
     title: score.title || '',
-    bytes: wav.length,
+    bytes: audioBytes.length,
     duration: Number(duration.toFixed(2)),
     tracks: score.tracks.length,
     notes: noteCount,
-    peakDb: stats.peakDb,
-    clipping: stats.clipping,
+    peakDb: stats?.peakDb,
+    clipping: stats?.clipping,
     warnings: warnings.length > 0 ? warnings : undefined,
   };
 
@@ -357,7 +399,7 @@ export async function renderMusicInWork(args: RenderMusicArgs): Promise<RenderMu
   }
 
   try {
-    await writeWorkBinary(work, output, bytesToBase64(wav));
+    await writeWorkBinary(work, output, bytesToBase64(audioBytes));
     if (pngPath) {
       const png = drawPianoRoll(score);
       if (png) await writeWorkBinary(work, pngPath, png);
@@ -381,15 +423,17 @@ export async function renderMusicInWork(args: RenderMusicArgs): Promise<RenderMu
       work,
       engine,
       quality,
+      format,
+      bitrate: format === 'mp3' ? bitrate : undefined,
       audio: output,
       backup,
       pianoroll: pngPath || undefined,
-      bytes: wav.length,
+      bytes: audioBytes.length,
       duration: Number(duration.toFixed(2)),
       tracks: score.tracks.length,
       notes: noteCount,
-      peakDb: stats.peakDb,
-      clipping: stats.clipping,
+      peakDb: stats?.peakDb,
+      clipping: stats?.clipping,
       range: minPitch <= maxPitch ? [minPitch, maxPitch] : [],
       sections,
       trackRms,

@@ -14,7 +14,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { Capacitor } from '@capacitor/core';
-import { isElectron } from '@/services/electronAdapter';
 import {
   deleteWork,
   deleteWorkFile,
@@ -141,7 +140,7 @@ export function FileViewPage() {
    *
    * true  → iframe 直接吃 `https://localhost/__work__/...`，相对路径 / 站内跳转 /
    *         CSS url() / fetch 全部交给浏览器，内容不进 JS 堆；
-   * false → Web / Electron，仍然走原来的 srcdoc + 内联。
+   * false → Web，仍然走原来的 srcdoc + 内联。
    */
   const assetMode = workAssetAvailable();
 
@@ -240,7 +239,7 @@ export function FileViewPage() {
   /* v4.2.2：接管 Android 返回键 —— 编辑态先退出编辑、抽屉开着先关抽屉，否则直接退出作品。
    * 不接管的话 WebView 会走 history.back()，去向就由历史栈决定（「退退退」的来源之一）。 */
   useEffect(() => {
-    if (isElectron() || Capacitor.getPlatform() !== 'android') return;
+    if (Capacitor.getPlatform() !== 'android') return;
     let remove: (() => Promise<void>) | null = null;
     let disposed = false;
     void (async () => {
@@ -578,7 +577,7 @@ export function FileViewPage() {
       }
 
       // 垫片发现相对路径资源（多半是 JS 拼出来的图）→ 读文件回 data URL。
-      // 真 URL 下浏览器自己解析相对路径，这条桥只在 Web / Electron 上还需要。
+      // 真 URL 下浏览器自己解析相对路径，这条桥只在 Web 上还需要。
       if (!assetMode && data.__yiyanRes && typeof data.__yiyanRes === 'object') {
         const req = data.__yiyanRes as { id?: unknown; ref?: unknown };
         const id = typeof req.id === 'string' ? req.id : '';
