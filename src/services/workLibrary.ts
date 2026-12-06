@@ -695,6 +695,28 @@ export function writeWorkBinary(rawName: string, rel: string, base64: string): P
   });
 }
 
+/**
+ * 原生平台取作品文件的 file:// URI。
+ *
+ * 给音频/视频播放器用：不把 40MB 文件读成 base64 再塞进 WebView，
+ * 交给原生 MediaPlayer 从文件流式播放，内存和主线程都轻得多。
+ * Web / Electron 适配层没有 getUri，返回 null，由调用方退回 Blob。
+ */
+export async function getWorkFileUri(rawName: string, rel: string): Promise<string | null> {
+  const name = sanitizeWorkName(rawName);
+  const relPath = sanitizeRelPath(rel);
+  const fsAny = Filesystem as unknown as {
+    getUri?: (opts: { path: string; directory: Directory }) => Promise<{ uri: string }>;
+  };
+  if (typeof fsAny.getUri !== 'function') return null;
+  try {
+    const result = await fsAny.getUri({ path: workPath(name, relPath), directory: Directory.Data });
+    return result.uri || null;
+  } catch {
+    return null;
+  }
+}
+
 /** 删除作品内一个文件 */
 export async function deleteWorkFile(rawName: string, rel: string): Promise<void> {
   const name = sanitizeWorkName(rawName);

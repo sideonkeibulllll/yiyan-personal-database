@@ -99,6 +99,36 @@ function hashStr(s: string): number {
   return h >>> 0;
 }
 
+/**
+ * 置顶/上次打开的本地缓存。
+ *
+ * 首屏先用作品快照画卡片，但 metaMap 是 IndexedDB 异步读的——
+ * 没有缓存时，置顶作品会先在「最近使用」里出现，meta 一到又跳到「置顶与推荐」，
+ * 就是那个 100ms 的重排。这里把上一次的 meta 一起缓存，首屏直接按正确位置画。
+ */
+const META_CACHE_KEY = 'yiyan_file_meta_cache_v1';
+
+function readMetaCache(): Record<string, FileMeta> {
+  try {
+    const raw = localStorage.getItem(META_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parsed as Record<string, FileMeta>
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeMetaCache(meta: Record<string, FileMeta>): void {
+  try {
+    localStorage.setItem(META_CACHE_KEY, JSON.stringify(meta));
+  } catch {
+    /* 缓存写不进去不影响主流程 */
+  }
+}
+
 interface CardItem {
   work: WorkInfo;
   meta?: FileMeta;
@@ -145,9 +175,11 @@ export function FileManagerPage({ embedded = false }: FileManagerPageProps) {
      * 原生桥往返）。现在先用上次的列表把卡片画出来，再在后台做「顶层 mtime 增量」，
      * 只有真的变过的作品才重扫 —— 不再是「全都扫完才有东西看」。 */
     const quick = initialPaintRef.current ? peekWorksSnapshot() : null;
+    const cachedMeta = initialPaintRef.current ? readMetaCache() : null;
     initialPaintRef.current = false;
     if (quick && quick.length > 0) {
       setWorks(quick);
+      if (cachedMeta && Object.keys(cachedMeta).length > 0) setMetaMap(cachedMeta);
       setLoading(false);
     } else {
       setLoading(true);
@@ -158,6 +190,7 @@ export function FileManagerPage({ embedded = false }: FileManagerPageProps) {
       // 「打开列表 ≠ 打开文件」：这里只加载作品信息 + 一张封面，入口 html 一律不读。
       setWorks(list);
       setMetaMap(meta);
+      writeMetaCache(meta);
       setLoading(false);
       // 封面渐进：卡片先出，封面读出后再补（读图不再阻塞首屏）
       void loadWorkCovers(list).then(covers => setCoverMap(covers)).catch(() => {});
@@ -169,6 +202,11 @@ export function FileManagerPage({ embedded = false }: FileManagerPageProps) {
   }, []);
 
   useEffect(() => { void refresh(); }, [refresh]);
+
+  // 置顶 / 取消置顶 / 打开作品后，把最新 meta 写回缓存，下次首屏不再跳
+  useEffect(() => {
+    if (Object.keys(metaMap).length > 0) writeMetaCache(metaMap);
+  }, [metaMap]);
 
   const counts = useMemo(() => {
     const base: Record<Filter, number> = { all: works.length, html: 0, text: 0, other: 0 };

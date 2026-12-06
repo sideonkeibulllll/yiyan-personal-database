@@ -948,7 +948,8 @@ export function ChatPage() {
         userGestureAtRef.current = Date.now();
       }
     };
-    onScroll();
+    // 挂载时不调 onScroll：此时容器还在顶部、内容可能还没铺开，
+    // 距离底部很远会被误判成「用户翻上去了」，于是一进页面就锁死在不吸附。
     el.addEventListener('scroll', onScroll, { passive: true });
     el.addEventListener('touchstart', onTouchStart, { passive: true });
     el.addEventListener('touchmove', onTouchMove, { passive: true });
@@ -976,6 +977,45 @@ export function ChatPage() {
       programmaticAtRef.current = Date.now();
     });
   }, [currentSessionId]);
+
+  // 进入页面 / 会话加载完成后多帧归底：markdown、图片、流式快照会让内容在首帧后继续长高。
+  // 只有「仍然吸附 + 用户没有手势」时才滚，避免把正在往上翻的人拽回去。
+  useEffect(() => {
+    if (sessionLoading) return;
+    let cancelled = false;
+    const timers: number[] = [];
+    const align = (delay: number) => {
+      timers.push(window.setTimeout(() => {
+        if (cancelled) return;
+        if (!stickToBottomRef.current) return;
+        if (Date.now() - userGestureAtRef.current < 800) return;
+        const el = messagesContainerRef.current;
+        if (!el) return;
+        el.scrollTop = el.scrollHeight;
+        programmaticAtRef.current = Date.now();
+      }, delay));
+    };
+    [0, 50, 150, 300, 600].forEach(align);
+    return () => {
+      cancelled = true;
+      timers.forEach(timer => window.clearTimeout(timer));
+    };
+  }, [sessionLoading, currentSessionId]);
+
+  // 内容高度变化（图片/代码块加载）时继续跟随；ResizeObserver 比 MutationObserver 安静
+  useEffect(() => {
+    const el = messagesContainerRef.current;
+    const target = el?.firstElementChild;
+    if (!el || !target || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (!stickToBottomRef.current) return;
+      if (Date.now() - userGestureAtRef.current < 800) return;
+      el.scrollTop = el.scrollHeight;
+      programmaticAtRef.current = Date.now();
+    });
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [sessionLoading, currentSessionId]);
 
   const scrollMessagesToBottom = useCallback((smooth: boolean) => {
     const el = messagesContainerRef.current;

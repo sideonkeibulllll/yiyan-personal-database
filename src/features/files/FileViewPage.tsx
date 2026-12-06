@@ -21,6 +21,7 @@ import {
   duplicateWork,
   entryNameFor,
   formatFileSize,
+  getWorkFileUri,
   isHtmlPath,
   isImagePath,
   listWorkFiles,
@@ -38,6 +39,7 @@ import {
   type WorkManifest,
 } from '@/services/workLibrary';
 import { WORK_NOTE_FILES } from '@/utils/workNotes';
+import { renderMarkdown } from '@/utils/markdown';
 import { listRecentPages, rememberPage } from '@/services/workRecent';
 import { buildWorkCatalog } from '@/services/workCatalog';
 import {
@@ -75,9 +77,21 @@ type Panel = null | 'pages' | 'actions' | 'ai' | 'versions' | 'appdata' | 'newfi
 
 /** 这些扩展名可以当文本读；其余的（wav/pdf/zip…）不要走 readWorkText 整份解码 */
 const TEXT_PREVIEW_RE = /\.(md|markdown|txt|json|csv|ts|tsx|js|jsx|mjs|css|scss|less|xml|yml|yaml|html?|svg|log|ini|toml)$/i;
+const AUDIO_PREVIEW_RE = /\.(wav|mp3|m4a|aac|ogg|oga|flac|weba)$/i;
 
 function isTextPreviewPath(path: string): boolean {
   return TEXT_PREVIEW_RE.test(path);
+}
+
+function audioMimeOf(path: string): string {
+  const ext = (path.split('.').pop() || '').toLowerCase();
+  if (ext === 'wav') return 'audio/wav';
+  if (ext === 'mp3') return 'audio/mpeg';
+  if (ext === 'm4a' || ext === 'aac') return 'audio/mp4';
+  if (ext === 'ogg' || ext === 'oga') return 'audio/ogg';
+  if (ext === 'flac') return 'audio/flac';
+  if (ext === 'weba') return 'audio/webm';
+  return 'audio/mpeg';
 }
 
 interface PendingAiAsk {
@@ -169,6 +183,10 @@ export function FileViewPage() {
   const [text, setText] = useState('');
   /** 非文本/二进制文件（wav、pdf、zip…）不按源码打开，避免整份解码卡死 */
   const [binaryNotice, setBinaryNotice] = useState('');
+  /** 音频播放地址：原生平台是 file:// 转换后的本地 URL，Web 是 Blob URL */
+  const [audioUrl, setAudioUrl] = useState('');
+  const [audioLoading, setAudioLoading] = useState(false);
+  const audioUrlRef = useRef('');
   const [imageData, setImageData] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [missing, setMissing] = useState(false);
@@ -196,6 +214,25 @@ export function FileViewPage() {
   /** v5.6.1：作品笔记（guide/README/memory）默认收起，别跟页面混在一起 */
   const [notesOpen, setNotesOpen] = useState(false);
   const [panel, setPanel] = useState<Panel>(null);
+  /** 隐藏返回/资源角标/悬浮球/底部信息条，只留右下角小按钮，给作品内容让位 */
+  const [chromeHidden, setChromeHidden] = useState(() => {
+    try {
+      return localStorage.getItem('yiyan_file_chrome_hidden_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggleChrome = useCallback(() => {
+    setChromeHidden(prev => {
+      const next = !prev;
+      try {
+        localStorage.setItem('yiyan_file_chrome_hidden_v1', next ? '1' : '0');
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  }, []);
 
   /* v4.2.2：Android 返回键要读「当前是否在编辑/面板打开」，但不想每次状态变都重注册监听 → ref 镜像 */
   const editingRef = useRef(editing);
@@ -294,7 +331,60 @@ export function FileViewPage() {
     window.setTimeout(() => setDirtyHint(''), 1800);
   }, []);
 
+  const resetAudio = useCallback(() => {
+    if (audioUrlRef.current) {
+      URL.revokeObjectURL(audioUrlRef.current);
+      audioUrlRef.current = '';
+    }
+    setAudioUrl('');
+    setAudioLoading(false);
+  }, []);
+
+  const loadAudio = useCallback(async (path: string) => {
+    resetAudio();
+    setImageData(null);
+    setText('');
+    setDraft('');
+    setBinaryNotice('');
+    setAudioLoading(true);
+    try {
+      const platform = Capacitor.getPlatform();
+      const native = platform === 'android' || platform === 'ios';
+      const size = knownSizesRef.current[path] ?? 0;
+
+      // 原生平台：交给 MediaPlayer 从文件流式播放，不把 40MB 读成 base64
+      if (native) {
+        const uri = await getWorkFileUri(work, path);
+        if (uri) {
+          setAudioUrl(Capacitor.convertFileSrc(uri));
+          return;
+        }
+      }
+
+      if (size > 32 * 1024 * 1024) {
+        setBinaryNotice(`音频 ${formatFileSize(size)} 超过 32MB，当前平台不直接加载；可以先用 render_music 的 preview，或导出到电脑听。`);
+        return;
+      }
+      const b64 = await readWorkBinary(work, path);
+      if (!b64) throw new Error('读不到文件');
+      if (b64.length * 0.75 > 32 * 1024 * 1024) throw new Error('音频超过 32MB');
+      const blob = await (await fetch(`data:${audioMimeOf(path)};base64,${b64}`)).blob();
+      const url = URL.createObjectURL(blob);
+      audioUrlRef.current = url;
+      setAudioUrl(url);
+    } catch (err) {
+      setBinaryNotice(`音频加载失败：${err instanceof Error ? err.message : '未知错误'}`);
+    } finally {
+      setAudioLoading(false);
+    }
+  }, [resetAudio, work]);
+
   const loadFile = useCallback(async (path: string) => {
+    if (AUDIO_PREVIEW_RE.test(path)) {
+      await loadAudio(path);
+      return;
+    }
+    resetAudio();
     if (isImagePath(path)) {
       const b64 = await readWorkBinary(work, path);
       const ext = (path.split('.').pop() || 'png').toLowerCase();
@@ -324,7 +414,7 @@ export function FileViewPage() {
     setText(file?.text ?? '');
     setDraft(file?.text ?? '');
     setBinaryNotice('');
-  }, [work]);
+  }, [loadAudio, resetAudio, work]);
 
   const load = useCallback(async () => {
     await migrateLegacyFlatFiles();
@@ -374,6 +464,11 @@ export function FileViewPage() {
     knownSizesRef.current = Object.fromEntries(files.map(f => [f.path, f.size]));
   }, [files]);
 
+  // 卸载时释放音频 Blob URL（原生 file:// 没有 Blob，不受影响）
+  useEffect(() => () => {
+    if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
+  }, []);
+
   // v4.2.0: 打开「设为封面」时才读缩略图（图片多的作品不必每次进页面都解码）
   useEffect(() => {
     if (panel !== 'cover') return;
@@ -396,6 +491,9 @@ export function FileViewPage() {
   const entryHtml = entry !== null && isHtmlPath(entry);
   // v3.9.0：任意 html 页都能预览 —— 作品包里的页面要能互相点开
   const canPreview = isHtmlPath(currentPath);
+  /** md / txt 走阅读视图；html 仍走 iframe */
+  const canDocPreview = /\.(md|markdown|txt)$/i.test(currentPath);
+  const isMarkdownDoc = /\.(md|markdown)$/i.test(currentPath);
   /** 当前这页是不是打包器生成的目录页 —— 只有它才回显「继续上次」 */
   const isCatalogPage = manifest?.generatedEntry === true && manifest.entry === currentPath;
 
@@ -927,7 +1025,7 @@ export function FileViewPage() {
   return (
     <div className="file-view-page" ref={pageRef}>
       {/* 悬浮球：收起是一颗球，点开向左长成 退出 / 操作 / 选页 三个圆钮 */}
-      {!editing && (
+      {!editing && !chromeHidden && (
         <>
           {expanded && <div className="island-scrim" onClick={() => setExpanded(false)} />}
           <div
@@ -988,7 +1086,7 @@ export function FileViewPage() {
       )}
 
       {/* 顶部悬浮返回：一颗胶囊压在最上面，不铺整条黑带 */}
-      {!editing && (
+      {!editing && !chromeHidden && (
         <button type="button" className="fv-back" onClick={handleBack} title="返回">
           <IconBack size={17} />
           <span>返回</span>
@@ -996,7 +1094,7 @@ export function FileViewPage() {
       )}
 
       {/* 资源自检角标（v4.2.5）：引用了但包里没有的文件，直接在页面上认账 */}
-      {!editing && canPreview && assetReport && assetReport.missing.length > 0 && (
+      {!editing && !chromeHidden && canPreview && assetReport && assetReport.missing.length > 0 && (
         <button
           type="button"
           className="asset-badge"
@@ -1025,8 +1123,8 @@ export function FileViewPage() {
 
       {dirtyHint && <div className="files-toast">{dirtyHint}</div>}
 
-      {/* 底部极简信息条：文件是谁、多大、以及唯一的动作入口 */}
-      {!editing && loaded && !missing && (
+      {/* 底部极简信息条：文件是谁、多大，以及唯一的动作入口 */}
+      {!editing && !chromeHidden && loaded && !missing && (
         <div className="fv-info">
           <div className="fv-info-text">
             <span className="fv-info-name">{currentPath}</span>
@@ -1039,6 +1137,18 @@ export function FileViewPage() {
             操作
           </button>
         </div>
+      )}
+
+      {/* 悬浮控件收起/展开：藏在右下角，不跟内容抢位置 */}
+      {!editing && loaded && !missing && (
+        <button
+          type="button"
+          className={`file-chrome-toggle ${chromeHidden ? 'is-hidden' : ''}`}
+          onClick={toggleChrome}
+          title={chromeHidden ? '显示悬浮控件' : '隐藏悬浮控件'}
+        >
+          {chromeHidden ? '显示控件' : '隐藏控件'}
+        </button>
       )}
 
       <input
@@ -1125,7 +1235,7 @@ export function FileViewPage() {
               </span>
             </div>
             <div className="sheet-grid">
-              {canPreview && (
+              {(canPreview || canDocPreview) && (
                 <button
                   type="button"
                   className="sheet-action"
@@ -1535,7 +1645,32 @@ export function FileViewPage() {
         <div className="file-view-body"><img className="file-view-image" src={imageData} alt={currentPath} /></div>
       )}
 
-      {loaded && !missing && !editing && !imageData && binaryNotice && (
+      {loaded && !missing && !editing && audioLoading && (
+        <div className="file-view-body">
+          <div className="files-loading"><i />正在加载音频…</div>
+        </div>
+      )}
+
+      {loaded && !missing && !editing && audioUrl && (
+        <div className="file-view-body file-view-audio">
+          <div className="file-view-audio-card">
+            <div className="file-view-audio-name">{currentPath}</div>
+            <audio
+              controls
+              src={audioUrl}
+              onError={() => {
+                setAudioUrl('');
+                setBinaryNotice('浏览器无法播放这个音频（SRC_NOT_SUPPORTED）。');
+              }}
+            />
+            <div className="file-view-audio-meta">
+              {formatFileSize(files.find(item => item.path === currentPath)?.size ?? 0)} · 音频预览
+            </div>
+          </div>
+        </div>
+      )}
+
+      {loaded && !missing && !editing && !imageData && !audioUrl && !audioLoading && binaryNotice && (
         <div className="file-view-body">
           <div className="files-empty">
             <b>这个文件不能按文本预览</b>
@@ -1545,7 +1680,17 @@ export function FileViewPage() {
         </div>
       )}
 
-      {loaded && !missing && !editing && !imageData && !binaryNotice && (!canPreview || mode === 'source') && (
+      {loaded && !missing && !editing && !imageData && !audioUrl && !audioLoading && !binaryNotice && canDocPreview && mode === 'preview' && (
+        <div className="file-view-body file-view-doc">
+          {isMarkdownDoc ? (
+            <div className="file-view-md" dangerouslySetInnerHTML={{ __html: renderMarkdown(text) }} />
+          ) : (
+            <div className="file-view-plain">{text}</div>
+          )}
+        </div>
+      )}
+
+      {loaded && !missing && !editing && !imageData && !audioUrl && !audioLoading && !binaryNotice && ((!canPreview && !canDocPreview) || mode === 'source') && (
         <div className="file-view-body"><pre>{text}</pre></div>
       )}
 
