@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  niko 挂件（v2.13.3）：4×2 横条
+  - updatePeriodMillis=0：不做周期刷新（动画在桌面自播放，重绘会重置动画）
+  - 动画资源为 animated webp（API 28+）；低版本显示静态帧
+-->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="250dp"
+    android:minHeight="110dp"
+    android:minResizeWidth="200dp"
+    android:minResizeHeight="90dp"
+    android:targetCellWidth="4"
+    android:targetCellHeight="2"
+    android:updatePeriodMillis="0"
+    android:initialLayout="@layout/widget_niko"
+    android:previewImage="@drawable/niko_widget_preview"
+    android:description="@string/widget_niko_desc"
+    android:resizeMode="horizontal|vertical"
+    android:widgetCategory="home_screen" />

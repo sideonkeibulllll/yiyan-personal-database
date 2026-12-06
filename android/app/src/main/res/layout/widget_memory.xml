@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  记忆卡片（标准版）
+  - 三层背景：widget_bg_default（默认不透明） / widget_bg_blend（透亮） / widget_bg_ultra（极致透明），
+    由 WidgetShared.applyWidgetBackground 按样式切 visibility（v2.15.0 / +ultra v2.15.1）
+  - 背景层均为空 TextView（RemoteViews 白名单控件不含裸 View）
+  - 文字统一带 WidgetTextShadow 投影（「极致透明」靠它保证可读；详细说明见 styles.xml）
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <TextView
+        android:id="@+id/widget_bg_default"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/widget_bg" />
+
+    <TextView
+        android:id="@+id/widget_bg_blend"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/widget_bg_blend"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/widget_bg_ultra"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/widget_bg_ultra"
+        android:visibility="gone" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:padding="18dp">
+
+        <TextView
+            style="@style/WidgetTextShadow"
+            android:id="@+id/widget_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:textSize="12sp"
+            android:textColor="#FAC775"
+            android:text="记忆库" />
+
+        <TextView
+            style="@style/WidgetTextShadow"
+            android:id="@+id/widget_body"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:layout_marginTop="6dp"
+            android:maxLines="3"
+            android:ellipsize="end"
+            android:lineSpacingMultiplier="1.25"
+            android:textSize="15sp"
+            android:textColor="#EF9F27"
+            android:text="轻触打开，收一封新的记忆来信" />
+
+        <TextView
+            style="@style/WidgetTextShadow"
+            android:id="@+id/widget_footer"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:maxLines="1"
+            android:textSize="11sp"
+            android:textColor="#BA7517"
+            android:text="记忆库 · 轻触打开" />
+    </LinearLayout>
+</FrameLayout>

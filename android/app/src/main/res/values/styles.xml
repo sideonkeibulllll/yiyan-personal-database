@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <!-- Base application theme. -->
+    <style name="AppTheme" parent="Theme.AppCompat.Light.DarkActionBar">
+        <!-- Customize your theme here. -->
+        <item name="colorPrimary">@color/colorPrimary</item>
+        <item name="colorPrimaryDark">@color/colorPrimaryDark</item>
+        <item name="colorAccent">@color/colorAccent</item>
+    </style>
+
+    <style name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="windowActionBar">false</item>
+        <item name="windowNoTitle">true</item>
+        <item name="android:background">@null</item>
+    </style>
+
+
+    <!--
+      启动主题（v2.4.3 优化）
+      原实现继承 Theme.SplashScreen，背景是 splash 图片，
+      图片加载/解码期间会先露出白色窗口底色 → 用户感知为「白闪」。
+      现在把 windowBackground 固定为与 App 主背景相同的深色，
+      并让 splash 图作为窗口装饰层，冷启动全程无白闪。
+    -->
+    <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
+        <item name="android:windowBackground">@color/appBackground</item>
+        <item name="android:background">@drawable/splash</item>
+        <!-- 冷启动期间不显示系统 ActionBar，避免顶部出现蓝色条 -->
+        <item name="windowActionBar">false</item>
+        <item name="windowNoTitle">true</item>
+    </style>
+
+    <!--
+      小组件文字投影（v2.15.1）
+      仅「极致透明」样式需要：背景几乎全透时，靠柔和的深色投影让暖橙文字在任何壁纸上都能看清。
+      对「默认」（不透明底）无影响、对「透亮」影响可忽略（深底上投影不可见）。
+      ⚠️ 投影只能写在 XML 里（TextView 的 shadow 无法经 RemoteViews 在运行时切换），
+         所以所有样式的文字都带这层投影 —— 这是刻意的，不是漏改。
+    -->
+    <style name="WidgetTextShadow">
+        <item name="android:shadowColor">#B3000000</item>
+        <item name="android:shadowDx">0</item>
+        <item name="android:shadowDy">1</item>
+        <item name="android:shadowRadius">4</item>
+    </style>
+
+    <!-- 周视图（v5.3.0）：一格 = 柱子 + 日号，七格等分 -->
+    <style name="WidgetWeekCell">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">match_parent</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:layout_marginStart">3dp</item>
+        <item name="android:layout_marginEnd">3dp</item>
+        <item name="android:orientation">vertical</item>
+        <item name="android:gravity">bottom|center_horizontal</item>
+    </style>
+
+    <style name="WidgetWeekBar">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">0dp</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:background">#33EF9F27</item>
+    </style>
+
+    <style name="WidgetWeekDay">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginTop">6dp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:textSize">10sp</item>
+        <item name="android:textColor">#BA7517</item>
+        <item name="android:text" />
+    </style>
+</resources>

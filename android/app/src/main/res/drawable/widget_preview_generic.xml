@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  通用示意图（v5.3.0）：给四个新组件在 API 31 以下当预览图。
+  API 31+ 会用各自的 previewLayout 显示真实布局，这张只在老系统上兜底。
+-->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#402407" />
+            <corners android:radius="22dp" />
+            <stroke
+                android:width="1dp"
+                android:color="#5F431A" />
+        </shape>
+    </item>
+    <item
+        android:left="18dp"
+        android:top="20dp"
+        android:right="70dp"
+        android:bottom="72dp">
+        <shape android:shape="rectangle">
+            <solid android:color="#FAC775" />
+            <corners android:radius="3dp" />
+        </shape>
+    </item>
+    <item
+        android:left="18dp"
+        android:top="42dp"
+        android:right="44dp"
+        android:bottom="54dp">
+        <shape android:shape="rectangle">
+            <solid android:color="#EF9F27" />
+            <corners android:radius="2dp" />
+        </shape>
+    </item>
+    <item
+        android:left="18dp"
+        android:top="56dp"
+        android:right="60dp"
+        android:bottom="40dp">
+        <shape android:shape="rectangle">
+            <solid android:color="#8AEF9F27" />
+            <corners android:radius="2dp" />
+        </shape>
+    </item>
+</layer-list>

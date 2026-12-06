@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  时钟小组件 · 选择器预览图（v2.16.0）：深棕圆角底 + 金色「00 : 00」示意
+  （矢量绘制，避免为预览图额外打包位图）
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="140dp"
+    android:height="110dp"
+    android:viewportWidth="140"
+    android:viewportHeight="110">
+
+    <!-- 圆角底（与 widget_bg 同色） -->
+    <path
+        android:fillColor="#402407"
+        android:strokeColor="#5F431A"
+        android:strokeWidth="1"
+        android:pathData="M18,0 h104 a18,18 0 0 1 18,18 v74 a18,18 0 0 1 -18,18 h-104 a18,18 0 0 1 -18,-18 v-74 a18,18 0 0 1 18,-18 z" />
+
+    <!-- 左侧两位数字 -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#FAC775"
+        android:strokeWidth="3"
+        android:pathData="M32,38 h2 a8,8 0 0 1 8,8 v18 a8,8 0 0 1 -8,8 h-2 a8,8 0 0 1 -8,-8 v-18 a8,8 0 0 1 8,-8 z" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#FAC775"
+        android:strokeWidth="3"
+        android:pathData="M54,38 h2 a8,8 0 0 1 8,8 v18 a8,8 0 0 1 -8,8 h-2 a8,8 0 0 1 -8,-8 v-18 a8,8 0 0 1 8,-8 z" />
+
+    <!-- 冒号 -->
+    <path
+        android:fillColor="#FAC775"
+        android:pathData="M67,47 a3,3 0 1 0 6,0 a3,3 0 1 0 -6,0 z" />
+    <path
+        android:fillColor="#FAC775"
+        android:pathData="M67,63 a3,3 0 1 0 6,0 a3,3 0 1 0 -6,0 z" />
+
+    <!-- 右侧两位数字 -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#FAC775"
+        android:strokeWidth="3"
+        android:pathData="M84,38 h2 a8,8 0 0 1 8,8 v18 a8,8 0 0 1 -8,8 h-2 a8,8 0 0 1 -8,-8 v-18 a8,8 0 0 1 8,-8 z" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#FAC775"
+        android:strokeWidth="3"
+        android:pathData="M106,38 h2 a8,8 0 0 1 8,8 v18 a8,8 0 0 1 -8,8 h-2 a8,8 0 0 1 -8,-8 v-18 a8,8 0 0 1 8,-8 z" />
+</vector>

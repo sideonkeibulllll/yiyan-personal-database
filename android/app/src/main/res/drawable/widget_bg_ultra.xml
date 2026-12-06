@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  「极致透明」小组件背景（v2.15.1）
+  - 几乎全透：仅 10% 深色薄纱，最大程度露出壁纸
+  - 极淡白描边：给"没有底"留一条若有若无的边界，避免看起来像坏掉
+  - 清晰度靠 TextView 的深色投影兜底（styles.xml 的 WidgetTextShadow）
+  ⚠️ 真·背景虚化（毛玻璃）系统不支持，这是能做的最大透明度。
+     薄纱浓度可就地微调：solid color 的 alpha 通道（当前 1A ≈ 10%）。
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#1A0A0501" />
+    <corners android:radius="22dp" />
+    <stroke
+        android:width="1dp"
+        android:color="#26FFFFFF" />
+</shape>

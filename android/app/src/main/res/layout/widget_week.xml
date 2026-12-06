@@ -1,0 +1,114 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  周视图（v5.3.0，4×2）
+  - 七根柱子：高度固定、颜色深浅按当天记录条数（setBackgroundColor 染色，直角是柱状图本来的样子）
+  - 柱下是日号，今天那一格用主色
+  - 三层背景同其它组件；文字颜色由 WidgetShared.readTheme 覆盖
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <TextView
+        android:id="@+id/widget_bg_default"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/widget_bg" />
+
+    <TextView
+        android:id="@+id/widget_bg_blend"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/widget_bg_blend"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/widget_bg_ultra"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/widget_bg_ultra"
+        android:visibility="gone" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:padding="18dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <TextView
+                style="@style/WidgetTextShadow"
+                android:id="@+id/week_title"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:maxLines="1"
+                android:textSize="15sp"
+                android:fontFamily="sans-serif-medium"
+                android:textColor="#FAC775"
+                android:text="这一周" />
+
+            <TextView
+                style="@style/WidgetTextShadow"
+                android:id="@+id/week_meta"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:gravity="end"
+                android:maxLines="1"
+                android:textSize="11sp"
+                android:textColor="#BA7517"
+                android:text="" />
+        </LinearLayout>
+
+        <!-- 七格：柱子 + 日号 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:layout_marginTop="10dp"
+            android:orientation="horizontal"
+            android:baselineAligned="false">
+
+            <LinearLayout style="@style/WidgetWeekCell">
+                <TextView android:id="@+id/week_bar_0" style="@style/WidgetWeekBar" />
+                <TextView android:id="@+id/week_day_0" style="@style/WidgetWeekDay" />
+            </LinearLayout>
+
+            <LinearLayout style="@style/WidgetWeekCell">
+                <TextView android:id="@+id/week_bar_1" style="@style/WidgetWeekBar" />
+                <TextView android:id="@+id/week_day_1" style="@style/WidgetWeekDay" />
+            </LinearLayout>
+
+            <LinearLayout style="@style/WidgetWeekCell">
+                <TextView android:id="@+id/week_bar_2" style="@style/WidgetWeekBar" />
+                <TextView android:id="@+id/week_day_2" style="@style/WidgetWeekDay" />
+            </LinearLayout>
+
+            <LinearLayout style="@style/WidgetWeekCell">
+                <TextView android:id="@+id/week_bar_3" style="@style/WidgetWeekBar" />
+                <TextView android:id="@+id/week_day_3" style="@style/WidgetWeekDay" />
+            </LinearLayout>
+
+            <LinearLayout style="@style/WidgetWeekCell">
+                <TextView android:id="@+id/week_bar_4" style="@style/WidgetWeekBar" />
+                <TextView android:id="@+id/week_day_4" style="@style/WidgetWeekDay" />
+            </LinearLayout>
+
+            <LinearLayout style="@style/WidgetWeekCell">
+                <TextView android:id="@+id/week_bar_5" style="@style/WidgetWeekBar" />
+                <TextView android:id="@+id/week_day_5" style="@style/WidgetWeekDay" />
+            </LinearLayout>
+
+            <LinearLayout style="@style/WidgetWeekCell">
+                <TextView android:id="@+id/week_bar_6" style="@style/WidgetWeekBar" />
+                <TextView android:id="@+id/week_day_6" style="@style/WidgetWeekDay" />
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

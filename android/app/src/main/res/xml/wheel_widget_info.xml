@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  转盘小组件（v2.14.0）：默认宽 1 高 2 竖条；最小宽 1 高 1；
+  拖动可自由调整（双向自适应 —— 竖条 / 方形 / 横条都可用）。
+  - updatePeriodMillis=0：不做周期刷新（盘序由 App 侧同步驱动）
+-->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="70dp"
+    android:minHeight="110dp"
+    android:minResizeWidth="70dp"
+    android:minResizeHeight="50dp"
+    android:targetCellWidth="1"
+    android:targetCellHeight="2"
+    android:updatePeriodMillis="0"
+    android:initialLayout="@layout/widget_wheel"
+    android:previewImage="@drawable/wheel_widget_preview"
+    android:description="@string/widget_wheel_desc"
+    android:resizeMode="horizontal|vertical"
+    android:widgetCategory="home_screen" />

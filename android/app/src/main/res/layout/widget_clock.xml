@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  时钟小组件（v2.16.0）：默认宽 1 高 2（最小宽 1 高 1，任意尺寸自适应）
+  - 仅显示时间 HH : mm : ss（强制 24 小时制，含秒）
+  - 由 TextClock 随系统每秒自更新 —— 无需 App 常驻，也不做周期刷新
+  - 字号由 ClockWidget 按实际宽度离屏测量后显式设置（不依赖 launcher autoSize）
+  - 三层背景 widget_bg_default / widget_bg_blend / widget_bg_ultra（v2.15.1，见 widget_memory.xml 说明）
+  - 文字带 WidgetTextShadow 投影（详细说明见 styles.xml）
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/clock_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <TextView
+        android:id="@+id/widget_bg_default"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/widget_bg" />
+
+    <TextView
+        android:id="@+id/widget_bg_blend"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/widget_bg_blend"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/widget_bg_ultra"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/widget_bg_ultra"
+        android:visibility="gone" />
+
+    <TextClock
+        style="@style/WidgetTextShadow"
+        android:id="@+id/clock_time"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:gravity="center"
+        android:format12Hour="HH : mm : ss"
+        android:format24Hour="HH : mm : ss"
+        android:singleLine="true"
+        android:maxLines="1"
+        android:paddingStart="6dp"
+        android:paddingEnd="6dp"
+        android:textColor="#FAC775"
+        android:textSize="24sp" />
+</FrameLayout>

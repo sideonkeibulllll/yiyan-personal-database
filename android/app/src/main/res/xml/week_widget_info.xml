@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  周视图（v5.3.0，4×2）
+  - 七根柱子，颜色深浅 = 当天记录条数；今天那格的日号用主色
+  - 默认 4×2，最小可缩到 2×1（柱子会跟着压扁）
+-->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="180dp"
+    android:minHeight="70dp"
+    android:minResizeWidth="110dp"
+    android:minResizeHeight="70dp"
+    android:targetCellWidth="4"
+    android:targetCellHeight="2"
+    android:updatePeriodMillis="0"
+    android:initialLayout="@layout/widget_week"
+    android:previewImage="@drawable/widget_preview_generic"
+    android:previewLayout="@layout/widget_week"
+    android:description="@string/widget_week_desc"
+    android:resizeMode="horizontal|vertical"
+    android:widgetCategory="home_screen" />

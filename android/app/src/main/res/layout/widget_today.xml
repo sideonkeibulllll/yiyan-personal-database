@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  今日（v5.3.0，2×2）
+  - 左侧大日期 + 周几；右侧今天的两行状态（记了几条 / 还有几件待办）
+  - 底部一句正在挂心的事（没有就是一句安心的空态）
+  - 三层背景与其它组件一致：default / blend / ultra，由 WidgetShared.applyWidgetBackground 切换
+  - 所有文字颜色在渲染时被 WidgetShared.readTheme 的结果覆盖（layout 里的是兜底默认值）
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <TextView
+        android:id="@+id/widget_bg_default"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/widget_bg" />
+
+    <TextView
+        android:id="@+id/widget_bg_blend"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/widget_bg_blend"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/widget_bg_ultra"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/widget_bg_ultra"
+        android:visibility="gone" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:padding="18dp">
+
+        <!-- 日期：大数字 + 周几，同一基线 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:baselineAligned="true">
+
+            <TextView
+                style="@style/WidgetTextShadow"
+                android:id="@+id/today_date"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:maxLines="1"
+                android:textSize="26sp"
+                android:fontFamily="sans-serif-medium"
+                android:letterSpacing="-0.03"
+                android:textColor="#FAC775"
+                android:text="12/5" />
+
+            <TextView
+                style="@style/WidgetTextShadow"
+                android:id="@+id/today_weekday"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:maxLines="1"
+                android:textSize="12sp"
+                android:textColor="#BA7517"
+                android:text="周五" />
+        </LinearLayout>
+
+        <!-- 今天的两行状态 -->
+        <TextView
+            style="@style/WidgetTextShadow"
+            android:id="@+id/today_entries"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:textSize="14sp"
+            android:textColor="#EF9F27"
+            android:text="今天还没记" />
+
+        <TextView
+            style="@style/WidgetTextShadow"
+            android:id="@+id/today_todos"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:textSize="14sp"
+            android:textColor="#EF9F27"
+            android:text="今天没有待办" />
+
+        <!-- 分隔线 -->
+        <TextView
+            android:id="@+id/today_divider"
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginTop="10dp"
+            android:background="#33EF9F27" />
+
+        <!-- 挂心的事（占剩余高度，最多 2 行） -->
+        <TextView
+            style="@style/WidgetTextShadow"
+            android:id="@+id/today_worry"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:layout_marginTop="8dp"
+            android:maxLines="2"
+            android:ellipsize="end"
+            android:lineSpacingMultiplier="1.2"
+            android:textSize="12sp"
+            android:textColor="#BA7517"
+            android:text="" />
+    </LinearLayout>
+</FrameLayout>

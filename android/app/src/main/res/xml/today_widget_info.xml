@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  今日（v5.3.0，2×2）
+  - 大日期 + 周几 + 两行状态 + 一句挂心的事
+  - 数据来自概览快照；跨天显示「打开应用看今天」，绝不把昨天的数字挂到今天
+  - previewLayout 需要 API 31+；低版本回落 previewImage（通用示意图）
+-->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="110dp"
+    android:minHeight="110dp"
+    android:minResizeWidth="110dp"
+    android:minResizeHeight="110dp"
+    android:targetCellWidth="2"
+    android:targetCellHeight="2"
+    android:updatePeriodMillis="0"
+    android:initialLayout="@layout/widget_today"
+    android:previewImage="@drawable/widget_preview_generic"
+    android:previewLayout="@layout/widget_today"
+    android:description="@string/widget_today_desc"
+    android:resizeMode="horizontal|vertical"
+    android:widgetCategory="home_screen" />

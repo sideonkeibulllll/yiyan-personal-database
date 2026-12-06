@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  快速记录（v5.3.0，1×1）
+  一个加号，点一下进输入页。没有数据依赖，只跟着主题换色。
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <TextView
+        android:id="@+id/widget_bg_default"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/widget_bg" />
+
+    <TextView
+        android:id="@+id/widget_bg_blend"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/widget_bg_blend"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/widget_bg_ultra"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/widget_bg_ultra"
+        android:visibility="gone" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:gravity="center"
+        android:orientation="vertical">
+
+        <TextView
+            style="@style/WidgetTextShadow"
+            android:id="@+id/capture_plus"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:maxLines="1"
+            android:textSize="26sp"
+            android:fontFamily="sans-serif-light"
+            android:textColor="#FAC775"
+            android:text="+" />
+
+        <TextView
+            style="@style/WidgetTextShadow"
+            android:id="@+id/capture_label"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:maxLines="1"
+            android:textSize="10sp"
+            android:textColor="#BA7517"
+            android:text="记一条" />
+    </LinearLayout>
+</FrameLayout>

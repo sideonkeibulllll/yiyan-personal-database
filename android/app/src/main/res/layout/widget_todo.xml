@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  待办橱窗（v2.13.3）：三视图 + 右下角双 chip + 小列表文本流直铺
+  - v2.13.3：双 chip 从右上角移到右下角，hero 聚焦区独占整行宽度
+  - 右下角双 chip：视图名（今天/有期/无期，点击循环切换）· 聚焦（点击轮换放大项）
+  - 小列表为单 TextView（5 条标题换行拼接），行数与内容由 WidgetShared 动态计算
+  - 紧凑模式（约 1 格高，组件最小 2×1）：小列表与分隔线自动隐藏，仅保留 hero + 按钮
+    （v2.16.0：分隔线一并隐藏 —— 之前只藏小列表，1 格高时分隔线仍占位把右下角按钮挤出）
+  - 三层背景 widget_bg_default / widget_bg_blend / widget_bg_ultra（v2.15.1，见 widget_memory.xml 说明）
+  - 文字统一带 WidgetTextShadow 投影（详细说明见 styles.xml）
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <TextView
+        android:id="@+id/widget_bg_default"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/widget_bg" />
+
+    <TextView
+        android:id="@+id/widget_bg_blend"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/widget_bg_blend"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/widget_bg_ultra"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/widget_bg_ultra"
+        android:visibility="gone" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:padding="18dp">
+
+        <!-- hero 聚焦区（独占整行宽度） -->
+        <TextView
+            style="@style/WidgetTextShadow"
+            android:id="@+id/todo_hero_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:maxLines="2"
+            android:ellipsize="end"
+            android:textSize="16sp"
+            android:textColor="#FAC775"
+            android:text="待办清单" />
+
+        <TextView
+            style="@style/WidgetTextShadow"
+            android:id="@+id/todo_hero_meta"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:textSize="12sp"
+            android:textColor="#BA7517"
+            android:text="今天处理" />
+
+        <!-- 分隔线（紧凑模式 1 格高时会隐藏 —— 否则会挤掉右下角按钮） -->
+        <TextView
+            android:id="@+id/todo_divider"
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginTop="10dp"
+            android:layout_marginBottom="8dp"
+            android:background="#33EF9F27" />
+
+        <!--
+          小列表：文本流直铺（最多 5 条标题换行拼接）
+          maxLines 由 WidgetShared 按实际高度动态覆盖（此处 24 仅为兜底默认值）
+          紧凑模式（约 1 格高）下会被隐藏（View.GONE）
+        -->
+        <TextView
+            style="@style/WidgetTextShadow"
+            android:id="@+id/todo_list_text"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:maxLines="24"
+            android:ellipsize="end"
+            android:textSize="13sp"
+            android:textColor="#EF9F27"
+            android:text="" />
+
+        <!-- 右下角双 chip（v2.13.3 从右上角移来，不再挤占 hero 宽度） -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:gravity="end"
+            android:orientation="horizontal">
+
+            <TextView
+                style="@style/WidgetTextShadow"
+                android:id="@+id/todo_chip_view"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/widget_chip_bg"
+                android:paddingStart="9dp"
+                android:paddingEnd="9dp"
+                android:paddingTop="3dp"
+                android:paddingBottom="3dp"
+                android:textSize="11sp"
+                android:textColor="#FAC775"
+                android:text="今天" />
+
+            <TextView
+                style="@style/WidgetTextShadow"
+                android:id="@+id/todo_chip_focus"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/widget_chip_bg"
+                android:paddingStart="9dp"
+                android:paddingEnd="9dp"
+                android:paddingTop="3dp"
+                android:paddingBottom="3dp"
+                android:textSize="11sp"
+                android:textColor="#FAC775"
+                android:text="聚焦" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

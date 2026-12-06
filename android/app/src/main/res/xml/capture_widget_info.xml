@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  快速记录（v5.3.0，1×1）
+  - 桌面最贵的一格，只放一个动作：记一条
+  - 点击走深链 capture，打开后直接聚焦输入框
+-->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="50dp"
+    android:minHeight="50dp"
+    android:targetCellWidth="1"
+    android:targetCellHeight="1"
+    android:updatePeriodMillis="0"
+    android:initialLayout="@layout/widget_capture"
+    android:previewImage="@drawable/widget_preview_generic"
+    android:previewLayout="@layout/widget_capture"
+    android:description="@string/widget_capture_desc"
+    android:resizeMode="none"
+    android:widgetCategory="home_screen" />

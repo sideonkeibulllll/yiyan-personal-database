@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  时钟小组件（v2.16.0）：默认宽 1 高 2（与转盘同高）；最小宽 1 高 1；
+  拖动可自由调整（双向自适应 —— 竖条 / 方形 / 横条都可用）。
+  - updatePeriodMillis=0：不做周期刷新（时间由 TextClock 每分钟自更新）
+-->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="70dp"
+    android:minHeight="110dp"
+    android:minResizeWidth="70dp"
+    android:minResizeHeight="50dp"
+    android:targetCellWidth="1"
+    android:targetCellHeight="2"
+    android:updatePeriodMillis="0"
+    android:initialLayout="@layout/widget_clock"
+    android:previewImage="@drawable/clock_widget_preview"
+    android:description="@string/widget_clock_desc"
+    android:resizeMode="horizontal|vertical"
+    android:widgetCategory="home_screen" />

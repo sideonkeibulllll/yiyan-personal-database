@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<animated-image xmlns:android="http://schemas.android.com/apk/res/android"
+    android:src="@drawable/niko_webp_wall_right"
+    android:autoStart="true" />

@@ -9,8 +9,8 @@ release/
 *.tsbuildinfo
 
 # Android
-android/
-!android/.gitkeep
+# 自 2026-12-06 起纳入版本管理：build/ .gradle/ capacitor-cordova-android-plugins
+# 与 app/src/main/assets/public 等生成物由 android/.gitignore 过滤，仅源码与配置入库
 
 # IDE
 .vscode/

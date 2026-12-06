@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  转盘小组件（v2.14.0）：宽 1 高 2 竖条（最小宽 1 高 1，任意尺寸自适应）
+  - 顶部：盘名（左，单行）+ 小红点（右；仅「转动后移除选项」模式可见）
+  - 中部：结果区（大字，跳字时白色，定格后金色）——占满剩余空间，垂直居中
+  - 底部：「换」「转动」两个文字按钮（等分）
+  - 三层背景 widget_bg_default / widget_bg_blend / widget_bg_ultra（v2.15.1，见 widget_memory.xml 说明）
+  - 文字统一带 WidgetTextShadow 投影（详细说明见 styles.xml）
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/wheel_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <TextView
+        android:id="@+id/widget_bg_default"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/widget_bg" />
+
+    <TextView
+        android:id="@+id/widget_bg_blend"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/widget_bg_blend"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/widget_bg_ultra"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/widget_bg_ultra"
+        android:visibility="gone" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:padding="8dp">
+
+        <!-- 顶部：盘名 + 小红点 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <TextView
+                style="@style/WidgetTextShadow"
+                android:id="@+id/wheel_name"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:maxLines="1"
+                android:ellipsize="end"
+                android:textSize="11sp"
+                android:textColor="#C9A66B"
+                android:text="转盘" />
+
+            <!-- 空 TextView 替代裸 View：RemoteViews 控件白名单不含 View，
+                 裸 View 会让 launcher inflate 失败 → 「载入窗口小部件时出现问题」
+                 （同 widget_todo.xml 分隔线的做法） -->
+            <TextView
+                android:id="@+id/wheel_dot"
+                android:layout_width="6dp"
+                android:layout_height="6dp"
+                android:layout_marginStart="4dp"
+                android:background="@drawable/wheel_dot_bg"
+                android:visibility="gone" />
+        </LinearLayout>
+
+        <!-- 中部：结果区（占满剩余空间，垂直居中） -->
+        <TextView
+            style="@style/WidgetTextShadow"
+            android:id="@+id/wheel_result"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:maxLines="2"
+            android:ellipsize="end"
+            android:textSize="20sp"
+            android:textStyle="bold"
+            android:textColor="#FFFFFF"
+            android:text="?" />
+
+        <!-- 底部：两个文字按钮 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <TextView
+                style="@style/WidgetTextShadow"
+                android:id="@+id/wheel_btn_swap"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginEnd="4dp"
+                android:gravity="center"
+                android:background="@drawable/widget_chip_bg"
+                android:paddingTop="5dp"
+                android:paddingBottom="5dp"
+                android:textSize="12sp"
+                android:textColor="#FAC775"
+                android:text="换" />
+
+            <TextView
+                style="@style/WidgetTextShadow"
+                android:id="@+id/wheel_btn_spin"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginStart="4dp"
+                android:gravity="center"
+                android:background="@drawable/widget_chip_bg"
+                android:paddingTop="5dp"
+                android:paddingBottom="5dp"
+                android:textSize="12sp"
+                android:textColor="#FAC775"
+                android:text="转动" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

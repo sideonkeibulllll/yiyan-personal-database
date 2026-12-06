@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  「透亮」小组件背景（v2.15.0）
+  - 半透明深暖底（alpha 0xB0 ≈ 69%）：让壁纸轻轻透出来，但压暗到足以看清暖橙文字
+  - 极轻白色描边：给"一片透明"一个柔和的边界，看起来是有意为之
+  - 圆角与默认背景一致（18dp），切换样式时形状不变
+  ⚠️ 真·背景虚化（毛玻璃）系统不支持，这里是「半透明融合」的视觉近似。
+     透明度可就地微调：solid color 的 alpha 通道（当前 B0）。
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#B0140A03" />
+    <corners android:radius="22dp" />
+    <stroke
+        android:width="1dp"
+        android:color="#38FFFFFF" />
+</shape>

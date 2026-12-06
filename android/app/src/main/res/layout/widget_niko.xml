@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  niko 挂件（v2.13.3）：4×2 横条，一只挂在绳子上的 niko
+  - 动画层：ImageView 显示预渲染动画（AnimatedImageDrawable，API 28+；
+    低版本由 drawable/niko_anim_*.xml 静态图兜底）
+  - 右上角双按钮：状态切换 chip（摆动/静看/吸左/吸右）；
+    「戳一下」chip 仅在静看时可见（轮流触发暴击/眩晕）
+  - 点 niko 主体打开记忆库
+  - 三层背景 widget_bg_default / widget_bg_blend / widget_bg_ultra（v2.15.1，见 widget_memory.xml 说明）
+  - chip 文字带 WidgetTextShadow 投影（详细说明见 styles.xml）
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/niko_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <TextView
+        android:id="@+id/widget_bg_default"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/widget_bg" />
+
+    <TextView
+        android:id="@+id/widget_bg_blend"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/widget_bg_blend"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/widget_bg_ultra"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/widget_bg_ultra"
+        android:visibility="gone" />
+
+    <!-- v2.16.0：可选的底层时钟 —— 设置里开「显示时钟」才出现；
+         置于 niko 图层之下（FrameLayout 先绘后叠 → niko 在前、时钟在后），
+         放大且居中，时间 HH : mm : ss（强制 24 小时制），由 TextClock 自更新；
+         含秒 → TextClock 每秒自跳 -->
+    <TextClock
+        style="@style/WidgetTextShadow"
+        android:id="@+id/niko_clock"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:gravity="center"
+        android:format12Hour="HH : mm : ss"
+        android:format24Hour="HH : mm : ss"
+        android:singleLine="true"
+        android:maxLines="1"
+        android:textColor="#FAC775"
+        android:textSize="40sp"
+        android:autoSizeTextType="uniform"
+        android:autoSizeMinTextSize="16sp"
+        android:autoSizeMaxTextSize="72sp"
+        android:autoSizeStepGranularity="2sp"
+        android:visibility="gone" />
+
+    <ImageView
+        android:id="@+id/niko_img"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_gravity="center"
+        android:scaleType="fitCenter"
+        android:src="@drawable/niko_anim_swing"
+        android:contentDescription="niko" />
+
+    <!-- 右上角按钮组 -->
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="8dp"
+        android:layout_marginEnd="8dp"
+        android:orientation="horizontal">
+
+        <TextView
+            style="@style/WidgetTextShadow"
+            android:id="@+id/niko_chip_state"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/widget_chip_bg"
+            android:paddingStart="9dp"
+            android:paddingEnd="9dp"
+            android:paddingTop="3dp"
+            android:paddingBottom="3dp"
+            android:textSize="11sp"
+            android:textColor="#FAC775"
+            android:text="摆动" />
+
+        <TextView
+            style="@style/WidgetTextShadow"
+            android:id="@+id/niko_chip_poke"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/widget_chip_bg"
+            android:paddingStart="9dp"
+            android:paddingEnd="9dp"
+            android:paddingTop="3dp"
+            android:paddingBottom="3dp"
+            android:textSize="11sp"
+            android:textColor="#FAC775"
+            android:text="戳一下"
+            android:visibility="gone" />
+    </LinearLayout>
+</FrameLayout>

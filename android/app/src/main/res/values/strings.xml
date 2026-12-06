@@ -1,0 +1,35 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">记忆库</string>
+    <string name="title_activity_main">记忆库</string>
+    <string name="package_name">com.yiyan.memorydb</string>
+    <string name="custom_url_scheme">com.yiyan.memorydb</string>
+
+    <!-- 桌面橱窗（v2.13.0）：小组件选择器中显示的名字 -->
+    <string name="widget_memory_label">记忆卡片</string>
+    <string name="widget_memory_refresh_label">记忆卡片 · 换一张</string>
+    <string name="widget_memory_desc">一张安静的记忆卡片，每天自己换</string>
+    <string name="widget_memory_refresh_desc">记忆卡片 + 「换一张」按钮，想换就换</string>
+    <!-- 待办橱窗（v2.13.1） -->
+    <string name="widget_todo_label">待办清单</string>
+    <string name="widget_todo_desc">今天的待办，一眼看完（1 重点 + 5 条）</string>
+    <!-- niko 挂件（v2.13.3） -->
+    <string name="widget_niko_label">niko 挂件</string>
+    <string name="widget_niko_desc">一只挂在绳子上的小 niko，会自己轻轻摆动</string>
+    <!-- 转盘组件（v2.14.0） -->
+    <string name="widget_wheel_label">决定转盘</string>
+    <string name="widget_wheel_desc">想让转盘做决定？点一下「转动」就好</string>
+    <!-- 时钟组件（v2.16.0） -->
+    <string name="widget_clock_label">时钟</string>
+    <string name="widget_clock_desc">一个安静的数字时钟（HH : mm）</string>
+
+    <!-- v5.3.0：四个新组件 -->
+    <string name="widget_today_label">今日</string>
+    <string name="widget_today_desc">今天记了几条、还剩几件待办，一眼看完</string>
+    <string name="widget_week_label">这一周</string>
+    <string name="widget_week_desc">七根柱子，看这一周有没有断</string>
+    <string name="widget_worry_label">怕了么</string>
+    <string name="widget_worry_desc">正在心里的那件事，点一下接着聊</string>
+    <string name="widget_capture_label">记一条</string>
+    <string name="widget_capture_desc">点一下直接开始写</string>
+</resources>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 待办橱窗 · 右上角双 chip 背景（v2.13.2） -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#33EF9F27" />
+    <corners android:radius="9dp" />
+</shape>

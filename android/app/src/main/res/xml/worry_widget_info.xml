@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  怕了么（v5.3.0，2×2）
+  - 把「正在心里的那件事」摆到桌面，点一下接着聊
+  - 没有进行中的担心时显示一句安心的空态
+-->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="110dp"
+    android:minHeight="110dp"
+    android:minResizeWidth="110dp"
+    android:minResizeHeight="110dp"
+    android:targetCellWidth="2"
+    android:targetCellHeight="2"
+    android:updatePeriodMillis="0"
+    android:initialLayout="@layout/widget_worry"
+    android:previewImage="@drawable/widget_preview_generic"
+    android:previewLayout="@layout/widget_worry"
+    android:description="@string/widget_worry_desc"
+    android:resizeMode="horizontal|vertical"
+    android:widgetCategory="home_screen" />
