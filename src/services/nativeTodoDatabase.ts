@@ -235,7 +235,12 @@ class NativeTodoDatabaseService implements ITodoDatabaseService {
     if (!this.db) throw new Error('Database not initialized');
     const result = await this.db.query('SELECT * FROM todos WHERE id = ?', [id]);
     if (!result.values || result.values.length === 0) return null;
-    return await this.rowToTodo(result.values[0]);
+    const tagResult = await this.db.query(
+      'SELECT tag_id FROM todo_tag_relations WHERE todo_id = ?',
+      [id]
+    );
+    const tagIds = (tagResult.values || []).map(r => r.tag_id as string);
+    return this.rowToTodo(result.values[0], tagIds);
   }
 
   async updateTodo(id: string, updates: Partial<Todo>): Promise<void> {
@@ -295,7 +300,7 @@ class NativeTodoDatabaseService implements ITodoDatabaseService {
     const todos: Todo[] = [];
     if (result.values) {
       for (const row of result.values) {
-        todos.push(await this.rowToTodo(row, tagMap.get(row.id as string) || []));
+        todos.push(this.rowToTodo(row, tagMap.get(row.id as string) || []));
       }
     }
     return todos;
@@ -311,7 +316,7 @@ class NativeTodoDatabaseService implements ITodoDatabaseService {
     const todos: Todo[] = [];
     if (result.values) {
       for (const row of result.values) {
-        todos.push(await this.rowToTodo(row, tagMap.get(row.id as string) || []));
+        todos.push(this.rowToTodo(row, tagMap.get(row.id as string) || []));
       }
     }
     return todos;
@@ -326,7 +331,7 @@ class NativeTodoDatabaseService implements ITodoDatabaseService {
     const todos: Todo[] = [];
     if (result.values) {
       for (const row of result.values) {
-        todos.push(await this.rowToTodo(row, tagMap.get(row.id as string) || []));
+        todos.push(this.rowToTodo(row, tagMap.get(row.id as string) || []));
       }
     }
     return todos;
@@ -348,7 +353,7 @@ class NativeTodoDatabaseService implements ITodoDatabaseService {
     const todos: Todo[] = [];
     if (result.values) {
       for (const row of result.values) {
-        todos.push(await this.rowToTodo(row, tagMap.get(row.id as string) || []));
+        todos.push(this.rowToTodo(row, tagMap.get(row.id as string) || []));
       }
     }
     return todos;
@@ -386,7 +391,7 @@ class NativeTodoDatabaseService implements ITodoDatabaseService {
     const todos: Todo[] = [];
     if (result.values) {
       for (const row of result.values) {
-        todos.push(await this.rowToTodo(row, tagMap.get(row.id as string) || []));
+        todos.push(this.rowToTodo(row, tagMap.get(row.id as string) || []));
       }
     }
     // 相关度排序（有搜索词时）：位置 / 次数 / 字段权重 + 新鲜度微调
@@ -677,19 +682,9 @@ class NativeTodoDatabaseService implements ITodoDatabaseService {
     return map;
   }
 
-  private async rowToTodo(row: Record<string, unknown>, presetTagIds?: string[]): Promise<Todo> {
-    let tagIds: string[] | undefined;
-    if (presetTagIds) {
-      tagIds = presetTagIds.length > 0 ? presetTagIds : undefined;
-    } else if (this.db) {
-      const tagResult = await this.db.query(
-        'SELECT tag_id FROM todo_tag_relations WHERE todo_id = ?',
-        [row.id as string]
-      );
-      if (tagResult.values && tagResult.values.length > 0) {
-        tagIds = tagResult.values.map(r => r.tag_id as string);
-      }
-    }
+  /** 行 → Todo（同步；标签由调用方批量查好传进来，避免逐行跨桥） */
+  private rowToTodo(row: Record<string, unknown>, presetTagIds: string[]): Todo {
+    const tagIds = presetTagIds.length > 0 ? presetTagIds : undefined;
 
     return {
       id: row.id as string,

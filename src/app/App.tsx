@@ -299,25 +299,43 @@ export function App() {
 
         // 重量数据与维护任务全部移出关键路径
         // v2.4.3：entries 走「渐进式加载」——先拿最近 50 条让页面立刻有内容，
-        //         剩余全量在后台静默补齐；todos 全量并行。
-        Promise.all([loadEntriesProgressive(50), loadAllTodos()])
-          .catch(e => console.warn('后台数据加载失败:', e))
-          .then(() => {
-            // v2.12.0: 数据就绪后，延迟补缺续排「记忆来信」
-            scheduleNotifyRefresh();
-            // v2.13.0: 同步「桌面橱窗」展示计划
-            scheduleWidgetSync();
-            // v2.13.2: 待办变动即刻同步（订阅 todoStore，防抖推送）
-            initTodoAutoSyncSafe();
-            // v2.14.0: 转盘小组件盘序同步 + 消费原生转动结果
-            scheduleWheelWidgetSync();
-            // v3.5.0: 后台维护任务挪到数据加载完成后执行，避免「每日维护」的
-            // refreshAllTodos 与 loadAllTodos 竞态（旧数据覆盖自动完成结果）
-            if (!backgroundTasksStarted) {
-              backgroundTasksStarted = true;
-              void runBackgroundTasks();
-            }
-          });
+        //         剩余全量在后台静默补齐。
+        // v6.1.0：todos 是另一张表、不参与首屏渲染，挪到空闲帧再拉，
+        //         不再和 entries 抢同一条跨桥通道。
+        const entriesReady = loadEntriesProgressive(50)
+          .catch(e => console.warn('条目加载失败:', e));
+
+        entriesReady.then(() => {
+          // v2.12.0: 数据就绪后，延迟补缺续排「记忆来信」
+          scheduleNotifyRefresh();
+          // v2.13.0: 同步「桌面橱窗」展示计划
+          scheduleWidgetSync();
+          // v2.13.2: 待办变动即刻同步（订阅 todoStore，防抖推送）
+          initTodoAutoSyncSafe();
+          // v2.14.0: 转盘小组件盘序同步 + 消费原生转动结果
+          scheduleWheelWidgetSync();
+        });
+
+        // 待办空闲加载；加载完成后再跑后台维护 —— v3.5.0：避免「每日维护」的
+        // refreshAllTodos 与 loadAllTodos 竞态（旧数据覆盖自动完成结果）
+        const todosReady = new Promise<void>(resolve => {
+          const run = () => {
+            loadAllTodos()
+              .catch(e => console.warn('待办加载失败:', e))
+              .finally(resolve);
+          };
+          const ric = (globalThis as {
+            requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+          }).requestIdleCallback;
+          if (typeof ric === 'function') ric(run, { timeout: 1500 });
+          else setTimeout(run, 300);
+        });
+        todosReady.then(() => {
+          if (!backgroundTasksStarted) {
+            backgroundTasksStarted = true;
+            void runBackgroundTasks();
+          }
+        });
       } catch (err) {
         console.error('初始化失败:', err);
         setError((err as Error).message);

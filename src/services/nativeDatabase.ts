@@ -19,6 +19,16 @@ const SQL_PARAM_CHUNK = 400;
 const IN_FILTER_THRESHOLD = 2000;
 /** 孤儿清理只跑一次（Electron 的 sql.js 默认不开外键） */
 const ORPHAN_CLEANUP_FLAG = 'yiyan_entry_orphan_cleanup_v1';
+/**
+ * 关键词搜索分页时的候选窗口下限（v6.1.0）
+ *
+ * 搜索页的相关度排序是在 JS 里做的，SQL 只能按 created_at 给候选。
+ * 不设窗口时 5 万条记忆里搜一个常见词要把 5 万行正文搬过桥（实测 535ms / 5.6MB）；
+ * 设成 2000 后只搬候选（实测 6ms / 0.20MB），页内再排。
+ * 代价是相关度排序只看最近 2000 条命中——搜索页分页本来就是这个量级，
+ * 真正要「全量命中」的调用方不传 limit，走全量路径。
+ */
+const SEARCH_CANDIDATE_MIN = 2000;
 
 function chunkArray<T>(list: T[], size: number): T[][] {
   const out: T[][] = [];
@@ -332,15 +342,26 @@ class NativeDatabaseService implements IDatabaseService {
    * 全量条目瘦索引：只读列表/筛选字段 + 160 字预览，不搬正文和附件路径。
    * 这是冷启动的默认路径；正文由随机页/详情页按 id 再取。
    */
-  async getEntryIndexes(limit?: number): Promise<EntryIndex[]> {
+  async getEntryIndexes(limit?: number, offset?: number): Promise<EntryIndex[]> {
     if (!this.db) throw new Error('Database not initialized');
     const useLimit = typeof limit === 'number' && limit > 0;
-    const result = await this.db.query(
-      `SELECT id, substr(content, 1, 160) AS preview, source, group_id, is_starred,
-              created_at, updated_at, last_used_at, copy_count
-       FROM entries ORDER BY created_at DESC${useLimit ? ' LIMIT ?' : ''}`,
-      useLimit ? [limit] : [],
-    );
+    const useOffset = typeof offset === 'number' && offset > 0;
+    const params: unknown[] = [];
+    let sql = `SELECT id, substr(content, 1, 160) AS preview, source, group_id, is_starred,
+                      created_at, updated_at, last_used_at, copy_count
+               FROM entries ORDER BY created_at DESC`;
+    if (useLimit) {
+      sql += ' LIMIT ?';
+      params.push(limit);
+    } else if (useOffset) {
+      // SQLite 的 OFFSET 必须配 LIMIT，-1 表示不限制条数
+      sql += ' LIMIT -1';
+    }
+    if (useOffset) {
+      sql += ' OFFSET ?';
+      params.push(offset);
+    }
+    const result = await this.db.query(sql, params);
     const indexes = (result.values || []).map(row => this.rowToEntryIndex(row));
     if (indexes.length === 0) return indexes;
 
@@ -457,7 +478,17 @@ class NativeDatabaseService implements IDatabaseService {
       }
     }
     if (conditions.length > 0) sql += ' WHERE ' + conditions.join(' AND ');
+    const offset = options?.offset !== undefined && options.offset > 0 ? options.offset : 0;
+    const pageLimit = options?.limit !== undefined && options.limit > 0 ? options.limit : 0;
+    // 关键词 + 分页：SQL 层先截候选窗口，避免把全表命中搬过桥
+    const candidateLimit = keywords.length > 0 && pageLimit > 0
+      ? Math.max(offset + pageLimit, SEARCH_CANDIDATE_MIN)
+      : 0;
     sql += ' ORDER BY e.created_at DESC';
+    if (candidateLimit > 0) {
+      sql += ' LIMIT ?';
+      values.push(candidateLimit);
+    }
     const result = await this.db.query(sql, values);
     let entries = (result.values || []).map(row => this.rowToEntry(row, []));
 
@@ -473,9 +504,8 @@ class NativeDatabaseService implements IDatabaseService {
         { starred: e.isStarred, timestamp: e.updatedAt || e.createdAt },
       ));
     }
-    const offset = options?.offset !== undefined && options.offset > 0 ? options.offset : 0;
-    if (options?.limit !== undefined && options.limit > 0) {
-      entries = entries.slice(offset, offset + options.limit);
+    if (pageLimit > 0) {
+      entries = entries.slice(offset, offset + pageLimit);
     } else if (offset > 0) {
       entries = entries.slice(offset);
     }

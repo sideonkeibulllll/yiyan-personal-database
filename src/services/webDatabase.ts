@@ -41,9 +41,14 @@ class WebDatabaseService implements IDatabaseService {
     return entries;
   }
 
-  async getEntryIndexes(limit?: number): Promise<EntryIndex[]> {
+  async getEntryIndexes(limit?: number, offset?: number): Promise<EntryIndex[]> {
     let entries = this.getEntriesFromStorage();
-    if (typeof limit === 'number' && limit > 0) entries = entries.slice(0, limit);
+    const start = typeof offset === 'number' && offset > 0 ? offset : 0;
+    if (start > 0) {
+      entries = entries.slice(start, typeof limit === 'number' && limit > 0 ? start + limit : undefined);
+    } else if (typeof limit === 'number' && limit > 0) {
+      entries = entries.slice(0, limit);
+    }
     this.fillAttachmentsForEntries(entries);
     return entries.map(entry => ({
       id: entry.id,

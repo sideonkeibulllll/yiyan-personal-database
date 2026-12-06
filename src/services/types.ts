@@ -42,10 +42,11 @@ export interface IDatabaseService {
   createEntry(entry: Omit<Entry, 'tags' | 'attachments'>): Promise<Entry>;
   getAllEntries(): Promise<Entry[]>;
   /**
-   * 全量条目瘦索引（只含列表字段 + 160 字预览）。
+   * 条目瘦索引（只含列表字段 + 160 字预览）。
    * @param limit 只取最近 N 条；不传取全部
+   * @param offset 分页偏移（配合 limit 做后台分页补全）
    */
-  getEntryIndexes(limit?: number): Promise<EntryIndex[]>;
+  getEntryIndexes(limit?: number, offset?: number): Promise<EntryIndex[]>;
   /** 按 id 批量取完整条目（正文/标签/附件），用于随机页抽中后按需加载 */
   getEntriesByIds(ids: string[]): Promise<Entry[]>;
   getEntryById(id: string): Promise<Entry | null>;
@@ -59,7 +60,11 @@ export interface IDatabaseService {
     hasAttachment?: boolean;
     modifiedAfter?: number;
     modifiedBefore?: number;
-    /** 只返回前 N 条（排序后截断），用于搜索页/大结果集；不传则返回全部 */
+    /**
+     * 只返回前 N 条（排序后截断），用于搜索页/大结果集；不传则返回全部。
+     * 带关键词 + limit 时实现会先在 SQL 层截「最近 2000 条命中」候选再排序，
+     * 需要全量命中的调用方不要传 limit。
+     */
     limit?: number;
     /** 分页偏移（配合 limit 使用，用于搜索页「加载更多」） */
     offset?: number;

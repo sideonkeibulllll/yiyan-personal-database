@@ -8,6 +8,29 @@ import { create } from 'zustand';
 import type { Attachment, Entry, EntryIndex, Tag } from '@/types';
 import { getDatabase } from '@/services/database';
 
+/**
+ * 渐进加载的取消令牌（v6.1.0）
+ * 后台补全可能持续几秒，期间刷新/重新登录会发起新一轮加载；
+ * 旧循环必须自己退出，否则会把旧快照 set 回去。
+ */
+let entryIndexGeneration = 0;
+
+/** 后台补全每页条数 */
+const INDEX_PAGE_SIZE = 1000;
+/** 中间结果每累计多少条 set 一次（避免几千次无谓渲染） */
+const INDEX_FLUSH_EVERY = 5000;
+
+/** 让出一帧：优先 requestIdleCallback，老 WebView 回落 setTimeout */
+function nextIdle(): Promise<void> {
+  return new Promise(resolve => {
+    const ric = (globalThis as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+    }).requestIdleCallback;
+    if (typeof ric === 'function') ric(() => resolve(), { timeout: 200 });
+    else setTimeout(resolve, 16);
+  });
+}
+
 /** 完整条目 → 瘦索引（新增条目时用） */
 function toEntryIndex(entry: Entry): EntryIndex {
   return {
@@ -76,6 +99,7 @@ export const useEntryStore = create<EntryStore>((set, get) => ({
   error: null,
 
   loadEntries: async () => {
+    entryIndexGeneration++;
     set({ isLoading: true, error: null });
     try {
       const db = await getDatabase();
@@ -89,27 +113,50 @@ export const useEntryStore = create<EntryStore>((set, get) => ({
   /**
    * 两段式加载：
    * 1. 最近 N 条瘦索引（几十 KB），随机页第一屏先有牌；
-   * 2. 后台补齐全量瘦索引（20k 条约 8~10MB，而不是全量正文 33MB）。
+   * 2. 后台按 1000 条/页补齐全量瘦索引（20k 条约 8~10MB），
+   *    每页之间让出空闲帧，界面滚动/输入不被长任务卡住。
    */
   loadEntriesProgressive: async (firstBatch = 50) => {
+    const generation = ++entryIndexGeneration;
     set({ isLoading: true, error: null });
     try {
       const db = await getDatabase();
 
       const recent = await db.getEntryIndexes(firstBatch);
+      if (generation !== entryIndexGeneration) return;
       set({ entries: recent, isLoading: false });
 
-      const all = await db.getEntryIndexes();
-      if (all.length > recent.length) {
-        set({ entries: all, isFullyLoaded: true });
-      } else {
-        set({ isFullyLoaded: true });
+      let all = recent;
+      let offset = recent.length;
+      let flushedAt = recent.length;
+      // 首批都没填满，说明总共就这么多条
+      while (recent.length >= firstBatch) {
+        await nextIdle();
+        if (generation !== entryIndexGeneration) return;
+        const page = await db.getEntryIndexes(INDEX_PAGE_SIZE, offset);
+        if (generation !== entryIndexGeneration) return;
+        if (page.length === 0) break;
+        all = all.concat(page);
+        offset += page.length;
+        if (page.length < INDEX_PAGE_SIZE) break;
+        if (all.length - flushedAt >= INDEX_FLUSH_EVERY) {
+          set({ entries: all });
+          flushedAt = all.length;
+        }
       }
+      if (generation !== entryIndexGeneration) return;
+      // 补全期间用户可能新建了条目：把快照里没有的实时条目并回最前面，别覆盖掉
+      const seen = new Set(all.map(item => item.id));
+      const live = get().entries.filter(item => !seen.has(item.id));
+      set({ entries: live.length > 0 ? live.concat(all) : all, isFullyLoaded: true });
     } catch (error) {
-      // 降级：任一步失败都退回全量索引
+      if (generation !== entryIndexGeneration) return;
+      // 降级：退回全量索引
       try {
         const db = await getDatabase();
-        set({ entries: await db.getEntryIndexes(), isFullyLoaded: true, isLoading: false });
+        const all = await db.getEntryIndexes();
+        if (generation !== entryIndexGeneration) return;
+        set({ entries: all, isFullyLoaded: true, isLoading: false });
       } catch (e) {
         set({ error: (e as Error).message, isLoading: false });
       }
