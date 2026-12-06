@@ -21,7 +21,6 @@ import {
   duplicateWork,
   entryNameFor,
   formatFileSize,
-  getWorkFileUri,
   isHtmlPath,
   isImagePath,
   listWorkFiles,
@@ -68,6 +67,9 @@ import { buildWorkPreview, parseNavTarget } from '@/utils/workPreview';
 import { resolveWorkResourceDataUrl, resourceBaseDirOf } from '@/utils/workResourceShim';
 import { exportWorkToDevice } from '@/services/workBundle';
 import { bytesToBase64 } from '@/services/traeImage';
+import { mediaKindOf, mimeOfPath } from '@/services/mediaPreview';
+import { AudioPreview } from './AudioPreview';
+import { VideoPreview } from './VideoPreview';
 import { IconBack, IconCopy, IconCheck, IconEdit, IconTrash, IconRename, IconPlus } from '@/components/icons';
 import { goBack } from '@/utils/navBack';
 import './Files.css';
@@ -75,23 +77,11 @@ import './Files.css';
 type Mode = 'preview' | 'source';
 type Panel = null | 'pages' | 'actions' | 'ai' | 'versions' | 'appdata' | 'newfile' | 'cover' | 'assets';
 
-/** 这些扩展名可以当文本读；其余的（wav/pdf/zip…）不要走 readWorkText 整份解码 */
+/** 这些扩展名可以当文本读；其余的（pdf/zip…）不要走 readWorkText 整份解码 */
 const TEXT_PREVIEW_RE = /\.(md|markdown|txt|json|csv|ts|tsx|js|jsx|mjs|css|scss|less|xml|yml|yaml|html?|svg|log|ini|toml)$/i;
-const AUDIO_PREVIEW_RE = /\.(wav|mp3|m4a|aac|ogg|oga|flac|weba)$/i;
 
 function isTextPreviewPath(path: string): boolean {
   return TEXT_PREVIEW_RE.test(path);
-}
-
-function audioMimeOf(path: string): string {
-  const ext = (path.split('.').pop() || '').toLowerCase();
-  if (ext === 'wav') return 'audio/wav';
-  if (ext === 'mp3') return 'audio/mpeg';
-  if (ext === 'm4a' || ext === 'aac') return 'audio/mp4';
-  if (ext === 'ogg' || ext === 'oga') return 'audio/ogg';
-  if (ext === 'flac') return 'audio/flac';
-  if (ext === 'weba') return 'audio/webm';
-  return 'audio/mpeg';
 }
 
 interface PendingAiAsk {
@@ -181,13 +171,11 @@ export function FileViewPage() {
   const [manifest, setManifest] = useState<WorkManifest | null>(null);
   const [currentPath, setCurrentPath] = useState<string>('');
   const [text, setText] = useState('');
-  /** 非文本/二进制文件（wav、pdf、zip…）不按源码打开，避免整份解码卡死 */
+  /** 非文本/二进制文件（pdf、zip…）不按源码打开，避免整份解码卡死 */
   const [binaryNotice, setBinaryNotice] = useState('');
-  /** 音频播放地址：原生平台是 file:// 转换后的本地 URL，Web 是 Blob URL */
-  const [audioUrl, setAudioUrl] = useState('');
-  const [audioLoading, setAudioLoading] = useState(false);
-  const audioUrlRef = useRef('');
   const [imageData, setImageData] = useState<string | null>(null);
+  /** 图片解码失败（AVIF / ICO 在旧内核上会这样），不要只留一个裂图 */
+  const [imageFailed, setImageFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [missing, setMissing] = useState(false);
   /** 缺失原因：gone=作品真没了；unreadable=列表里有它但文件列不出来（旧式散落单文件 / IO 抖动） */
@@ -331,75 +319,29 @@ export function FileViewPage() {
     window.setTimeout(() => setDirtyHint(''), 1800);
   }, []);
 
-  const resetAudio = useCallback(() => {
-    if (audioUrlRef.current) {
-      URL.revokeObjectURL(audioUrlRef.current);
-      audioUrlRef.current = '';
-    }
-    setAudioUrl('');
-    setAudioLoading(false);
-  }, []);
-
-  const loadAudio = useCallback(async (path: string) => {
-    resetAudio();
-    setImageData(null);
-    setText('');
-    setDraft('');
-    setBinaryNotice('');
-    setAudioLoading(true);
-    try {
-      const platform = Capacitor.getPlatform();
-      const native = platform === 'android' || platform === 'ios';
-      const size = knownSizesRef.current[path] ?? 0;
-
-      // 原生平台：交给 MediaPlayer 从文件流式播放，不把 40MB 读成 base64
-      if (native) {
-        const uri = await getWorkFileUri(work, path);
-        if (uri) {
-          setAudioUrl(Capacitor.convertFileSrc(uri));
-          return;
-        }
-      }
-
-      if (size > 32 * 1024 * 1024) {
-        setBinaryNotice(`音频 ${formatFileSize(size)} 超过 32MB，当前平台不直接加载；可以先用 render_music 的 preview，或导出到电脑听。`);
-        return;
-      }
-      const b64 = await readWorkBinary(work, path);
-      if (!b64) throw new Error('读不到文件');
-      if (b64.length * 0.75 > 32 * 1024 * 1024) throw new Error('音频超过 32MB');
-      const blob = await (await fetch(`data:${audioMimeOf(path)};base64,${b64}`)).blob();
-      const url = URL.createObjectURL(blob);
-      audioUrlRef.current = url;
-      setAudioUrl(url);
-    } catch (err) {
-      setBinaryNotice(`音频加载失败：${err instanceof Error ? err.message : '未知错误'}`);
-    } finally {
-      setAudioLoading(false);
-    }
-  }, [resetAudio, work]);
-
   const loadFile = useCallback(async (path: string) => {
-    if (AUDIO_PREVIEW_RE.test(path)) {
-      await loadAudio(path);
-      return;
-    }
-    resetAudio();
-    if (isImagePath(path)) {
-      const b64 = await readWorkBinary(work, path);
-      const ext = (path.split('.').pop() || 'png').toLowerCase();
-      const mime = ext === 'jpg' ? 'image/jpeg' : `image/${ext}`;
-      setImageData(b64 ? `data:${mime};base64,${b64}` : null);
+    setImageFailed(false);
+    // 音视频由预览组件自己取址（Blob / 原生流式），这里只把上一份文本、图片清掉
+    const kind = mediaKindOf(path);
+    if (kind === 'audio' || kind === 'video') {
+      setImageData(null);
       setText('');
       setDraft('');
       setBinaryNotice('');
       return;
     }
+    if (isImagePath(path)) {
+      const b64 = await readWorkBinary(work, path);
+      setImageData(b64 ? `data:${mimeOfPath(path)};base64,${b64}` : null);
+      setText('');
+      setDraft('');
+      setBinaryNotice('');
+      return;
+    }
+    setImageData(null);
     if (!isTextPreviewPath(path)) {
-      // wav / pdf / zip 这类文件不能当 UTF-8 文本读：
-      // 40MB 的 wav 会先 atob 成 40MB 字符串再截断，主线程直接顶到 WebView 崩溃。
+      // PDF / 压缩包 / 字体这类不能当 UTF-8 文本读：整份 atob 只会把主线程顶住
       const size = knownSizesRef.current[path] ?? 0;
-      setImageData(null);
       setText('');
       setDraft('');
       setBinaryNotice(
@@ -410,11 +352,10 @@ export function FileViewPage() {
       return;
     }
     const file = await readWorkText(work, path);
-    setImageData(null);
     setText(file?.text ?? '');
     setDraft(file?.text ?? '');
     setBinaryNotice('');
-  }, [loadAudio, resetAudio, work]);
+  }, [work]);
 
   const load = useCallback(async () => {
     await migrateLegacyFlatFiles();
@@ -464,11 +405,6 @@ export function FileViewPage() {
     knownSizesRef.current = Object.fromEntries(files.map(f => [f.path, f.size]));
   }, [files]);
 
-  // 卸载时释放音频 Blob URL（原生 file:// 没有 Blob，不受影响）
-  useEffect(() => () => {
-    if (audioUrlRef.current) URL.revokeObjectURL(audioUrlRef.current);
-  }, []);
-
   // v4.2.0: 打开「设为封面」时才读缩略图（图片多的作品不必每次进页面都解码）
   useEffect(() => {
     if (panel !== 'cover') return;
@@ -479,8 +415,7 @@ export function FileViewPage() {
       for (const image of images) {
         const b64 = await readWorkBinary(work, image.path);
         if (b64) {
-          const ext = (image.path.split('.').pop() || 'png').toLowerCase();
-          out[image.path] = `data:${ext === 'jpg' ? 'image/jpeg' : `image/${ext}`};base64,${b64}`;
+          out[image.path] = `data:${mimeOfPath(image.path)};base64,${b64}`;
         }
       }
       if (!cancelled) setCoverThumbs(out);
@@ -494,6 +429,15 @@ export function FileViewPage() {
   /** md / txt 走阅读视图；html 仍走 iframe */
   const canDocPreview = /\.(md|markdown|txt)$/i.test(currentPath);
   const isMarkdownDoc = /\.(md|markdown)$/i.test(currentPath);
+  /** 音视频走各自的预览组件（v5.9.0），取址与波形由组件自己负责 */
+  const mediaKind = mediaKindOf(currentPath);
+  /** 作品里的音频清单：播放器的「上一首 / 下一首」和曲目列表靠它 */
+  const audioTracks = useMemo(
+    () => files
+      .filter(item => mediaKindOf(item.path) === 'audio')
+      .map(item => ({ path: item.path, size: item.size })),
+    [files],
+  );
   /** 当前这页是不是打包器生成的目录页 —— 只有它才回显「继续上次」 */
   const isCatalogPage = manifest?.generatedEntry === true && manifest.entry === currentPath;
 
@@ -772,11 +716,13 @@ export function FileViewPage() {
     for (const file of Array.from(list)) {
       try {
         const path = file.name.replace(/[\\/]/g, '-').trim();
-        if (isImagePath(path)) {
+        // 只有认得出是文本的才按文本写；图片、音视频、PDF 一律按二进制存
+        // （以前这里是"非图片就走文本"，导入 wav 会被读成一串替换字符）
+        if (isTextPreviewPath(path)) {
+          await writeWorkText(work, path, await file.text(), { reason: 'system' });
+        } else {
           const buf = new Uint8Array(await file.arrayBuffer());
           await writeWorkBinary(work, path, bytesToBase64(buf));
-        } else {
-          await writeWorkText(work, path, await file.text(), { reason: 'system' });
         }
         ok += 1;
       } catch {
@@ -1245,7 +1191,7 @@ export function FileViewPage() {
                   <span>{mode === 'preview' ? '源码' : '预览'}</span>
                 </button>
               )}
-              {!imageData && (
+              {!imageData && !mediaKind && (
                 <button
                   type="button"
                   className="sheet-action"
@@ -1255,7 +1201,7 @@ export function FileViewPage() {
                   <span>编辑</span>
                 </button>
               )}
-              {!imageData && (
+              {!imageData && !mediaKind && (
                 <button
                   type="button"
                   className="sheet-action"
@@ -1642,45 +1588,51 @@ export function FileViewPage() {
       )}
 
       {loaded && !missing && !editing && imageData && (
-        <div className="file-view-body"><img className="file-view-image" src={imageData} alt={currentPath} /></div>
-      )}
-
-      {loaded && !missing && !editing && audioLoading && (
-        <div className="file-view-body">
-          <div className="files-loading"><i />正在加载音频…</div>
+        <div className="file-view-body file-view-image-wrap">
+          <img
+            className="file-view-image"
+            src={imageData}
+            alt={currentPath}
+            onError={() => setImageFailed(true)}
+          />
+          {imageFailed && (
+            <p className="file-view-image-hint">
+              这个图片内核解不开（AVIF / ICO 这类格式要看系统 WebView 的版本）。
+              文件本身没坏，可以「操作 → 导出作品包」在电脑上看。
+            </p>
+          )}
         </div>
       )}
 
-      {loaded && !missing && !editing && audioUrl && (
-        <div className="file-view-body file-view-audio">
-          <div className="file-view-audio-card">
-            <div className="file-view-audio-name">{currentPath}</div>
-            <audio
-              controls
-              src={audioUrl}
-              onError={() => {
-                setAudioUrl('');
-                setBinaryNotice('浏览器无法播放这个音频（SRC_NOT_SUPPORTED）。');
-              }}
-            />
-            <div className="file-view-audio-meta">
-              {formatFileSize(files.find(item => item.path === currentPath)?.size ?? 0)} · 音频预览
-            </div>
-          </div>
-        </div>
+      {loaded && !missing && !editing && mediaKind === 'audio' && (
+        <AudioPreview
+          work={work}
+          path={currentPath}
+          size={files.find(item => item.path === currentPath)?.size ?? 0}
+          tracks={audioTracks}
+          onSwitch={next => { void switchFile(next); }}
+        />
       )}
 
-      {loaded && !missing && !editing && !imageData && !audioUrl && !audioLoading && binaryNotice && (
+      {loaded && !missing && !editing && mediaKind === 'video' && (
+        <VideoPreview
+          work={work}
+          path={currentPath}
+          size={files.find(item => item.path === currentPath)?.size ?? 0}
+        />
+      )}
+
+      {loaded && !missing && !editing && !imageData && !mediaKind && binaryNotice && (
         <div className="file-view-body">
           <div className="files-empty">
-            <b>这个文件不能按文本预览</b>
+            <b>这个文件不能直接打开</b>
             <span>{binaryNotice}</span>
-            <span className="files-empty-note">音频/PDF/压缩包这类文件暂不按源码打开；可以先用「操作 → 导出作品包」在电脑上查看。</span>
+            <span className="files-empty-note">PDF / 压缩包这类文件暂不按源码打开；可以先用「操作 → 导出作品包」在电脑上查看。</span>
           </div>
         </div>
       )}
 
-      {loaded && !missing && !editing && !imageData && !audioUrl && !audioLoading && !binaryNotice && canDocPreview && mode === 'preview' && (
+      {loaded && !missing && !editing && !imageData && !mediaKind && !binaryNotice && canDocPreview && mode === 'preview' && (
         <div className="file-view-body file-view-doc">
           {isMarkdownDoc ? (
             <div className="file-view-md" dangerouslySetInnerHTML={{ __html: renderMarkdown(text) }} />
@@ -1690,7 +1642,7 @@ export function FileViewPage() {
         </div>
       )}
 
-      {loaded && !missing && !editing && !imageData && !audioUrl && !audioLoading && !binaryNotice && ((!canPreview && !canDocPreview) || mode === 'source') && (
+      {loaded && !missing && !editing && !imageData && !mediaKind && !binaryNotice && ((!canPreview && !canDocPreview) || mode === 'source') && (
         <div className="file-view-body"><pre>{text}</pre></div>
       )}
 

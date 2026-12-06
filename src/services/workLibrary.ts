@@ -100,7 +100,7 @@ export function isHtmlPath(path: string): boolean {
 }
 
 export function isImagePath(path: string): boolean {
-  return /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(path);
+  return /\.(png|apng|jpe?g|jfif|gif|webp|svg|bmp|avif|ico)$/i.test(path);
 }
 
 /** 清单文件（作品包的身份证） */
