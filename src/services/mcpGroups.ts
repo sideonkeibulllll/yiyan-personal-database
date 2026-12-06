@@ -73,8 +73,9 @@ export const DEFAULT_MCP_GROUPS: McpGroupConfig[] = [
     tools: [...FILE_TOOLS],
     /** v4.2.0：新增 edit_file / search_in_work / read_upload / copy_file / set_cover
      *  v4.2.5：新增 view_image / check_work_assets（bump 后老配置会自动补上，只补不删）
-     *  v5.6.0：新增 read_files（批量读，把「读」压成一次调用） */
-    toolsEpoch: 4,
+     *  v5.6.0：新增 read_files（批量读，把「读」压成一次调用）
+     *  v5.8.0：新增 render_music（本地/云端音乐渲染） */
+    toolsEpoch: 5,
     builtin: true,
     visible: true,
   },

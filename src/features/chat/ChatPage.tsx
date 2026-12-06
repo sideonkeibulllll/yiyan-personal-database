@@ -33,7 +33,9 @@ import {
   describeToolAction,
   describeToolPreview,
   MEMORY_TOOLS,
+  WORK_PARAM_BY_TOOL,
   type ResolvedToolCall,
+  type ToolResult,
 } from '@/services/chatBridge';
 import { getMemoryPromptSection } from '@/services/aiMemory';
 import { composePromptText, touchPromptUse } from '@/services/promptLibrary';
@@ -74,6 +76,7 @@ import { Capacitor } from '@capacitor/core';
 import { isElectron } from '@/services/electronAdapter';
 import { loadSessionsSync, createId, generateTitle, buildModelOptions, parseModelValue, truncateApiMessagesSafely, loadChatDrafts, saveChatDraft, deleteChatDraft, buildUserMessageContent } from './chatUtils';
 import type { ApiMessage, ApiContentPart } from './chatUtils';
+import { getCurrentWork, setCurrentWork } from '@/services/workContext';
 import type { ChatMessage, ChatSession, ChatImage, PendingChatImage, PendingChatFile, SearchSelectedResult, ThinkingEffort } from './chatTypes';
 import { streamChatCompletion } from './chatStream';
 import {
@@ -138,6 +141,118 @@ function rememberMcpTools(tools: string[]): void {
     /* 存不下就算了，只是少一次便利，不影响工具本身 */
   }
 }
+
+/** 数据库类工具共用一把锁（Capacitor SQLite 并发写收益不大，串行最稳） */
+const DB_TOOL_NAMES = new Set([
+  'create_card', 'search_cards', 'list_tags', 'list_groups', 'edit_card', 'star_card',
+  'edit_group', 'edit_tags', 'link_cards', 'get_card_links', 'delete_card',
+  'create_todo', 'search_todos', 'get_today_todos', 'complete_todo', 'edit_todo', 'delete_todo',
+  'list_todo_tags', 'create_todo_tag', 'update_todo_tag', 'delete_todo_tag',
+  'search_memos', 'read_memo', 'create_memo', 'append_memo', 'update_memo', 'delete_memo',
+  'save_ai_memory', 'list_ai_memories', 'update_ai_memory', 'delete_ai_memory',
+  'update_soul', 'list_soul_facts', 'list_prompts', 'get_prompt', 'save_prompt',
+]);
+
+/**
+ * 并行执行的资源键：同键串行、不同键并行。
+ *
+ * - 同文件读/写：文件键相同 → 按发起顺序串行（读后写、写后读都不会反过来）；
+ * - 不同文件写：键不同 → 并行；
+ * - list_files / search_in_work / check_work_assets：作品树键，和单文件写不冲突
+ *   （同轮同时搜+写时看到旧内容是允许的，AI 应自己分轮）；
+ * - 数据库工具：共用 db 键；联网工具每次独立键，可并行。
+ */
+function toolResourceKeys(toolName: string, args: Record<string, unknown>, index: number): string[] {
+  const work = typeof args.work === 'string' ? args.work.trim() : '';
+  const toWork = typeof args.to_work === 'string' ? args.to_work.trim() : '';
+  const current = work || toWork || getCurrentWork();
+  const cleanPath = (path: string) => path.replace(/\\/g, '/').replace(/^\/+/, '');
+  const fileKey = (path: string) => `work:${current}:file:${cleanPath(path)}`;
+  const treeKey = (name = current) => `work:${name}:tree`;
+  const path = typeof args.path === 'string' ? args.path.trim() : '';
+
+  switch (toolName) {
+    case 'list_files':
+    case 'search_in_work':
+    case 'check_work_assets':
+    case 'set_cover':
+    case 'build_catalog':
+      return [treeKey()];
+    case 'read_files':
+    case 'write_files': {
+      const files = Array.isArray(args.files) ? args.files : [];
+      const keys = files
+        .map(file => (file && typeof file === 'object' && typeof (file as { path?: unknown }).path === 'string'
+          ? fileKey(String((file as { path: string }).path))
+          : ''))
+        .filter(Boolean);
+      return keys.length > 0 ? Array.from(new Set(keys)) : [`${treeKey()}:multi:${index}`];
+    }
+    case 'read_file':
+    case 'write_file':
+    case 'write_image':
+    case 'delete_file':
+    case 'edit_file':
+    case 'view_image':
+      return [path ? fileKey(path) : `${treeKey()}:file:${index}`];
+    case 'copy_file': {
+      const fromWork = typeof args.from_work === 'string' ? args.from_work.trim() : '';
+      const keys = new Set<string>([treeKey(toWork || current)]);
+      const files = Array.isArray(args.files) ? args.files : [];
+      for (const file of files) {
+        if (file && typeof file === 'object' && fromWork) {
+          const p = (file as { path?: unknown }).path;
+          if (typeof p === 'string') keys.add(`work:${fromWork}:file:${cleanPath(p)}`);
+        }
+      }
+      return Array.from(keys);
+    }
+    case 'render_music': {
+      const keys = new Set<string>([`${treeKey()}:music:${index}`]);
+      const scorePath = typeof args.scorePath === 'string' ? args.scorePath.trim() : '';
+      if (scorePath) keys.add(fileKey(scorePath));
+      const output = typeof args.output === 'string' ? args.output.trim() : '';
+      if (output) keys.add(fileKey(output));
+      return Array.from(keys);
+    }
+    case 'draw_image':
+      return [path ? fileKey(path) : `${treeKey()}:draw:${index}`];
+    case 'create_work':
+      return [treeKey(typeof args.name === 'string' ? args.name.trim() : current)];
+    case 'rename_work':
+      return [
+        treeKey(typeof args.name === 'string' ? args.name.trim() : current),
+        treeKey(typeof args.new_name === 'string' ? args.new_name.trim() : current),
+      ];
+    case 'delete_work':
+      return [treeKey(typeof args.name === 'string' ? args.name.trim() : current)];
+    case 'read_upload':
+      return [`upload:${typeof args.path === 'string' ? args.path : index}`];
+    case 'web_search':
+    case 'web_fetch':
+      return [`web:${index}`];
+    default:
+      return [DB_TOOL_NAMES.has(toolName) ? 'db' : `tool:${index}`];
+  }
+}
+/**
+ * 在「发出去执行之前」把当前作品固化到 args 里。
+ *
+ * 并行执行时全局 currentWork 可能被别的调用改掉；先固化既能保证资源键和实际
+ * 执行的是同一个作品，也符合「后一个显式 work 覆盖前一个」的规则。
+ */
+function applyWorkContextToArgs(toolName: string, args: Record<string, unknown>): Record<string, unknown> {
+  const workParam = WORK_PARAM_BY_TOOL[toolName];
+  if (!workParam) return args;
+  const explicit = typeof args[workParam] === 'string' ? String(args[workParam]).trim() : '';
+  if (explicit) {
+    setCurrentWork(explicit);
+    return args;
+  }
+  const current = getCurrentWork();
+  return current ? { ...args, [workParam]: current } : args;
+}
+
 import { ChatSidebar } from './components/ChatSidebar';
 import { ChatMessageList } from './components/ChatMessageList';
 import { ChatInputArea } from './components/ChatInputArea';
@@ -1610,6 +1725,15 @@ export function ChatPage() {
         systemPrompt += `\n\n## 当前时间\n现在是 ${localDateKey(now)} ${hhmm}（周${weekCN}，北京时间）。涉及「今天／明天／后天」等日期推算时以此为准。`;
       }
 
+      // 当前作品：省略 work 的作品工具默认操作它；要换作品再显式传 work
+      if (mcpEnabled) {
+        const currentWork = getCurrentWork();
+        systemPrompt += `\n\n## 当前作品\n${currentWork
+          ? `当前作品是「${currentWork}」。作品工具（list_files / read_file / write_file / edit_file / render_music 等）省略 work 参数时默认操作它；要操作别的作品再显式传 work，传了之后当前作品会切换成它。`
+          : '还没有当前作品。调用作品工具时需要在参数里传 work；也可以先用 list_works 看有哪些作品。'}`;
+        systemPrompt += `\n\n## 工具调用方式\n- 同一轮可以发多个互不依赖的工具调用；只读工具和不同文件的写入会并行执行，同一个文件按调用顺序串行。\n- 读多个文件用 read_files；写多个文件用 write_files；改多个文件就在同一轮发多个 edit_file。\n- 只有后一个调用依赖前一个结果时，才分成两轮。`;
+      }
+
       // v3.4.0: Soul 事实档案注入（结构化事实渲染；无事实时回退 legacy 文本——兼容期）
       const soulPortrait = renderSoulPortrait('chat');
       const soulDoc = soulPortrait || (settings.ai.soul || '').trim();
@@ -2002,26 +2126,39 @@ export function ChatPage() {
           break;
         }
 
-        // 执行所有 tool_calls
+        // 执行所有 tool_calls：只读并行 / 不同文件写并行 / 同资源串行
         const toolCallResults: NonNullable<ChatMessage['toolCallResults']> = [];
         const apiToolMessages: Array<{ role: 'tool'; tool_call_id: string; content: string }> = [];
         /** view_image 的图片附件（v4.2.5）：不塞进 tool content，单独走一条 user 消息 */
         const toolMedia: Array<{ kind: 'image'; dataUrl: string; label?: string }> = [];
 
-        for (const tc of resolvedToolCalls) {
+        type ToolJob = {
+          index: number;
+          tc: ResolvedToolCall;
+          args: Record<string, unknown>;
+          run: boolean;
+          result: ToolResult;
+        };
+        const jobs: ToolJob[] = [];
+        /** 本轮最后一个显式 work：并行执行完成顺序可能乱，最后以「模型写的顺序」为准 */
+        let lastExplicitWork = '';
+
+        for (let i = 0; i < resolvedToolCalls.length; i++) {
+          const tc = resolvedToolCalls[i];
+
           // v3.6.6：白名单校验 —— 未在本轮启用列表里的工具一律不执行。
           // 防的是「网关把历史调用重放回来」或「模型凭空编个工具名」，
           // 比在 system prompt 里训话可靠得多。
           if (!allowedToolNames.has(tc.function.name)) {
-            const rejected = {
-              success: false,
-              error: `工具「${tc.function.name}」本轮未启用（未在 MCP 面板勾选），调用失败、未执行任何操作`,
-            };
-            apiToolMessages.push(formatToolResultMessage(rejected, tc.id));
-            toolCallResults.push({
-              name: tc.function.name,
-              success: false,
-              summary: formatToolResultForUI(rejected, tc.function.name),
+            jobs.push({
+              index: i,
+              tc,
+              args: {},
+              run: false,
+              result: {
+                success: false,
+                error: `工具「${tc.function.name}」本轮未启用（未在 MCP 面板勾选），调用失败、未执行任何操作`,
+              },
             });
             continue;
           }
@@ -2029,41 +2166,82 @@ export function ChatPage() {
           // 全局工具调用预算：耗尽后不再执行，但仍返回占位结果以保持配对完整
           if (toolCallBudget <= 0) {
             hitLimit = true;
-            const skipped = { success: false, error: '已达到本次对话的工具调用次数上限，该操作未执行' };
-            apiToolMessages.push(formatToolResultMessage(skipped, tc.id));
-            toolCallResults.push({
-              name: tc.function.name,
-              success: false,
-              summary: formatToolResultForUI(skipped, tc.function.name),
+            jobs.push({
+              index: i,
+              tc,
+              args: {},
+              run: false,
+              result: { success: false, error: '已达到本次对话的工具调用次数上限，该操作未执行' },
             });
             continue;
           }
           toolCallBudget--;
 
-          const args = parseToolArguments(tc.function.arguments);
+          let args = parseToolArguments(tc.function.arguments);
 
           // 危险操作（删除类）：先请求用户确认，用户点「确认」才执行
           if (DANGEROUS_TOOLS.has(tc.function.name)) {
             const approved = await requestConfirm(tc.function.name, args);
             if (!approved) {
-              const cancelled = { success: false, error: '用户取消了该操作，未执行' };
-              apiToolMessages.push(formatToolResultMessage(cancelled, tc.id));
-              toolCallResults.push({
-                name: tc.function.name,
-                success: false,
-                summary: formatToolResultForUI(cancelled, tc.function.name),
+              jobs.push({
+                index: i,
+                tc,
+                args,
+                run: false,
+                result: { success: false, error: '用户取消了该操作，未执行' },
               });
               continue;
             }
           }
 
-          const result = await executeToolCall(tc.function.name, args);
+          // 确认后再固化当前作品：被取消的调用不应该改工作区
+          const workParam = WORK_PARAM_BY_TOOL[tc.function.name];
+          const explicitWork = workParam && typeof args[workParam] === 'string'
+            ? String(args[workParam]).trim()
+            : '';
+          args = applyWorkContextToArgs(tc.function.name, args);
+          if (explicitWork) lastExplicitWork = explicitWork;
+          jobs.push({ index: i, tc, args, run: true, result: { success: false, error: '工具未执行' } });
+        }
+
+        // 资源链：同 key 的调用按发起顺序串行；不同 key 并行。
+        // 例：read a.js + read b.js 并行；write a.js 与 edit a.js 串行；
+        //     两个 write b.js 也串行，不会出现后写覆盖先写但顺序反了。
+        const resourceChains = new Map<string, Promise<void>>();
+        const runJob = async (job: ToolJob): Promise<void> => {
+          if (!job.run) return;
+          const keys = toolResourceKeys(job.tc.function.name, job.args, job.index);
+          const previous = keys
+            .map(key => resourceChains.get(key))
+            .filter((promise): promise is Promise<void> => Boolean(promise));
+
+          let release!: () => void;
+          const gate = new Promise<void>(resolve => { release = resolve; });
+          for (const key of keys) resourceChains.set(key, gate);
+
+          await Promise.all(previous);
+          try {
+            job.result = await executeToolCall(job.tc.function.name, job.args);
+          } catch (err) {
+            job.result = {
+              success: false,
+              error: err instanceof Error ? err.message : '工具执行失败',
+            };
+          } finally {
+            release();
+          }
+        };
+        await Promise.all(jobs.map(runJob));
+        if (lastExplicitWork) setCurrentWork(lastExplicitWork);
+
+        for (const job of jobs) {
+          const result = job.result;
           if (result.media && result.media.length > 0) toolMedia.push(...result.media);
-          apiToolMessages.push(formatToolResultMessage(result, tc.id));
+          apiToolMessages.push(formatToolResultMessage(result, job.tc.id));
           toolCallResults.push({
-            name: tc.function.name,
+            name: job.tc.function.name,
             success: result.success,
-            summary: formatToolResultForUI(result, tc.function.name),
+            summary: formatToolResultForUI(result, job.tc.function.name),
           });
         }
 

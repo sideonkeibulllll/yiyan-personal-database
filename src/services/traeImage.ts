@@ -307,12 +307,12 @@ async function downloadSigned(url: string): Promise<Uint8Array> {
   return new Uint8Array(buf);
 }
 
-/** 图片字节 → base64（写入作品文件夹用） */
+/** 字节 → base64（写入作品文件夹用）；分块拼接后再 btoa，避免超大字符串 O(n²) 复制 */
 export function bytesToBase64(bytes: Uint8Array): string {
-  let binary = '';
+  const chunks: string[] = [];
   const chunk = 0x8000;
   for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    chunks.push(String.fromCharCode(...bytes.subarray(i, i + chunk)));
   }
-  return btoa(binary);
+  return btoa(chunks.join(''));
 }

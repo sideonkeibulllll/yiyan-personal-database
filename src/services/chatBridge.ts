@@ -34,7 +34,8 @@ import {
   readWorkTextRange, copyWorkFile, setWorkCover, sanitizeRelPath,
   seedWorkNotes, shouldSeedNotes, seedNotesAfterWrite,
 } from './workLibrary';
-import { applyEdits, describeEditFailure, EDIT_MAX_PER_FILE } from './workPatch';
+import { applyEdit, describeEditFailure } from './workPatch';
+import { getCurrentWork, setCurrentWork, clearCurrentWork } from './workContext';
 import { parseCoverMeta } from '@/utils/workCover';
 import { includesWholeWord, isAsciiWordQuery } from '@/utils/workSearch';
 import { auditWorkAssets, describeAssetAudit } from '@/utils/workAssetAudit';
@@ -42,6 +43,7 @@ import { compressImageDataUrl, imageMimeOf } from '@/utils/imageCompress';
 import { isUploadPath, readUploadBase64, readUploadText } from './chatUploads';
 import { bytesToBase64, drawTraeImage } from './traeImage';
 import { buildWorkCatalog } from './workCatalog';
+import { renderMusicInWork } from './musicRenderTool';
 import { WORK_GUIDE_FILE, WORK_GUIDE_POINTER } from '@/utils/workAiBridge';
 import { fetchPageText, searchWeb } from './webSearch';
 import { getDatabase } from '@/services/database';
@@ -114,6 +116,8 @@ function parseIsoTime(value: unknown, fieldName: string): { ts?: number; error?:
 export interface ToolProperty {
   type: string;
   description: string;
+  /** type=object 时允许任意键（乐谱对象用） */
+  additionalProperties?: boolean;
   items?: {
     type: string;
     properties?: Record<string, ToolProperty>;
@@ -150,7 +154,8 @@ export interface ToolResult {
  * 流式响应中 delta.tool_calls 数组每项的字段都可能分片到达，需要按 index 累积。
  */
 export interface ToolCallDelta {
-  index: number;
+  /** OpenAI 兼容端会给；TRAE/SOLO 可能不给，靠 id / 顺序归并 */
+  index?: number;
   id?: string;
   /** 'function' | 'code' | ... 目前只处理 function */
   type?: string;
@@ -816,40 +821,20 @@ export const BRIDGE_TOOLS: BridgeTool[] = [
       required: ['work', 'files'],
     },
   },
-  /* === v4.2.0: 局部编辑 / 搜索 / 复制 / 封面声明（治「加一行也要重写全文」） === */
+  /* === v4.2.0: 局部编辑；v5.8.0 对齐 Edit 工具：一次一处、唯一匹配、无变化算成功 === */
   {
     name: 'edit_file',
-    description: '局部修改作品里的文本文件——只给「原文片段」和「替换成什么」，**不重写整份文件**。改已有文件一律优先用它：加一行 meta、改个颜色、调个函数、换句文案，都别用 write_file 把全文重打一遍（长文件重打必漏行）。\n规则：find 必须在文件里恰好出现 1 次；出现 0 次或多次会失败并回传附近行号，照着文件里的真实内容（含缩进、标点）多带 2~4 行上下文再试。要批量替换同一片段（如全站换字）就显式传 all: true。一个文件的多处 edits 按顺序应用；**任何一处失败整批都不写入**（原子），不会留下改了一半的文件。',
+    description: '精确替换作品里的文本——只给「原文片段」和「替换成什么」，**不重写整份文件**。改已有文件一律优先用它：加一行 meta、改个颜色、调个函数、换句文案，都别用 write_file 把全文重打一遍（长文件重打必漏行）。\n规则：old_string 必须与文件内容完全一致，且默认只能出现 1 次；0 次会失败并回传附近行号，多次会失败并给出行号（确实要全改就传 replace_all: true）。old_string 和 new_string 相同视为成功但无变化，不报错。\n一次只改一处；要改多个文件/多处，就在同一轮发多个 edit_file 调用——不同文件会并行执行，同一个文件按调用顺序串行。',
     parameters: {
       type: 'object',
       properties: {
-        work: { type: 'string', description: '作品名' },
-        files: {
-          type: 'array',
-          description: '要修改的文件（最多 12 个），每个文件可带多处编辑（最多 10 处）',
-          items: {
-            type: 'object',
-            properties: {
-              path: { type: 'string', description: '相对路径，如 index.html' },
-              edits: {
-                type: 'array',
-                description: '按顺序应用的替换列表',
-                items: {
-                  type: 'object',
-                  properties: {
-                    find: { type: 'string', description: '要替换的原文（带上下文保证唯一；不要写省略号）' },
-                    replace: { type: 'string', description: '替换成的内容（空字符串 = 删掉这段）' },
-                    all: { type: 'boolean', description: 'true 表示允许 find 出现多次并全部替换（默认 false）' },
-                  },
-                  required: ['find', 'replace'],
-                },
-              },
-            },
-            required: ['path', 'edits'],
-          },
-        },
+        work: { type: 'string', description: '作品名（可省略，默认当前作品）' },
+        path: { type: 'string', description: '要修改的文件相对路径，如 index.html' },
+        old_string: { type: 'string', description: '要替换的原文（必须与文件内容完全一致；带 2~4 行上下文保证唯一，不要写省略号）' },
+        new_string: { type: 'string', description: '替换成的内容（空字符串 = 删掉这段）' },
+        replace_all: { type: 'boolean', description: 'true 表示允许 old_string 出现多次并全部替换（默认 false，要求唯一）' },
       },
-      required: ['work', 'files'],
+      required: ['path', 'old_string', 'new_string'],
     },
   },
   {
@@ -997,6 +982,24 @@ export const BRIDGE_TOOLS: BridgeTool[] = [
       required: ['url'],
     },
   },
+  /* === v5.8.0: 音乐渲染（一次调用完成，不再靠文件监听 + 轮询） === */
+  {
+    name: 'render_music',
+    description: '把乐谱渲染成 WAV，一次调用直接返回结果，不需要写文件触发、也不需要读 render.json 轮询。\n参数：engine（local 默认，快/离线/5 种音色；cloud 采样全，需要设置里配置渲染站）、quality（默认 preview：22.05k 单声道、体积约 1/4，先保证能打开能自检；最终交付传 full：44.1k 立体声）、score（完整乐谱对象）或 scorePath（作品内乐谱文件路径，二选一；指向之前的备份时会自动忽略 meta）、output（WAV 路径，默认 music/<曲名>-<时间>.wav）、pianoroll（默认 true）。\n如果要在结果里看分段统计，在 score 里加 sections: [{name, startBar, endBar}]（4/4 拍，每小节 4 拍）。\n每次调用都会在 music/backups/ 留一份 {meta, score} 备份；返回音频路径、备份路径、卷帘图路径，以及 duration/tracks/notes/peakDb/clipping/sections/trackRms，方便你自检。\n失败会返回带 path 的错误（如 tracks[2].notes[17].pitch），直接 edit_file 改那一行再调一次。',
+    parameters: {
+      type: 'object',
+      properties: {
+        work: { type: 'string', description: '作品名（可省略，默认当前作品）' },
+        engine: { type: 'string', description: 'local（默认）或 cloud' },
+        quality: { type: 'string', description: 'preview（22.05k 单声道，默认给 local）或 full（44.1k 立体声，默认给 cloud）' },
+        score: { type: 'object', description: '完整乐谱对象；与 scorePath 二选一', additionalProperties: true },
+        scorePath: { type: 'string', description: '作品内乐谱文件路径；与 score 二选一；可以是之前的备份文件' },
+        output: { type: 'string', description: 'WAV 输出路径，默认 music/<曲名>-<时间>.wav' },
+        pianoroll: { type: 'boolean', description: '是否生成钢琴卷帘图，默认 true' },
+      },
+      required: [],
+    },
+  },
 ];
 
 /** 所有工具名称 */
@@ -1053,6 +1056,7 @@ export const FILE_TOOLS = [
   'view_image',
   'check_work_assets',
   'delete_file',
+  'render_music',
 ];
 /** 画图工具（v3.8.0）：TRAE 文生图落盘（花积分，走账号倾向） */
 export const IMAGE_TOOLS = [
@@ -1094,6 +1098,7 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
   build_catalog: '生成目录页', write_image: '写入图片',
   view_image: '查看图片', check_work_assets: '作品资源自检',
   delete_file: '删除文件', draw_image: '绘制图片',
+  render_music: '渲染音乐',
   web_search: '联网搜索', web_fetch: '读取网页',
 };
 
@@ -1192,6 +1197,31 @@ export function describeToolPreview(toolName: string, args: Record<string, unkno
 }
 
 /**
+ * 作品工具的 work 参数名。
+ *
+ * 有映射的工具：请求里带 work 就更新「当前作品」，没带就用当前作品补上；
+ * 这样 AI 不用每个调用都重复写作品名，跨作品时再显式传 work 即可。
+ */
+export const WORK_PARAM_BY_TOOL: Record<string, string> = {
+  list_files: 'work',
+  read_file: 'work',
+  read_files: 'work',
+  write_file: 'work',
+  write_files: 'work',
+  write_image: 'work',
+  delete_file: 'work',
+  edit_file: 'work',
+  search_in_work: 'work',
+  set_cover: 'work',
+  build_catalog: 'work',
+  check_work_assets: 'work',
+  view_image: 'work',
+  draw_image: 'work',
+  copy_file: 'to_work',
+  render_music: 'work',
+};
+
+/**
  * 生成传给 OpenAI/DeepSeek API 的 `tools` 字段（结构化工具 schema）。
  * 只包含用户启用的工具，传给 chat/completions 接口的 tools 参数。
  */
@@ -1205,14 +1235,33 @@ export function buildToolsPayload(enabledTools: string[]): Array<{
 }> {
   return BRIDGE_TOOLS
     .filter(t => enabledTools.includes(t.name))
-    .map(t => ({
-      type: 'function' as const,
-      function: {
-        name: t.name,
-        description: t.description,
-        parameters: t.parameters,
-      },
-    }));
+    .map(t => {
+      const workKey = WORK_PARAM_BY_TOOL[t.name];
+      const parameters: BridgeTool['parameters'] = {
+        ...t.parameters,
+        properties: { ...t.parameters.properties },
+        required: [...t.parameters.required],
+      };
+      if (workKey) {
+        // work 可省略：运行时用「当前作品」补，模型不用每轮重复写
+        parameters.required = parameters.required.filter(key => key !== workKey);
+        const prop = parameters.properties[workKey];
+        if (prop) {
+          parameters.properties[workKey] = {
+            ...prop,
+            description: `${prop.description || '作品名'}（可省略，默认当前作品）`,
+          };
+        }
+      }
+      return {
+        type: 'function' as const,
+        function: {
+          name: t.name,
+          description: t.description,
+          parameters,
+        },
+      };
+    });
 }
 
 /**
@@ -1225,12 +1274,45 @@ export function accumulateToolCallDeltas(
   accumulator: Map<number, ResolvedToolCall>,
   deltas: ToolCallDelta[],
 ): Map<number, ResolvedToolCall> {
+  let nextIndex = 0;
+  for (const key of accumulator.keys()) nextIndex = Math.max(nextIndex, key + 1);
+  let lastIndex = accumulator.size > 0 ? Math.max(...accumulator.keys()) : -1;
+
   for (const d of deltas) {
-    if (d.index === undefined) continue;
-    let entry = accumulator.get(d.index);
+    let index = typeof d.index === 'number' ? d.index : undefined;
+
+    // TRAE/SOLO 的 tool_calls 可能不带 index：
+    // 有 id 就按 id 找已有调用；新调用（有 name）分配新 index；
+    // 只有 arguments 的续帧归到最后一个调用。
+    if (index === undefined) {
+      const id = typeof d.id === 'string' ? d.id.trim() : '';
+      if (id) {
+        for (const [key, entry] of accumulator.entries()) {
+          if (entry.id === id) {
+            index = key;
+            break;
+          }
+        }
+      }
+      if (index === undefined) {
+        const name = d.function?.name;
+        const args = d.function?.arguments;
+        if (name || (args === undefined && d.type)) {
+          index = nextIndex++;
+          lastIndex = index;
+        } else if (lastIndex >= 0) {
+          index = lastIndex;
+        } else {
+          index = nextIndex++;
+          lastIndex = index;
+        }
+      }
+    }
+
+    let entry = accumulator.get(index);
     if (!entry) {
       entry = { id: '', type: 'function', function: { name: '', arguments: '' } };
-      accumulator.set(d.index, entry);
+      accumulator.set(index, entry);
     }
     if (d.id) entry.id = d.id;
     if (d.type) entry.type = d.type as 'function';
@@ -1284,6 +1366,24 @@ export async function executeToolCall(
   args: Record<string, unknown>
 ): Promise<ToolResult> {
   try {
+    // 当前作品：请求里带了 work 就更新它；没带就用上一次的作品补上
+    const workParam = WORK_PARAM_BY_TOOL[toolName];
+    if (workParam) {
+      const explicit = typeof args[workParam] === 'string' ? String(args[workParam]).trim() : '';
+      if (explicit) {
+        setCurrentWork(explicit);
+      } else {
+        const current = getCurrentWork();
+        if (!current) {
+          return {
+            success: false,
+            error: '还没有当前作品。请先在参数里传 work（或先调用一次 list_works 看有哪些作品）。',
+          };
+        }
+        args = { ...args, [workParam]: current };
+      }
+    }
+
     const db = await getDatabase();
     const todoDb = await getTodoDatabase();
 
@@ -2678,6 +2778,7 @@ export async function executeToolCall(
         const content = typeof args.entry_content === 'string' ? args.entry_content : '';
         const entry = entryNameFor(name);
         const saved = await createWork(name, entry, content);
+        setCurrentWork(saved);
         // 与 createWork 内部同一条判据（shouldSeedNotes）：只有作品一出生就「有结构」才会真种笔记。
         // 单页 index.html 不种，所以这里也不能无条件给 guide 指针 —— 指一个不存在的文件会让 AI 去找。
         const seeded = shouldSeedNotes([], [entry]);
@@ -2696,12 +2797,14 @@ export async function executeToolCall(
         const newName = typeof args.new_name === 'string' ? args.new_name.trim() : '';
         if (!name || !newName) return { success: false, error: 'name / new_name 必填' };
         const saved = await renameWork(name, newName);
+        if (getCurrentWork() === name) setCurrentWork(saved);
         return { success: true, data: { name: saved, message: `已改名为「${saved}」` } };
       }
       case 'delete_work': {
         const name = typeof args.name === 'string' ? args.name.trim() : '';
         if (!name) return { success: false, error: 'name 必填' };
         await deleteWork(name);
+        if (getCurrentWork() === name) clearCurrentWork();
         return { success: true, data: { name, message: `已删除作品「${name}」` } };
       }
       case 'list_files': {
@@ -2905,6 +3008,23 @@ export async function executeToolCall(
           media: [{ kind: 'image', dataUrl, label: `${work}/${path}` }],
         };
       }
+      case 'render_music': {
+        const work = typeof args.work === 'string' ? args.work.trim() : '';
+        if (!work) return { success: false, error: 'work 必填（或先设置当前作品）' };
+        const result = await renderMusicInWork({
+          work,
+          engine: args.engine,
+          quality: args.quality,
+          score: args.score,
+          scorePath: args.scorePath,
+          output: args.output,
+          pianoroll: args.pianoroll,
+        });
+        if (!result.ok) {
+          return { success: false, error: result.error, data: result.data };
+        }
+        return { success: true, data: result.data };
+      }
       case 'check_work_assets': {
         const work = typeof args.work === 'string' ? args.work.trim() : '';
         const path = typeof args.path === 'string' ? args.path.trim() : '';
@@ -2987,71 +3107,44 @@ export async function executeToolCall(
       }
       case 'edit_file': {
         const work = typeof args.work === 'string' ? args.work.trim() : '';
-        if (!work) return { success: false, error: 'work 必填' };
-        const rawFiles = Array.isArray(args.files) ? (args.files as Array<Record<string, unknown>>) : [];
-        if (rawFiles.length === 0) return { success: false, error: 'files 不能为空' };
-        if (rawFiles.length > 12) {
-          return { success: false, error: `一次最多改 12 个文件，当前 ${rawFiles.length} 个，请分批发` };
+        const path = typeof args.path === 'string' ? args.path.trim() : '';
+        const oldString = typeof args.old_string === 'string' ? args.old_string : '';
+        const newString = typeof args.new_string === 'string' ? args.new_string : '';
+        if (!work || !path) return { success: false, error: 'work / path 必填' };
+        if (!oldString) return { success: false, error: 'old_string 不能为空' };
+
+        const file = await readWorkText(work, path);
+        if (!file) {
+          return { success: false, error: `文件不存在：${work}/${path}（新建文件请用 write_file / write_files）` };
         }
 
-        const changed: Array<{
-          path: string; edits: number; lines: number[]; charsBefore: number; charsAfter: number;
-        }> = [];
-        const failed: Array<{ path: string; error: string }> = [];
-        let totalEdits = 0;
+        const result = applyEdit(
+          file.text,
+          oldString,
+          newString,
+          args.replace_all === true || args.all === true,
+        );
+        if (!result.ok) {
+          return { success: false, error: describeEditFailure(result.failure) };
+        }
 
-        for (const item of rawFiles) {
-          const path = typeof item.path === 'string' ? item.path.trim() : '';
-          const rawEdits = Array.isArray(item.edits) ? (item.edits as Array<Record<string, unknown>>) : [];
-          if (!path) { failed.push({ path: '(空)', error: 'path 为空' }); continue; }
-          if (rawEdits.length === 0) { failed.push({ path, error: 'edits 为空' }); continue; }
-          if (rawEdits.length > EDIT_MAX_PER_FILE) {
-            failed.push({ path, error: `单个文件最多 ${EDIT_MAX_PER_FILE} 处编辑，请拆分` });
-            continue;
-          }
-
-          const file = await readWorkText(work, path);
-          if (!file) { failed.push({ path, error: '文件不存在（新建文件请用 write_file / write_files）' }); continue; }
-
-          const edits = rawEdits.map(edit => ({
-            find: typeof edit.find === 'string' ? edit.find : '',
-            replace: typeof edit.replace === 'string' ? edit.replace : '',
-            all: edit.all === true,
-          }));
-          const result = applyEdits(file.text, edits);
-          if (!result.ok) {
-            failed.push({ path, error: describeEditFailure(result.failure) });
-            continue;
-          }
-          if (result.text === file.text) { failed.push({ path, error: '替换后内容没有变化' }); continue; }
-
+        if (result.changed) {
           await writeWorkText(work, path, result.text, { reason: 'ai' });
-          totalEdits += result.applied.length;
-          changed.push({
-            path,
-            edits: result.applied.length,
-            lines: result.applied.flatMap(entry => entry.lines).slice(0, 20),
-            charsBefore: result.before,
-            charsAfter: result.after,
-          });
         }
 
-        if (changed.length === 0) {
-          return {
-            success: false,
-            error: `一处都没改成：\n${failed.map(item => `· ${item.path}：${item.error}`).join('\n')}`,
-          };
-        }
         return {
           success: true,
           data: {
             name: work,
-            files: changed,
-            failed: failed.length > 0 ? failed : undefined,
-            message: `改了 ${changed.length} 个文件、共 ${totalEdits} 处${failed.length > 0 ? `，${failed.length} 个失败` : ''}（没重写整份文件）`,
-            hint: failed.length > 0
-              ? '失败的都是原子作废的，按回执里的行号补上下文再调一次即可；已成功的不受影响'
-              : undefined,
+            path,
+            changed: result.changed,
+            replacements: result.replacements,
+            lines: result.lines,
+            charsBefore: result.before,
+            charsAfter: result.after,
+            message: result.changed
+              ? `改了 ${result.replacements} 处（第 ${result.lines.join('、')} 行），没重写整份文件`
+              : 'old_string 和 new_string 相同，内容没有变化（视为成功）',
           },
         };
       }

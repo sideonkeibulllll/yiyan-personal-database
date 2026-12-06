@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>音乐渲染站</title>
+<style>
+  :root {
+    --bg: #f3f5f4;
+    --card: #ffffff;
+    --text: #14181a;
+    --muted: #6b7280;
+    --line: #e4e7e6;
+    --accent: #12a150;
+    --accent-soft: #e8f8ef;
+    --danger: #c0392b;
+    --radius: 14px;
+    --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 15px/1.65 "PingFang SC", "SF Pro Text", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    padding: 36px 22px 64px;
+  }
+  .wrap { max-width: 1200px; margin: 0 auto; }
+  header { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; flex-wrap: wrap; margin-bottom: 22px; }
+  h1 { font-size: 26px; line-height: 1.25; margin: 0 0 6px; letter-spacing: -0.02em; }
+  .sub { color: var(--muted); font-size: 14px; margin: 0; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 8px;
+    background: var(--accent-soft); color: #0b6b35;
+    border: 1px solid #cdeedb; border-radius: 999px;
+    padding: 6px 14px; font-size: 13px; white-space: nowrap;
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+  .dot.off { background: #c9ced3; }
+
+  .templates { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 18px; }
+  .auth { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
+  .auth input {
+    width: 280px; max-width: 60vw; padding: 7px 12px; font: inherit; font-size: 13px;
+    border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--text);
+    font-family: var(--mono); outline: none;
+  }
+  .auth input:focus { border-color: var(--accent); }
+  .auth button {
+    padding: 7px 14px; font-size: 13px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--card); color: var(--text); cursor: pointer;
+  }
+  .auth button:hover { background: #f7f9f8; }
+  .auth-state { font-size: 12.5px; color: var(--muted); }
+  .tpl {
+    border: 1px solid var(--line); background: var(--card); color: var(--text);
+    border-radius: 999px; padding: 7px 16px; font: inherit; font-size: 13.5px; cursor: pointer;
+    transition: border-color .15s, background .15s;
+  }
+  .tpl:hover { border-color: #b9dcc8; }
+  .tpl.active { border-color: var(--accent); background: var(--accent-soft); color: #0b6b35; font-weight: 600; }
+  .tpl small { display: block; font-size: 11.5px; color: var(--muted); font-weight: 400; margin-top: 2px; }
+
+  .grid { display: grid; grid-template-columns: 1.18fr 1fr; gap: 18px; align-items: start; }
+  @media (max-width: 920px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; }
+  .card h2 { font-size: 15px; margin: 0 0 4px; font-weight: 600; }
+  .card .hint { color: var(--muted); font-size: 13px; margin: 0 0 14px; }
+  textarea {
+    width: 100%; min-height: 430px; resize: vertical;
+    border: 1px solid var(--line); border-radius: 10px;
+    background: #fbfcfc; color: var(--text);
+    font: 13px/1.6 var(--mono);
+    padding: 14px; outline: none;
+  }
+  textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(18, 161, 80, 0.12); }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+  button, .btn {
+    font: inherit; font-size: 14px; font-weight: 500;
+    border-radius: 9px; padding: 9px 18px; cursor: pointer;
+    border: 1px solid var(--line); background: #fff; color: var(--text);
+    text-decoration: none; display: inline-flex; align-items: center;
+    transition: background .15s, border-color .15s, transform .05s;
+  }
+  button:hover, .btn:hover { background: #f7f9f8; }
+  button:active { transform: translateY(1px); }
+  button.primary, .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover, .btn.primary:hover { background: #0f8c45; }
+  button:disabled { opacity: .55; cursor: not-allowed; }
+  .meta { display: flex; gap: 18px; flex-wrap: wrap; color: var(--muted); font-size: 13px; margin-top: 12px; min-height: 20px; }
+  .meta b { color: var(--text); font-weight: 600; font-family: var(--mono); font-size: 13px; }
+  audio { width: 100%; margin-top: 16px; }
+  #wave { width: 100%; height: 120px; display: block; margin-top: 14px; border-radius: 10px; background: #f7f9f8; }
+  .preview { display: none; }
+  .preview.show { display: block; }
+  .err { color: var(--danger); font-size: 13px; margin-top: 12px; min-height: 18px; }
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+  .chip {
+    font-family: var(--mono); font-size: 12px;
+    background: #f2f4f3; border: 1px solid var(--line);
+    border-radius: 999px; padding: 3px 10px; color: #46504a;
+  }
+  .chip.sample { background: var(--accent-soft); border-color: #cdeedb; color: #0b6b35; }
+  .api { margin-top: 18px; }
+  .api code, .api pre { font-family: var(--mono); font-size: 12.5px; }
+  .api pre {
+    background: #fbfcfc; border: 1px solid var(--line); border-radius: 10px;
+    padding: 12px 14px; overflow-x: auto; margin: 10px 0 0; color: #2d3338;
+  }
+  .api .endpoints { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 10px; color: var(--muted); font-size: 13px; }
+  footer { margin-top: 24px; color: var(--muted); font-size: 12.5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>音乐渲染站</h1>
+      <p class="sub">提交一份乐谱 JSON，服务端离线合成，返回 16bit 立体声 WAV。</p>
+    </div>
+    <div class="badge"><span class="dot off" id="dot"></span><span id="status">检查服务状态…</span></div>
+  </header>
+
+  <div class="auth">
+    <input id="token" type="password" placeholder="访问令牌" autocomplete="off" />
+    <button id="saveToken">保存令牌</button>
+    <span id="authState" class="auth-state"></span>
+  </div>
+
+  <div class="templates" id="templates"></div>
+
+  <div class="grid">
+    <section class="card">
+      <h2>乐谱</h2>
+      <p class="hint">start / dur 以拍为单位，tempo 为每分钟拍数；单次渲染上限 240 秒。</p>
+      <textarea id="score" spellcheck="false"></textarea>
+      <div class="row">
+        <button class="primary" id="render">渲染并试听</button>
+        <button id="format">格式化</button>
+        <button id="reset">重置为模板</button>
+      </div>
+      <div class="err" id="err"></div>
+      <div class="chips" id="instruments"></div>
+    </section>
+
+    <section class="card">
+      <h2>结果</h2>
+      <p class="hint">渲染完成后可直接试听并下载 wav 文件。</p>
+      <div id="meta" class="meta"></div>
+      <div class="preview" id="preview">
+        <canvas id="wave" width="900" height="120"></canvas>
+        <audio id="player" controls></audio>
+        <div class="row">
+          <a class="btn primary" id="download" download="score.wav" href="#">下载 WAV</a>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <section class="card api">
+    <h2>接口</h2>
+    <p class="hint">应用或 MCP 直接调用，返回 audio/wav 二进制。</p>
+    <pre id="curl"></pre>
+    <div class="endpoints">
+      <span>GET /api/templates</span>
+      <span>GET /api/template?id=&lt;id&gt;</span>
+      <span>GET /api/health</span>
+      <span>POST /api/render</span>
+    </div>
+  </section>
+
+  <footer>渲染在服务端完成，素材与工程无需随应用分发。采样素材仅用于个人学习研究。</footer>
+</div>
+
+<script>
+(function () {
+  var base = location.origin;
+  var scoreEl = document.getElementById('score');
+  var errEl = document.getElementById('err');
+  var metaEl = document.getElementById('meta');
+  var preview = document.getElementById('preview');
+  var player = document.getElementById('player');
+  var downloadEl = document.getElementById('download');
+  var renderBtn = document.getElementById('render');
+  var formatBtn = document.getElementById('format');
+  var resetBtn = document.getElementById('reset');
+  var dot = document.getElementById('dot');
+  var statusEl = document.getElementById('status');
+  var canvas = document.getElementById('wave');
+  var tplWrap = document.getElementById('templates');
+  var chipsEl = document.getElementById('instruments');
+  var templates = [];
+  var activeTpl = '';
+  var lastBlob = null;
+
+  var token = localStorage.getItem('render_token') || '';
+  var tokenInput = document.getElementById('token');
+  var authState = document.getElementById('authState');
+  tokenInput.value = token;
+  authState.textContent = token ? '令牌已保存' : '接口需要令牌';
+
+  /** 带 token 的接口请求 */
+  function api(path, opts) {
+    opts = opts || {};
+    var headers = Object.assign({}, opts.headers || {});
+    if (token) headers['X-Render-Token'] = token;
+    opts.headers = headers;
+    return fetch(path, opts);
+  }
+
+  var token = localStorage.getItem('render_token') || '';
+  var tokenInput = document.getElementById('token');
+  var authState = document.getElementById('authState');
+  tokenInput.value = token;
+  authState.textContent = token ? '令牌已保存' : '需要令牌才能调用接口';
+
+  function api(path, opts) {
+    opts = opts || {};
+    var headers = Object.assign({}, opts.headers || {});
+    if (token) headers['X-Render-Token'] = token;
+    opts.headers = headers;
+    return fetch(path, opts);
+  }
+
+  document.getElementById('curl').textContent =
+    'curl -X POST ' + base + '/api/render \\\n' +
+    '  -H "Content-Type: application/json" \\\n' +
+    '  --data @score.json \\\n' +
+    '  --output out.wav';
+
+  function fmtBytes(n) {
+    if (n > 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
+    return Math.round(n / 1024) + ' KB';
+  }
+
+  fetch('/api/health')
+    .then(function (r) { return r.json(); })
+    .then(function (d) {
+      dot.classList.remove('off');
+      var s = d.samples || {};
+      var regions = (s.legato || 0) + (s.detache || 0) + (s.violinsForte || 0) + (s.drums || 0) + (s.bass || 0) + (s.bassPicked || 0) + (s.epiano || 0);
+      var v = d.vault || {};
+      var vaultText = v.configured ? (v.ok ? ' · 仓库 ✓ ' + v.latencyMs + 'ms' : ' · 仓库 ✗') : ' · 仓库未配置';
+      statusEl.textContent = '在线 · v' + d.version + (regions ? ' · 采样 ' + regions + ' 音区' : '') + vaultText;
+      statusEl.title = v.configured ? ('仓库探针：' + (v.ok ? v.body : (v.error || '失败'))) : '未设置 VAULT_URL / VAULT_TOKEN';
+      chipsEl.innerHTML = '';
+      (d.instruments || []).forEach(function (inst) {
+        var el = document.createElement('span');
+        var isSample = d.samples && (
+          (inst.id === 'strings' && s.legato) ||
+          (inst.id === 'drums' && s.drums) ||
+          (inst.id === 'bass' && s.bass) ||
+          (inst.id === 'bass-picked' && s.bassPicked) ||
+          (inst.id === 'epiano' && s.epiano)
+        );
+        el.className = 'chip' + (isSample ? ' sample' : '');
+        el.textContent = inst.id;
+        el.title = inst.name + '：' + inst.desc;
+        chipsEl.appendChild(el);
+      });
+    })
+    .catch(function () { statusEl.textContent = '状态未知'; });
+
+  function loadTemplates() {
+    api('/api/templates')
+      .then(function (r) {
+        if (r.status === 401) throw new Error('unauthorized');
+        return r.json();
+      })
+      .then(function (list) {
+        templates = list;
+        tplWrap.innerHTML = '';
+        list.forEach(function (t) {
+          var b = document.createElement('button');
+          b.className = 'tpl';
+          b.innerHTML = t.name + '<small>' + t.desc + '</small>';
+          b.addEventListener('click', function () { loadTemplate(t.id); });
+          tplWrap.appendChild(b);
+        });
+        if (list.length) loadTemplate(list[0].id);
+      })
+      .catch(function (e) {
+        if (e.message === 'unauthorized') {
+          errEl.textContent = '未授权：请在上方填写访问令牌';
+          authState.textContent = '令牌无效或缺失';
+        } else {
+          errEl.textContent = '模板加载失败';
+        }
+      });
+  }
+
+  loadTemplates();
+
+  function markActive(id) {
+    activeTpl = id;
+    Array.prototype.forEach.call(tplWrap.children, function (el) { el.classList.remove('active'); });
+    var idx = templates.findIndex(function (t) { return t.id === id; });
+    if (idx >= 0 && tplWrap.children[idx]) tplWrap.children[idx].classList.add('active');
+  }
+
+  function loadTemplate(id) {
+    api('/api/template?id=' + encodeURIComponent(id))
+      .then(function (r) { return r.json(); })
+      .then(function (score) {
+        scoreEl.value = JSON.stringify(score, null, 2);
+        errEl.textContent = '';
+        markActive(id);
+      })
+      .catch(function () { errEl.textContent = '模板加载失败'; });
+  }
+
+  function drawWave(buffer) {
+    var dpr = window.devicePixelRatio || 1;
+    var w = canvas.clientWidth || 900;
+    var h = 120;
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    var ctx = canvas.getContext('2d');
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, w, h);
+    var data = buffer.getChannelData(0);
+    var step = Math.max(1, Math.floor(data.length / w));
+    var mid = h / 2;
+    ctx.strokeStyle = '#12a150';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (var x = 0; x < w; x++) {
+      var start = x * step;
+      var min = 1, max = -1;
+      for (var i = 0; i < step; i += 4) {
+        var v = data[start + i] || 0;
+        if (v < min) min = v;
+        if (v > max) max = v;
+      }
+      ctx.moveTo(x + 0.5, mid - max * (h * 0.44));
+      ctx.lineTo(x + 0.5, mid - min * (h * 0.44));
+    }
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(18,161,80,.18)';
+    ctx.beginPath();
+    ctx.moveTo(0, mid + 0.5);
+    ctx.lineTo(w, mid + 0.5);
+    ctx.stroke();
+  }
+
+  function render() {
+    errEl.textContent = '';
+    var body;
+    try {
+      body = JSON.parse(scoreEl.value);
+    } catch (e) {
+      errEl.textContent = 'JSON 解析失败：' + e.message;
+      return;
+    }
+    renderBtn.disabled = true;
+    renderBtn.textContent = '渲染中…';
+    metaEl.textContent = '';
+    var t0 = performance.now();
+
+    api('/api/render', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    })
+      .then(function (res) {
+        if (res.status === 401) throw new Error('未授权：请填写访问令牌');
+        if (!res.ok) {
+          return res.json().then(function (d) { throw new Error(d.error || ('HTTP ' + res.status)); });
+        }
+        var roundtrip = ((performance.now() - t0) / 1000).toFixed(2);
+        var audioSec = res.headers.get('X-Audio-Seconds');
+        var name = (body.title ? String(body.title) : 'score').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60) + '.wav';
+        return res.blob().then(function (blob) {
+          return { blob: blob, roundtrip: roundtrip, audioSec: audioSec, name: name };
+        });
+      })
+      .then(function (r) {
+        lastBlob = r.blob;
+        var url = URL.createObjectURL(r.blob);
+        player.src = url;
+        downloadEl.href = url;
+        downloadEl.download = r.name;
+        preview.classList.add('show');
+        metaEl.innerHTML =
+          '往返 <b>' + r.roundtrip + 's</b>' +
+          ' · 时长 <b>' + (r.audioSec ? Number(r.audioSec).toFixed(1) : '?') + 's</b>' +
+          ' · 大小 <b>' + fmtBytes(r.blob.size) + '</b>';
+        var actx = new (window.AudioContext || window.webkitAudioContext)();
+        r.blob.arrayBuffer().then(function (ab) { return actx.decodeAudioData(ab); })
+          .then(function (buffer) { drawWave(buffer); actx.close(); })
+          .catch(function () {});
+      })
+      .catch(function (e) { errEl.textContent = '渲染失败：' + e.message; })
+      .finally(function () {
+        renderBtn.disabled = false;
+        renderBtn.textContent = '渲染并试听';
+      });
+  }
+
+  renderBtn.addEventListener('click', render);
+  document.getElementById('saveToken').addEventListener('click', function () {
+    token = tokenInput.value.trim();
+    localStorage.setItem('render_token', token);
+    authState.textContent = token ? '令牌已保存' : '接口需要令牌';
+    errEl.textContent = '';
+    loadTemplates();
+  });
+  resetBtn.addEventListener('click', function () { if (activeTpl) loadTemplate(activeTpl); });
+  formatBtn.addEventListener('click', function () {
+    try {
+      scoreEl.value = JSON.stringify(JSON.parse(scoreEl.value), null, 2);
+      errEl.textContent = '';
+    } catch (e) { errEl.textContent = 'JSON 解析失败：' + e.message; }
+  });
+  scoreEl.addEventListener('keydown', function (e) {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') render();
+  });
+})();
+</script>
+</body>
+</html>

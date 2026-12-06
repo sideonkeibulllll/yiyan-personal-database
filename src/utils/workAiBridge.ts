@@ -159,6 +159,7 @@ export const WORK_GUIDE_MD = [
   '## 四、改文件的姿势',
   '',
   '- 改已有文件用 edit_file 做局部替换，**别用 write_file 整份重写**（长文件重打必漏行）。',
+  '- edit_file 一次只改一处；要改多个文件就在同一轮发多个 edit_file，系统会并行不同文件、串行同一个文件。',
   '- 一次要动多个文件就用 write_files / read_files 批量版，别一个文件一轮。',
   '- 封面不要为了封面去改 html：draw_image 或 copy_file 之后调 set_cover 写 mod.json 就行。',
   '',
@@ -184,6 +185,6 @@ export const WORK_GUIDE_MD = [
   '',
   '## 七、边界',
   '',
-  '- 作品是本地离线的：别假设有服务器、后端或数据库。',
+  '- 作品默认是本地离线的：别假设有服务器、后端或数据库。唯一的例外是用户明确要求的音乐云端渲染（render_music 的 engine: "cloud"）。',
   '- 不要把密钥、token、个人隐私写进作品文件。',
 ].join('\n');

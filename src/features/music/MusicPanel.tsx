@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { buildExampleScore } from '@/services/musicEngine';
 import type { MusicScore } from '@/services/musicEngine';
 import { renderScoreAsync } from '@/services/musicRenderClient';
+import { toPreviewWav } from '@/services/musicScoreTools';
 import {
   loadMusicRenderConfig,
   saveMusicRenderConfig,
@@ -74,7 +75,6 @@ export function MusicPanel() {
   const [fileName, setFileName] = useState('score.wav');
   const [stationUrl, setStationUrl] = useState(() => loadMusicRenderConfig().url);
   const [stationToken, setStationToken] = useState(() => loadMusicRenderConfig().token);
-  const [autoRender, setAutoRender] = useState(() => loadMusicRenderConfig().auto);
   const [stationState, setStationState] = useState('');
   const [testing, setTesting] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -102,8 +102,9 @@ export function MusicPanel() {
     setInfo(null);
     try {
       const { audio, elapsed } = await renderScoreAsync(score);
-      const wavBytes = new Uint8Array(audio.wav);
-      const blob = new Blob([wavBytes], { type: 'audio/wav' });
+      // 试听用 22.05k 单声道预览：240 秒也从 42MB 降到约 10MB，避免 WebView 被大 Blob 顶爆
+      const preview = toPreviewWav(new Uint8Array(audio.wav));
+      const blob = new Blob([preview.slice().buffer as ArrayBuffer], { type: 'audio/wav' });
       const title = typeof score.title === 'string' && score.title ? score.title : 'score';
       const safe = title.replace(/[\\/:*?"<>|]/g, '_').slice(0, 60) || 'score';
 
@@ -145,8 +146,8 @@ export function MusicPanel() {
   };
 
   const handleSaveStation = () => {
-    saveMusicRenderConfig({ url: stationUrl.trim(), token: stationToken.trim(), auto: autoRender });
-    setStationState('已保存，写入 score.json 后会自动渲染');
+    saveMusicRenderConfig({ url: stationUrl.trim(), token: stationToken.trim() });
+    setStationState('已保存；AI 调 render_music 时可用云端渲染');
   };
 
   const handleTestStation = async () => {
@@ -155,7 +156,6 @@ export function MusicPanel() {
     const result = await testMusicStation({
       url: stationUrl.trim(),
       token: stationToken.trim(),
-      auto: autoRender,
     });
     setStationState(
       result.ok
@@ -170,7 +170,7 @@ export function MusicPanel() {
       <div className="music-panel-head">
         <div>
           <h2>音乐渲染</h2>
-          <p>把乐谱 JSON 合成成 WAV。全程在本机完成，不上传、不联网。</p>
+          <p>把乐谱 JSON 合成成 WAV。本地引擎离线可用；云端渲染站需要地址与令牌。</p>
         </div>
         <span className={`music-badge${busy ? ' is-busy' : ''}`}>{busy ? '渲染中' : '本地合成'}</span>
       </div>
@@ -178,7 +178,7 @@ export function MusicPanel() {
       <section className="music-card">
         <div className="music-card-head">
           <span className="music-card-title">云端渲染站</span>
-          <span className="music-hint">作品里写入 score.json 后自动渲染成 render.wav</span>
+          <span className="music-hint">AI 用 render_music 显式渲染；这里可人工试听与调试</span>
         </div>
         <div className="music-cloud">
           <label className="music-field">
@@ -199,10 +199,6 @@ export function MusicPanel() {
               placeholder="X-Render-Token"
               spellCheck={false}
             />
-          </label>
-          <label className="music-check">
-            <input type="checkbox" checked={autoRender} onChange={e => setAutoRender(e.target.checked)} />
-            <span>自动渲染</span>
           </label>
           <button className="music-btn" onClick={handleSaveStation}>保存</button>
           <button className="music-btn" onClick={() => void handleTestStation()} disabled={testing}>

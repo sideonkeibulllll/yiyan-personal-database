@@ -73,6 +73,13 @@ import './Files.css';
 type Mode = 'preview' | 'source';
 type Panel = null | 'pages' | 'actions' | 'ai' | 'versions' | 'appdata' | 'newfile' | 'cover' | 'assets';
 
+/** 这些扩展名可以当文本读；其余的（wav/pdf/zip…）不要走 readWorkText 整份解码 */
+const TEXT_PREVIEW_RE = /\.(md|markdown|txt|json|csv|ts|tsx|js|jsx|mjs|css|scss|less|xml|yml|yaml|html?|svg|log|ini|toml)$/i;
+
+function isTextPreviewPath(path: string): boolean {
+  return TEXT_PREVIEW_RE.test(path);
+}
+
 interface PendingAiAsk {
   id: string;
   req: { kind: string; prompt: string; system?: string; thinking?: boolean; search?: boolean };
@@ -154,10 +161,14 @@ export function FileViewPage() {
   const handleBack = useCallback(() => backImplRef.current(), []);
 
   const [files, setFiles] = useState<WorkFile[]>([]);
+  /** 路径 → 字节数：给预览层先判大小，避免 40MB 音频先读成 base64 再判 */
+  const knownSizesRef = useRef<Record<string, number>>({});
   const [entry, setEntry] = useState<string | null>(null);
   const [manifest, setManifest] = useState<WorkManifest | null>(null);
   const [currentPath, setCurrentPath] = useState<string>('');
   const [text, setText] = useState('');
+  /** 非文本/二进制文件（wav、pdf、zip…）不按源码打开，避免整份解码卡死 */
+  const [binaryNotice, setBinaryNotice] = useState('');
   const [imageData, setImageData] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [missing, setMissing] = useState(false);
@@ -291,12 +302,28 @@ export function FileViewPage() {
       setImageData(b64 ? `data:${mime};base64,${b64}` : null);
       setText('');
       setDraft('');
-    } else {
-      const file = await readWorkText(work, path);
-      setImageData(null);
-      setText(file?.text ?? '');
-      setDraft(file?.text ?? '');
+      setBinaryNotice('');
+      return;
     }
+    if (!isTextPreviewPath(path)) {
+      // wav / pdf / zip 这类文件不能当 UTF-8 文本读：
+      // 40MB 的 wav 会先 atob 成 40MB 字符串再截断，主线程直接顶到 WebView 崩溃。
+      const size = knownSizesRef.current[path] ?? 0;
+      setImageData(null);
+      setText('');
+      setDraft('');
+      setBinaryNotice(
+        size > 0
+          ? `这是二进制文件（${formatFileSize(size)}），不按源码打开，避免整份解码卡死。`
+          : '这是二进制文件，不按源码打开，避免整份解码卡死。',
+      );
+      return;
+    }
+    const file = await readWorkText(work, path);
+    setImageData(null);
+    setText(file?.text ?? '');
+    setDraft(file?.text ?? '');
+    setBinaryNotice('');
   }, [work]);
 
   const load = useCallback(async () => {
@@ -316,6 +343,7 @@ export function FileViewPage() {
     // 作品包导入的作品带 mod.json，入口以清单为准（指向生成的目录页）
     const manifestDoc = await readWorkManifest(work);
     const entryPath = pickEntry(list.map(f => f.path), manifestDoc?.entry);
+    knownSizesRef.current = Object.fromEntries(list.map(f => [f.path, f.size]));
     setFiles(list);
     setEntry(entryPath);
     setManifest(manifestDoc);
@@ -340,6 +368,11 @@ export function FileViewPage() {
   }, [work, loadFile, requestedPage, location.key]);
 
   useEffect(() => { void load(); }, [load]);
+
+  // 文件列表变化（新建/导入/删除）时同步大小表；预览层用它先判大小
+  useEffect(() => {
+    knownSizesRef.current = Object.fromEntries(files.map(f => [f.path, f.size]));
+  }, [files]);
 
   // v4.2.0: 打开「设为封面」时才读缩略图（图片多的作品不必每次进页面都解码）
   useEffect(() => {
@@ -377,6 +410,7 @@ export function FileViewPage() {
       const report = await buildWorkPreview(work, currentPath, previewData, {
         recent: isCatalogPage ? listRecentPages(work) : [],
         ai: aiCfgRef.current,
+        knownSizes: knownSizesRef.current,
       });
       if (cancelled) return;
       setPreviewDoc({ path: currentPath, html: report?.html ?? '' });
@@ -411,7 +445,7 @@ export function FileViewPage() {
         const ref = typeof req.ref === 'string' ? req.ref : '';
         if (!id || !ref) return;
         const baseDir = resourceBaseDirOf(currentPath);
-        void resolveWorkResourceDataUrl(work, baseDir, ref).then(dataUrl => {
+        void resolveWorkResourceDataUrl(work, baseDir, ref, knownSizesRef.current).then(dataUrl => {
           const target = iframeRef.current?.contentWindow;
           if (!target) return;
           target.postMessage({ __yiyanResResult: { id, ref, dataUrl: dataUrl ?? undefined } }, '*');
@@ -1501,7 +1535,17 @@ export function FileViewPage() {
         <div className="file-view-body"><img className="file-view-image" src={imageData} alt={currentPath} /></div>
       )}
 
-      {loaded && !missing && !editing && !imageData && (!canPreview || mode === 'source') && (
+      {loaded && !missing && !editing && !imageData && binaryNotice && (
+        <div className="file-view-body">
+          <div className="files-empty">
+            <b>这个文件不能按文本预览</b>
+            <span>{binaryNotice}</span>
+            <span className="files-empty-note">音频/PDF/压缩包这类文件暂不按源码打开；可以先用「操作 → 导出作品包」在电脑上查看。</span>
+          </div>
+        </div>
+      )}
+
+      {loaded && !missing && !editing && !imageData && !binaryNotice && (!canPreview || mode === 'source') && (
         <div className="file-view-body"><pre>{text}</pre></div>
       )}
 

@@ -82,8 +82,9 @@ export async function streamChatCompletion(
   // 工具 schema（仅在有启用工具时传）
   if (toolsPayload.length > 0) {
     body.tools = toolsPayload;
-    // 让模型自主决定何时调用，必要时可改为 'required' 强制调用
+    // 让模型自主决定何时调用；并行调用让「读多个文件 / 改多个文件」一轮发完
     body.tool_choice = 'auto';
+    body.parallel_tool_calls = true;
   }
 
   // 思考模式参数

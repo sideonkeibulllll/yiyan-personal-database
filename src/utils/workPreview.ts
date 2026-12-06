@@ -127,7 +127,19 @@ async function replaceAsync(
  * v4.2.5：读不到 / 太大都在这里记账（以前 skipped 从来没被 push 过，
  * 超 6MB 的图静默保留原路径 → 必然裂图且查不出原因）。
  */
-async function dataUrlOf(work: string, path: string, report: PreviewReport): Promise<string | null> {
+async function dataUrlOf(
+  work: string,
+  path: string,
+  report: PreviewReport,
+  knownSizes?: Record<string, number>,
+): Promise<string | null> {
+  // 先看已知大小：40MB 的音频/视频如果先读成 base64 再判大小，
+  // 一次就会在主线程造出 50MB+ 的字符串，WebView 直接有崩的风险。
+  const known = knownSizes?.[path];
+  if (typeof known === 'number' && known > MAX_INLINE_BYTES) {
+    if (!report.skipped.includes(path)) report.skipped.push(path);
+    return null;
+  }
   const base64 = await readWorkBinary(work, path);
   if (!base64) {
     if (!report.missing.includes(path)) report.missing.push(path);
@@ -147,6 +159,7 @@ async function inlineCssUrls(
   baseDir: string,
   work: string,
   report: PreviewReport,
+  knownSizes?: Record<string, number>,
 ): Promise<string> {
   return replaceAsync(
     css,
@@ -156,7 +169,7 @@ async function inlineCssUrls(
       if (!refText || refText.startsWith('#')) return full;
       const path = resolveAssetPath(baseDir, refText);
       if (!path) return full;
-      const dataUrl = await dataUrlOf(work, path, report);
+      const dataUrl = await dataUrlOf(work, path, report, knownSizes);
       if (!dataUrl) return full;
       report.inlined += 1;
       return `url(${dataUrl})`;
@@ -253,13 +266,19 @@ export async function buildWorkPreview(
   work: string,
   pagePath: string,
   appData: Record<string, string>,
-  options: { recent?: RecentPage[]; ai?: WorkAiBridgeConfig } = {},
+  options: {
+    recent?: RecentPage[];
+    ai?: WorkAiBridgeConfig;
+    /** 已知文件大小（来自作品文件列表）：超大资源直接跳过，避免先读 40MB 再判大小 */
+    knownSizes?: Record<string, number>;
+  } = {},
 ): Promise<PreviewReport | null> {
   const file = await readWorkText(work, pagePath);
   if (!file) return null;
 
   const report: PreviewReport = { html: '', inlined: 0, missing: [], skipped: [] };
   const baseDir = dirOf(pagePath);
+  const knownSizes = options.knownSizes;
   let html = file.text;
 
   // 1. 原始的内联 <style> 块：先把里面的 url() 换掉
@@ -268,7 +287,7 @@ export async function buildWorkPreview(
     /<style\b([^>]*)>([\s\S]*?)<\/style\s*>/gi,
     async (full, _attrs, body) => {
       if (!/url\(/i.test(body ?? '')) return full;
-      const inlined = await inlineCssUrls(body ?? '', baseDir, work, report);
+      const inlined = await inlineCssUrls(body ?? '', baseDir, work, report, knownSizes);
       const open = full.slice(0, full.indexOf('>') + 1);
       return `${open}${inlined}</style>`;
     },
@@ -280,7 +299,7 @@ export async function buildWorkPreview(
     /(\bstyle\s*=\s*["'])([^"']*)(["'])/gi,
     async (full, pre, value, post) => {
       if (!/url\(/i.test(value ?? '')) return full;
-      const inlined = await inlineCssUrls(value ?? '', baseDir, work, report);
+      const inlined = await inlineCssUrls(value ?? '', baseDir, work, report, knownSizes);
       return `${pre}${inlined}${post}`;
     },
   );
@@ -300,12 +319,12 @@ export async function buildWorkPreview(
         report.missing.push(path);
         return tag;
       }
-      const body = await inlineCssUrls(css.text, dirOf(path), work, report);
+      const body = await inlineCssUrls(css.text, dirOf(path), work, report, knownSizes);
       report.inlined += 1;
       return `<style data-yiyan-src="${path.replace(/"/g, '&quot;')}">\n${body}\n</style>`;
     }
 
-    const dataUrl = await dataUrlOf(work, path, report);
+    const dataUrl = await dataUrlOf(work, path, report, knownSizes);
     if (!dataUrl) return tag;
     report.inlined += 1;
     return tag.replace(/(\bhref\s*=\s*["'])[^"']*(["'])/i, `$1${dataUrl}$2`);
@@ -342,7 +361,7 @@ export async function buildWorkPreview(
       if (!path) return full;
       // 包内的 html 不内联（多半是 iframe），保留原样避免嵌套文档踩坑
       if (/\.html?$/i.test(path)) return full;
-      const dataUrl = await dataUrlOf(work, path, report);
+      const dataUrl = await dataUrlOf(work, path, report, knownSizes);
       if (!dataUrl) return full;
       report.inlined += 1;
       return `${pre}${dataUrl}${post}`;
@@ -364,7 +383,7 @@ export async function buildWorkPreview(
           out.push(item);
           continue;
         }
-        const dataUrl = await dataUrlOf(work, path, report);
+        const dataUrl = await dataUrlOf(work, path, report, knownSizes);
         if (!dataUrl) {
           out.push(item);
           continue;

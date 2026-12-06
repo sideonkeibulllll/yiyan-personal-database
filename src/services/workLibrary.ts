@@ -15,6 +15,7 @@
 import { Filesystem, Directory } from './filesystemAdapter';
 import { migrateVersionKeys, purgeFileAssets, migrateFileAssets, snapshotVersion } from './fileAssets';
 import { emitWorkFileWritten } from './workEvents';
+import { clearCurrentWork, getCurrentWork, setCurrentWork } from './workContext';
 import { forgetWorkIdByWork } from './workIds';
 import { forgetWorkRecent } from './workRecent';
 import { WORK_GUIDE_MD, WORK_MEMORY_STUB, workReadmeStub } from '@/utils/workAiBridge';
@@ -591,6 +592,24 @@ export async function readWorkText(rawName: string, rel: string): Promise<WorkTe
   };
 }
 
+/**
+ * 读完整文本（不截断）。
+ *
+ * 给乐谱/JSON 这类「整份必须合法」的文件用：readWorkText 的 20 万字符截断
+ * 会把 6000 音符的合法乐谱截成半个 JSON，JSON.parse 直接报格式错。
+ * 上限 4MB，和渲染站请求体上限对齐。
+ */
+export async function readWorkTextFull(rawName: string, rel: string): Promise<string | null> {
+  const name = sanitizeWorkName(rawName);
+  const relPath = sanitizeRelPath(rel);
+  const base64 = await readRaw(name, relPath);
+  if (base64 === null) return null;
+  if (base64.length * 0.75 > 4 * 1024 * 1024) {
+    throw new Error(`${relPath} 超过 4MB，不能作为乐谱读取`);
+  }
+  return base64ToText(base64);
+}
+
 /** 写文本（新建或覆盖）。覆盖前自动存版本快照 */
 export async function writeWorkText(
   rawName: string,
@@ -779,6 +798,7 @@ export async function seedNotesAfterWrite(rawName: string, beforePaths: string[]
   }
   // 改名是结构变化：作品名（缓存键）整体换了，两个名字都要失效
   invalidateWorksCache(from, to);
+  if (getCurrentWork() === from) setCurrentWork(to);
   return to;
 }
 
@@ -840,6 +860,7 @@ export async function deleteWork(rawName: string): Promise<void> {
     /* ignore */
   }
   // 上面那条 rmdir / deleteFile 是目录级删除，不经过 deleteWorkFile，必须自己补失效
+  if (getCurrentWork() === name) clearCurrentWork();
   invalidateWorksCache(name);
 }
 

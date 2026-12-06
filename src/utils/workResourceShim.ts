@@ -97,9 +97,13 @@ export async function resolveWorkResourceDataUrl(
   work: string,
   baseDir: string,
   ref: string,
+  knownSizes?: Record<string, number>,
 ): Promise<string | null> {
   const path = resolveRelative(baseDir, ref);
   if (!path) return null;
+  // 先看已知大小：40MB 音频先读成 base64 再判大小，会在主线程造出 50MB+ 字符串
+  const known = knownSizes?.[path];
+  if (typeof known === 'number' && known > RESOURCE_MAX_BYTES) return null;
   let base64: string | null = null;
   try {
     base64 = await readWorkBinary(work, path);
