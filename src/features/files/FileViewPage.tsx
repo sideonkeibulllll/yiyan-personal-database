@@ -73,7 +73,6 @@ import { workAssetAvailable, workAssetPath, workAssetUrl } from '@/services/work
 import { AudioPreview } from './AudioPreview';
 import { VideoPreview } from './VideoPreview';
 import { IconBack, IconCopy, IconCheck, IconEdit, IconTrash, IconRename, IconPlus } from '@/components/icons';
-import { goBack } from '@/utils/navBack';
 import './Files.css';
 
 type Mode = 'preview' | 'source';
@@ -278,8 +277,28 @@ export function FileViewPage() {
    * 消息桥收到上报时同步这个值，下次切页才不会把同一页再加载一遍。
    */
   const lastNavigatedRef = useRef('');
-  /** 作品内还能不能再退一页（由宿主脚本上报 history.length） */
-  const canIframeBackRef = useRef(false);
+  /**
+   * 下一次「当前页上报」是否由宿主自己发起的切页（v6.0.1）。
+   *
+   * 真 URL 下站内点 `<a href>` 是浏览器自己导航的，React 只从上报里得知新页面；
+   * 而侧栏选页 / 返回上一页是宿主主动改 iframe.src。两者的区别必须记住，
+   * 否则会在返回时把目标页又压进返回栈，形成 A↔B 来回。
+   */
+  const pendingSelfNavRef = useRef('');
+  /**
+   * 作品内的前进栈（v4.2.3 / v6.0.1 起两种预览模式共用）。
+   *
+   * 只记**作品内路径**，不碰浏览器历史：
+   * - srcdoc 模式：切页时在 switchFile 里压栈；
+   * - 真 URL 模式：站内 `<a href>` 由浏览器导航，靠宿主脚本上报的当前页差量压栈。
+   *
+   * 为什么不直接 `iframe.contentWindow.history.back()`：iframe 与 App 共用同一条
+   * 会话历史（实测 iframe 内 history.back() 退的是顶层页面，history.length 也是顶层的），
+   * 退一页可能落在 iframe 自己的条目上——表现为「第一次点返回没反应」，
+   * 残留条目还会在文件库继续吃掉后续的返回点击。
+   */
+  const navStackRef = useRef<string[]>([]);
+  useEffect(() => { navStackRef.current = []; }, [work]);
   /** 切页后要滚到的锚点（链接写成 page.html#sec2 时用）；iframe 载入后发一次就清空 */
   const pendingScrollRef = useRef('');
   // 桥注入时的初始配置：只跟「日额度/联网开关」有关，不跟已用次数走。
@@ -288,6 +307,29 @@ export function FileViewPage() {
   aiCfgRef.current = { remaining: aiGrant.dailyLimit, allowSearch: aiGrant.allowSearch };
   const appDataRef = useRef<Record<string, string>>({});
   const saveTimerRef = useRef<number | null>(null);
+  /** v6.1.0：flush 时读「当前作品名」，rename 之后也能落到新作品上 */
+  const workRef = useRef(work);
+  workRef.current = work;
+
+  /**
+   * 立即落盘作品应用数据（v6.1.0）。
+   *
+   * 以前卸载时只 clearTimeout，最后 400ms 内的 localStorage 改动直接丢；
+   * 现在卸载 / 切后台 / pagehide 都先 flush 再清定时器。
+   * 只在真的有 pending 保存时写，避免每次退出都白写一份快照。
+   */
+  const flushAppData = useCallback(() => {
+    const hadPending = saveTimerRef.current !== null;
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (!hadPending) return;
+    const name = workRef.current;
+    if (!name) return;
+    void saveAppData(name, appDataRef.current);
+    void writeWorkAppDataSnapshot(name, appDataRef.current);
+  }, []);
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
   // 可拖动的悬浮球：收起是一颗球，点开横向展开成 退出 / 操作 / 选页
@@ -511,15 +553,27 @@ export function FileViewPage() {
 
       // 宿主脚本上报当前页：真 URL 下站内跳转是浏览器自己做的，这里只做记录
       if (data.__yiyanPage && typeof data.__yiyanPage === 'object') {
-        const page = data.__yiyanPage as { path?: unknown; canBack?: unknown };
-        canIframeBackRef.current = page.canBack === true;
+        const page = data.__yiyanPage as { path?: unknown };
         const rel = typeof page.path === 'string' ? page.path : '';
-        if (rel && rel !== currentPath) {
-          // 把「实际地址」同步掉，否则下次切页 React 会把同一页再加载一遍
-          lastNavigatedRef.current = workAssetPath(work, rel);
-          setCurrentPath(rel);
-          void loadFile(rel);
+        if (!rel) return;
+        if (rel === currentPath) {
+          // 宿主自己切页的回执：消费掉标记，别留到下一次站内跳转
+          if (pendingSelfNavRef.current === rel) pendingSelfNavRef.current = '';
+          return;
         }
+        if (pendingSelfNavRef.current === rel) {
+          pendingSelfNavRef.current = '';
+        } else {
+          // 浏览器自己完成的站内跳转（点链接 / 页内 location）：把上一页压进返回栈
+          pendingSelfNavRef.current = '';
+          const stack = navStackRef.current;
+          if (stack[stack.length - 1] !== currentPath) stack.push(currentPath);
+          if (stack.length > 20) stack.shift();
+        }
+        // 把「实际地址」同步掉，否则下次切页 React 会把同一页再加载一遍
+        lastNavigatedRef.current = workAssetPath(work, rel);
+        setCurrentPath(rel);
+        void loadFile(rel);
         return;
       }
 
@@ -542,25 +596,28 @@ export function FileViewPage() {
         const next = data.__yiyanAppData as Record<string, string>;
         appDataRef.current = next;
         if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = window.setTimeout(() => {
-          void saveAppData(work, appDataRef.current);
-          // 同步一份到作品目录：下次打开时 native 会把它内联进宿主脚本，
-          // 作品首帧就能读到正确的 localStorage（否则要等一次异步往返）
-          void writeWorkAppDataSnapshot(work, appDataRef.current);
-        }, 400);
+        saveTimerRef.current = window.setTimeout(() => { flushAppData(); }, 400);
       }
     };
     window.addEventListener('message', onMessage);
     return () => {
       window.removeEventListener('message', onMessage);
     };
-  }, [work, currentPath, assetMode, loadFile]);
+  }, [work, currentPath, assetMode, loadFile, flushAppData]);
 
-  // 未落盘的应用数据只能在**卸载时**丢——切页（currentPath 变化）不能清，
-  // 否则刚要保存的 localStorage 会跟着旧 effect 一起被清掉（v4.2.5 修）
-  useEffect(() => () => {
-    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-  }, []);
+  // v6.1.0：切页（currentPath 变化）不能清 pending —— 否则刚要保存的 localStorage
+  // 会跟着旧 effect 一起丢；但卸载 / 切后台 / pagehide 必须立刻 flush。
+  useEffect(() => {
+    const onHidden = () => { if (document.visibilityState === 'hidden') flushAppData(); };
+    const onPageHide = () => flushAppData();
+    document.addEventListener('visibilitychange', onHidden);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onHidden);
+      window.removeEventListener('pagehide', onPageHide);
+      flushAppData();
+    };
+  }, [flushAppData]);
 
   // iframe 消息桥：包内链接跳转（目录页点卡片 → 切到那一页继续预览）
   useEffect(() => {
@@ -891,16 +948,6 @@ export function FileViewPage() {
   };
 
   /**
-   * 作品内的前进栈（v4.2.3）
-   *
-   * 之前「退出」一律回入口页（目录），但用户从 目录→一→二→三 一路点下来时，
-   * 期望的是**退回上一页**（浏览器语义），而不是一步跳回目录。
-   * 这里只记路径：切页压栈、退出弹栈，栈空了才真的离开作品。
-   */
-  const navStackRef = useRef<string[]>([]);
-  useEffect(() => { navStackRef.current = []; }, [work]);
-
-  /**
    * 切到作品内某一页。
    * @param fromBack true = 由「退出/返回」触发，不要再往栈里压（否则会 A↔B 死循环）
    */
@@ -919,6 +966,8 @@ export function FileViewPage() {
       const el = iframeRef.current;
       const target = workAssetPath(work, path);
       if (el && lastNavigatedRef.current !== target) {
+        // 这次导航是宿主发起的：回来上报时不要再压栈
+        pendingSelfNavRef.current = path;
         lastNavigatedRef.current = target;
         el.src = target;
       }
@@ -964,21 +1013,10 @@ export function FileViewPage() {
 
   /* v4.2.2：每次渲染刷新「退出」的实现 —— 多页作品先回目录页，在目录页再退才离开作品 */
   /* v4.2.3：退出 = 作品内逐层后退（目录→一→二→三 退到二），栈空了才离开作品 */
+  /* v6.0.1：真 URL 也走这条栈 —— 不再让 iframe 碰浏览器会话历史 */
   backImplRef.current = () => {
     setEditing(false);
     setPanel(null);
-
-    if (assetMode) {
-      // 真 URL 下 iframe 自己维护会话历史：先在作品内部退一页，页面状态不会丢
-      if (canIframeBackRef.current) {
-        canIframeBackRef.current = false;
-        iframeRef.current?.contentWindow?.postMessage({ __yiyanBack: 1 }, '*');
-        return;
-      }
-      if (backTo) navigate(backTo, { replace: true });
-      else goBack(navigate, '/files');
-      return;
-    }
 
     const stack = navStackRef.current;
     const prev = stack.pop();
@@ -991,8 +1029,11 @@ export function FileViewPage() {
       void switchFile(entry, { fromBack: true });
       return;
     }
-    if (backTo) navigate(backTo, { replace: true });
-    else goBack(navigate, '/files');
+    // 退出作品：显式 replace 到来源页。
+    // 不用 navigate(-1)：作品 iframe 的导航会和 App 的 SPA 历史共用同一条会话历史，
+    // 退一页可能退在 iframe 的条目上（看起来没反应），残留条目还会继续吃掉
+    // 文件库里的返回点击 —— 这就是「退 4 次才出去」的来源。
+    navigate(backTo || '/files', { replace: true });
   };
 
   /**
@@ -1509,7 +1550,7 @@ export function FileViewPage() {
           {missingReason === 'unreadable' && (
             <p className="files-empty-hint">回列表刷新一次再看；如果一直这样，作品可能需要在列表页重新导入。</p>
           )}
-          <button type="button" className="files-create-btn" onClick={() => navigate('/files', { replace: true })}>回作品列表</button>
+          <button type="button" className="files-create-btn" onClick={() => navigate(backTo || '/files', { replace: true })}>回作品列表</button>
         </div>
       )}
 
@@ -1742,16 +1783,18 @@ export function FileViewPage() {
 
       {loaded && !missing && !editing && canPreview && mode === 'preview' && (assetMode || previewReady) && (
         <iframe
-          // 真 URL 下只在换作品时重建：站内跳转靠 iframe 自己的历史，
+          // 真 URL 下只在换作品时重建：站内跳转靠 iframe 自己导航，
           // 用 currentPath 当 key 会把用户刚点开的那一页又重建一次（搜索和滚动全丢）
           key={assetMode ? `asset-${work}` : `${currentPath}-${previewToken}`}
           ref={el => {
             iframeRef.current = el;
             if (!el || !assetMode) return;
             // src 不交给 React 管：站内导航后 React 里记的还是旧地址，
-            // 让它 diff 会把页面「纠正」回去再加载一遍
+            // 让它 diff 会把页面「纠正」回去再加载一遍。
+            // 判据用元素自己的 src 属性而不是 lastNavigatedRef：切到源码 / 编辑态时
+            // iframe 会被卸载，回来时是新元素——此时必须重新给地址，否则一片空白。
             const target = workAssetPath(work, currentPath);
-            if (lastNavigatedRef.current !== target) {
+            if (!el.hasAttribute('src')) {
               lastNavigatedRef.current = target;
               el.src = target;
             }

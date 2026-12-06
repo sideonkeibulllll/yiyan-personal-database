@@ -238,8 +238,9 @@ export async function migrateFileAssets(from: string, to: string): Promise<void>
       const v = cursor.value as FileVersion;
       if (v.name === from || v.name.startsWith(from + '/')) {
         const nextName = v.name === from ? to : to + v.name.slice(from.length);
+        // v6.1.0：保留 id 原地改名即可。以前 put 之后又 cursor.delete()，
+        // 把刚迁移的那条记录（同一个 id）立刻删掉了 —— 改名会丢光版本快照。
         vStore.put({ ...v, name: nextName });
-        cursor.delete();
       }
       cursor.continue();
     };
@@ -260,8 +261,8 @@ export async function migrateVersionKeys(fromKey: string, toKey: string): Promis
       const cursor = cursorReq.result;
       if (!cursor) return;
       const v = cursor.value as FileVersion;
+      // v6.1.0：同理，保留 id 原地改名，不能再 cursor.delete() 把迁移结果删掉。
       vStore.put({ ...v, name: toKey });
-      cursor.delete();
       cursor.continue();
     };
   });

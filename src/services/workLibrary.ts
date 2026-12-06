@@ -83,7 +83,12 @@ export interface WorkTextContent {
 
 export function sanitizeWorkName(raw: string): string {
   const base = (raw || '').replace(/[\\/]/g, '-').replace(/[\u0000-\u001f]/g, '').trim();
-  return base.length > 0 ? base.slice(0, 120) : 'untitled';
+  if (!base) return 'untitled';
+  // v6.1.0：纯点号（`.` / `..` / `...`）是路径段，不是作品名。
+  // 以前只挡了斜杠，`workPath('..')` 会落到 works/..（整个 files 目录），
+  // 一个 name 为 ".." 的作品包在「同 id 升级」时甚至会把里面所有作品删光。
+  if (/^\.+$/.test(base)) return 'untitled';
+  return base.slice(0, 120);
 }
 
 /** 相对路径清洗：`\`→`/`、去首尾`/`、丢 `.`/`..` 段（越界直接折断） */

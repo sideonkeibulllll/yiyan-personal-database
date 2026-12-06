@@ -46,7 +46,6 @@ import { bytesToBase64 } from '@/services/traeImage';
 import { describeBundleResult, importBundle, looksLikeZip } from '@/services/workBundle';
 import { localDateKey } from '@/utils/localDate';
 import { IconBack, IconPlus, IconTrash, IconCopy, IconEdit, IconCheck, IconMore } from '@/components/icons';
-import { goBack } from '@/utils/navBack';
 import './Files.css';
 
 type Filter = 'all' | 'html' | 'text' | 'other';
@@ -59,6 +58,16 @@ const FILTERS: Array<{ key: Filter; label: string }> = [
 ];
 
 const IMPORT_ACCEPT = '.html,.htm,.txt,.md,.markdown,.css,.js,.json,.csv,.svg,.xml,.yml,.yaml,.png,.jpg,.jpeg,.gif,.webp,.zip';
+
+/**
+ * 作品墙首屏只挂这么多张卡（v6.1.0）。
+ *
+ * 以前三个区域都是 items.map，作品一多就是几千个 DOM 节点一次性进页面；
+ * 实测 5k 作品首帧 976ms / 4.5 万节点 / 61MB 堆，20k 作品 3s / 18 万节点。
+ * 现在首屏 120 张，触底再追加（IntersectionObserver + 手动兜底按钮）。
+ */
+const INITIAL_VISIBLE = 120;
+const VISIBLE_STEP = 120;
 
 const TEMPLATES: Array<{ key: string; label: string; name: string; content: string }> = [
   { key: 'blank', label: '空白', name: 'untitled.txt', content: '' },
@@ -162,6 +171,9 @@ export function FileManagerPage({ embedded = false }: FileManagerPageProps) {
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const pressTimerRef = useRef<number | null>(null);
+  /** 作品墙当前挂载多少张卡（搜索/最近两处共用） */
+  const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE);
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
 
   const flash = useCallback((text: string) => {
     setToast(text);
@@ -258,12 +270,36 @@ export function FileManagerPage({ embedded = false }: FileManagerPageProps) {
 
   const totalSize = useMemo(() => works.reduce((sum, w) => sum + (w.size || 0), 0), [works]);
 
-  // v4.2.2：退出作品统一落到「文件与作品」列表（/files），不再回设置面板。
-  // 原因：设置里的管理器和独立 /files 是同一个列表的两种壳，退出回设置页会让用户
-  // 觉得「我只是关掉一个 html，怎么跑到设置里了」；而 /files 自己有返回键能回设置。
-  // 另：这一条让「退出」有明确目的地，不再依赖 history.back() 猜上一页。
+  /** v6.1.0：搜索词/筛选变化时回到首屏数量，避免“搜索 1 个结果还挂着 5000 张卡”的错觉 */
+  useEffect(() => { setVisibleCount(INITIAL_VISIBLE); }, [keyword, filter]);
+
+  /** 当前列表实际可追加的总数（搜索看 items，默认区看最近使用） */
+  const pagedTotal = searching ? items.length : recentItems.length;
+  const shownCount = Math.min(visibleCount, pagedTotal);
+
+  // 触底自动追加（提前 800px）；IntersectionObserver 不可用时靠下面的「加载更多」按钮
+  useEffect(() => {
+    const el = loadMoreRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const io = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        setVisibleCount(count => Math.min(count + VISIBLE_STEP, pagedTotal));
+      }
+    }, { rootMargin: '800px 0px' });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [pagedTotal, shownCount, searching]);
+
+  // v6.0.1：退出作品回「你是从哪个壳进来的」——
+  // 设置里的内嵌管理器回设置的文件面板（/settings?tab=files），独立 /files 回自己。
+  // 之前一律回 /files，会让从设置进来的人莫名落到另一个壳里，那一页的返回又走
+  // history.back()，于是被作品 iframe 留下的会话历史条目一层层吃掉。
+  // 用 replace 打开：作品相当于管理器的全屏详情，不额外占一条浏览器历史；
+  // 否则「打开 N 个作品 → 回列表」会在历史里留下 N 条一模一样的列表页，
+  // 列表的返回键要按 N 次才能穿过它们（实测 iframe 与他们共用同一条会话历史）。
   const openWork = (name: string) => navigate(`/files/${encodeURIComponent(name)}`, {
-    state: { yiyanBackTo: '/files' },
+    replace: true,
+    state: { yiyanBackTo: embedded ? '/settings?tab=files' : '/files' },
   });
 
   // ===== 长按 / 右键菜单 =====
@@ -514,6 +550,19 @@ export function FileManagerPage({ embedded = false }: FileManagerPageProps) {
     );
   };
 
+  /** v6.1.0：作品墙底部的「还有 N 个」——自动触底的兜底，也是手动入口 */
+  const renderLoadMore = (rest: number) => (
+    <div className="files-loadmore" ref={loadMoreRef}>
+      <button
+        type="button"
+        className="files-create-btn ghost"
+        onClick={() => setVisibleCount(count => Math.min(count + VISIBLE_STEP, pagedTotal))}
+      >
+        还有 {rest} 个作品 · 加载更多
+      </button>
+    </div>
+  );
+
   return (
     <div className={`files-page ${embedded ? 'embedded' : ''} ${selectMode ? 'selecting' : ''}`}>
       {!embedded && (
@@ -521,8 +570,11 @@ export function FileManagerPage({ embedded = false }: FileManagerPageProps) {
           <button
             type="button"
             className="files-bar-btn"
-            onClick={() => goBack(navigate, '/')}
-            title="返回上一页"
+            // v6.0.1：显式落到首页，不再用 navigate(-1)。
+            // 作品 iframe 的导航与 App 共用同一条会话历史，历史里会留下一次
+            // 「看不见的」条目；用后退键会被这些条目一层层吃掉（点 4 次才动）。
+            onClick={() => navigate('/', { replace: true })}
+            title="返回首页"
           >
             <IconBack />
           </button>
@@ -652,9 +704,12 @@ export function FileManagerPage({ embedded = false }: FileManagerPageProps) {
           </div>
         )}
 
-        {/* 搜索/筛选：扁平网格 */}
+        {/* 搜索/筛选：扁平网格（v6.1.0：只挂前 shownCount 张，触底追加） */}
         {!loading && searching && items.length > 0 && (
-          <div className="files-grid">{items.map(item => renderCard(item))}</div>
+          <>
+            <div className="files-grid">{items.slice(0, shownCount).map(item => renderCard(item))}</div>
+            {shownCount < items.length && renderLoadMore(items.length - shownCount)}
+          </>
         )}
 
         {/* 双区域 */}
@@ -672,7 +727,8 @@ export function FileManagerPage({ embedded = false }: FileManagerPageProps) {
             {recentItems.length > 0 && (
               <section className="files-zone">
                 <h2 className="files-zone-title">最近使用</h2>
-                <div className="files-grid">{recentItems.map(item => renderCard(item))}</div>
+                <div className="files-grid">{recentItems.slice(0, shownCount).map(item => renderCard(item))}</div>
+                {shownCount < recentItems.length && renderLoadMore(recentItems.length - shownCount)}
               </section>
             )}
           </>

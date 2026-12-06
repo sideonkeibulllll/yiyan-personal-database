@@ -444,7 +444,12 @@ const ChatMessageItem = memo(function ChatMessageItem({
                     className="chat-file-card"
                     onClick={() => {
                       const query = target.page ? `?page=${encodeURIComponent(target.page)}` : '';
-                      navigate(`/files/${encodeURIComponent(target.work)}${query}`);
+                      // v6.0.1：作品是全屏详情，用 replace 打开（不占一条历史），
+                      // 返回时按 yiyanBackTo 显式回 chat —— 不再靠 history.back()。
+                      navigate(
+                        `/files/${encodeURIComponent(target.work)}${query}`,
+                        { replace: true, state: { yiyanBackTo: '/chat' } },
+                      );
                     }}
                   >
                     <span className="chat-file-card-icon"><IconFile size={16} /></span>

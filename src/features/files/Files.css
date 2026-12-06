@@ -305,7 +305,20 @@
   gap: 8px;
 }
 
-.files-tile { position: relative; min-width: 0; }
+/* v6.1.0：作品墙触底追加的兜底按钮 */
+.files-loadmore {
+  display: flex;
+  justify-content: center;
+  padding: 14px 0 6px;
+}
+
+.files-tile {
+  position: relative;
+  min-width: 0;
+  /* v6.1.0：屏外卡片跳过布局/绘制；配合首屏 120 张，作品多时滚动更稳 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 150px;
+}
 
 .files-tile-main {
   display: block;

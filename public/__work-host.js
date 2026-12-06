@@ -121,7 +121,6 @@
         path: currentRel(),
         title: document.title || '',
         ready: !!ready,
-        canBack: window.history.length > 1,
       },
     });
   }
@@ -189,12 +188,6 @@
   window.addEventListener('message', function (ev) {
     var d = ev.data;
     if (!d) return;
-
-    // 返回：让 iframe 自己退一页（跨源直接摸 contentWindow.history 不可靠）
-    if (d.__yiyanBack) {
-      try { window.history.back(); } catch (e) { /* ignore */ }
-      return;
-    }
 
     // 宿主带过来锚点（深链 ?page=x#sec）：自己滚过去，浏览器不会替我们做
     if (typeof d.__yiyanScrollTo === 'string' && d.__yiyanScrollTo) {
