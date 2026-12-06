@@ -69,7 +69,7 @@ import { resolveWorkResourceDataUrl, resourceBaseDirOf } from '@/utils/workResou
 import { exportWorkToDevice } from '@/services/workBundle';
 import { bytesToBase64 } from '@/services/traeImage';
 import { mediaKindOf, mimeOfPath } from '@/services/mediaPreview';
-import { workAssetAvailable, workAssetPath } from '@/services/workAssetUrl';
+import { workAssetAvailable, workAssetPath, workAssetUrl } from '@/services/workAssetUrl';
 import { AudioPreview } from './AudioPreview';
 import { VideoPreview } from './VideoPreview';
 import { IconBack, IconCopy, IconCheck, IconEdit, IconTrash, IconRename, IconPlus } from '@/components/icons';
@@ -349,8 +349,14 @@ export function FileViewPage() {
       return;
     }
     if (isImagePath(path)) {
-      const b64 = await readWorkBinary(work, path);
-      setImageData(b64 ? `data:${mimeOfPath(path)};base64,${b64}` : null);
+      // 原生：直接给 URL，解码、缓存、离屏回收全归 WebView，JS 不碰 base64
+      const assetUrl = workAssetUrl(work, path);
+      if (assetUrl) {
+        setImageData(assetUrl);
+      } else {
+        const b64 = await readWorkBinary(work, path);
+        setImageData(b64 ? `data:${mimeOfPath(path)};base64,${b64}` : null);
+      }
       setText('');
       setDraft('');
       setBinaryNotice('');

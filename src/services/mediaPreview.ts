@@ -194,23 +194,26 @@ function tag4(bytes: Uint8Array, at: number): string {
   return String.fromCharCode(bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]);
 }
 
-/**
- * 直接读 PCM 画包络。
- *
- * 走这条路而不是 decodeAudioData：45MB 的 wav 解码成 AudioBuffer 要再占 100MB+ 的
- * Float32（立体声 44.1k × 300 秒）。波形只是"哪一段响"，不需要采样级精度，
- * 在原始字节上抽样就够，而且一个字节都不用多分配。
- */
-export function wavPeaks(bytes: Uint8Array, buckets: number): MediaPeaks | null {
-  if (bytes.length < 44 || buckets <= 0) return null;
-  if (tag4(bytes, 0) !== 'RIFF' || tag4(bytes, 8) !== 'WAVE') return null;
+interface WavHeader {
+  /** 1 = 整型 PCM，3 = IEEE float */
+  format: number;
+  channels: number;
+  sampleRate: number;
+  bits: number;
+  /** data 块第一个采样在文件里的绝对偏移 */
+  dataStart: number;
+  /** data 块声明的字节数（可能大于文件实际长度） */
+  dataLen: number;
+}
 
+function parseWavHeader(bytes: Uint8Array): WavHeader | null {
+  if (bytes.length < 44 || tag4(bytes, 0) !== 'RIFF' || tag4(bytes, 8) !== 'WAVE') return null;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let offset = 12;
+  let format = 0;
   let channels = 0;
   let sampleRate = 0;
   let bits = 0;
-  let format = 0;
   let dataStart = -1;
   let dataLen = 0;
 
@@ -224,45 +227,63 @@ export function wavPeaks(bytes: Uint8Array, buckets: number): MediaPeaks | null 
       bits = view.getUint16(offset + 22, true);
     } else if (id === 'data') {
       dataStart = offset + 8;
-      dataLen = Math.min(size, bytes.length - dataStart);
+      dataLen = size;
       break;
     }
     offset += 8 + size + (size % 2);
   }
 
-  // 1 = 整型 PCM，3 = IEEE float；ADPCM 之类在这里算不了，交给调用方换方案
-  if (dataStart < 0 || (format !== 1 && format !== 3)) return null;
+  if (dataStart < 0) return null;
+  if (format !== 1 && format !== 3) return null;
   if (!channels || !sampleRate || !bits) return null;
+  return { format, channels, sampleRate, bits, dataStart, dataLen };
+}
 
+function readSampleAt(view: DataView, at: number, format: number, bits: number): number {
+  if (format === 3) {
+    if (bits === 32 && at + 4 <= view.byteLength) return view.getFloat32(at, true);
+    return 0;
+  }
+  if (bits === 8) return (view.getUint8(at) - 128) / 128;
+  if (bits === 16) return view.getInt16(at, true) / 32768;
+  if (bits === 24) {
+    const lo = view.getUint8(at);
+    const mid = view.getUint8(at + 1);
+    const hi = view.getInt8(at + 2);
+    return ((hi << 16) | (mid << 8) | lo) / 8388608;
+  }
+  if (bits === 32) return view.getInt32(at, true) / 2147483648;
+  return 0;
+}
+
+/**
+ * 直接读 PCM 画包络（字节已经在手里时用）。
+ *
+ * 走这条路而不是 decodeAudioData：45MB 的 wav 解码成 AudioBuffer 要再占 100MB+ 的
+ * Float32（立体声 44.1k × 300 秒）。波形只是"哪一段响"，不需要采样级精度，
+ * 在原始字节上抽样就够，而且一个字节都不用多分配。
+ */
+export function wavPeaks(bytes: Uint8Array, buckets: number): MediaPeaks | null {
+  if (buckets <= 0) return null;
+  const header = parseWavHeader(bytes);
+  if (!header) return null;
+
+  const { format, channels, sampleRate, bits, dataStart } = header;
   const bytesPerSample = bits / 8;
   const frameSize = bytesPerSample * channels;
   if (!Number.isFinite(bytesPerSample) || frameSize <= 0) return null;
+
+  const available = Math.max(0, bytes.length - dataStart);
+  const dataLen = Math.min(header.dataLen, available);
   const frames = Math.floor(dataLen / frameSize);
   if (frames <= 0) return null;
 
-  const readSample = (at: number): number => {
-    if (format === 3) {
-      if (bits === 32) return view.getFloat32(at, true);
-      return 0;
-    }
-    if (bits === 8) return (view.getUint8(at) - 128) / 128;
-    if (bits === 16) return view.getInt16(at, true) / 32768;
-    if (bits === 24) {
-      const lo = view.getUint8(at);
-      const mid = view.getUint8(at + 1);
-      const hi = view.getInt8(at + 2);
-      return ((hi << 16) | (mid << 8) | lo) / 8388608;
-    }
-    if (bits === 32) return view.getInt32(at, true) / 2147483648;
-    return 0;
-  };
-
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const min = new Float32Array(buckets).fill(1);
   const max = new Float32Array(buckets).fill(-1);
   const framesPerBucket = frames / buckets;
   // 每个桶最多看 160 帧：45MB 的 wav（约 1180 万帧）也只是一万多字节的读取量
-  const samplesPerBucket = Math.min(framesPerBucket, 160);
-  const step = Math.max(1, Math.floor(framesPerBucket / samplesPerBucket));
+  const step = Math.max(1, Math.floor(framesPerBucket / 160));
 
   for (let bucket = 0; bucket < buckets; bucket++) {
     const from = Math.floor(bucket * framesPerBucket);
@@ -273,7 +294,7 @@ export function wavPeaks(bytes: Uint8Array, buckets: number): MediaPeaks | null 
       const base = dataStart + frame * frameSize;
       if (base + frameSize > bytes.length) break;
       for (let ch = 0; ch < channels; ch++) {
-        const value = readSample(base + ch * bytesPerSample);
+        const value = readSampleAt(view, base + ch * bytesPerSample, format, bits);
         if (value < lo) lo = value;
         if (value > hi) hi = value;
       }
@@ -283,10 +304,84 @@ export function wavPeaks(bytes: Uint8Array, buckets: number): MediaPeaks | null 
     max[bucket] = Math.min(1, hi);
   }
 
+  return { min, max, duration: frames / sampleRate, sampleRate, channels, exact: false };
+}
+
+/** 取一段字节；服务端不支持 Range 时返回 null，调用方自己降级 */
+async function fetchRange(url: string, start: number, end: number): Promise<Uint8Array | null> {
+  try {
+    const resp = await fetch(url, { headers: { Range: `bytes=${start}-${end}` } });
+    if (!resp.ok || resp.status === 416) return null;
+    return new Uint8Array(await resp.arrayBuffer());
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 边走 Range 边算包络（v5.9.0）。
+ *
+ * 这是"40MB 的 wav 不该把渲染进程顶爆"的正面答案：
+ * 不把文件读进 JS，而是按 1MB 一块向 WebView 要，算完就丢，
+ * 内存峰值恒定在一块以内。只读前 maxSeconds 秒 —— 波形是取形状，不需要整首。
+ *
+ * 前提是文件服务支持 Range（WorkAssetServer 自己实现了，没用 Capacitor 那套假的）。
+ */
+export async function fetchWavPeaks(
+  url: string,
+  buckets: number,
+  maxSeconds = 90,
+): Promise<MediaPeaks | null> {
+  if (buckets <= 0) return null;
+
+  // 头最多 256KB：fmt + data 的定位信息都在最前面
+  const head = await fetchRange(url, 0, 256 * 1024 - 1);
+  if (!head) return null;
+  const header = parseWavHeader(head);
+  if (!header) return null;
+
+  const { format, channels, sampleRate, bits, dataStart } = header;
+  const bytesPerSample = bits / 8;
+  const frameSize = bytesPerSample * channels;
+  if (!Number.isFinite(frameSize) || frameSize <= 0) return null;
+
+  const totalFrames = Math.floor(header.dataLen / frameSize);
+  if (totalFrames <= 0) return null;
+
+  const framesWanted = Math.min(totalFrames, Math.floor(maxSeconds * sampleRate));
+  const bytesWanted = framesWanted * frameSize;
+
+  const min = new Float32Array(buckets).fill(1);
+  const max = new Float32Array(buckets).fill(-1);
+  const stepFrames = Math.max(1, Math.floor(framesWanted / (buckets * 160)));
+  const CHUNK = 1 << 20;
+
+  for (let offset = 0; offset < bytesWanted; offset += CHUNK) {
+    const end = Math.min(bytesWanted, offset + CHUNK) - 1;
+    const chunk = await fetchRange(url, dataStart + offset, dataStart + end);
+    if (!chunk || chunk.length < frameSize) break;
+    const view = new DataView(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    const baseFrame = Math.floor(offset / frameSize);
+    const framesHere = Math.floor(chunk.length / frameSize);
+    for (let frame = 0; frame < framesHere; frame += stepFrames) {
+      const frameIndex = baseFrame + frame;
+      const bucket = Math.min(buckets - 1, Math.floor((frameIndex / framesWanted) * buckets));
+      for (let ch = 0; ch < channels; ch++) {
+        const value = readSampleAt(view, frame * frameSize + ch * bytesPerSample, format, bits);
+        if (value < min[bucket]) min[bucket] = value;
+        if (value > max[bucket]) max[bucket] = value;
+      }
+    }
+  }
+
+  for (let i = 0; i < buckets; i++) {
+    if (min[i] > max[i]) { min[i] = 0; max[i] = 0; }
+  }
+
   return {
     min,
     max,
-    duration: frames / sampleRate,
+    duration: totalFrames / sampleRate,
     sampleRate,
     channels,
     exact: false,

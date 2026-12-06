@@ -15,6 +15,7 @@ import {
   releaseMediaUrl,
   resolveNativeMediaUrl,
 } from '@/services/mediaPreview';
+import { workAssetUrl } from '@/services/workAssetUrl';
 
 interface VideoPreviewProps {
   work: string;
@@ -37,6 +38,14 @@ export function VideoPreview({ work, path, size }: VideoPreviewProps) {
     setStage('loading');
 
     void (async () => {
+      // 原生文件服务优先：边下边播、支持 Range seek，JS 不碰字节
+      const assetUrl = workAssetUrl(work, path);
+      if (assetUrl) {
+        setSrc(assetUrl);
+        setStage('ready');
+        return;
+      }
+
       // 大文件走原生流式地址：不进 JS 堆，也能边下边播
       if (size > MEDIA_BYTE_LIMIT) {
         const native = await resolveNativeMediaUrl(work, path);
