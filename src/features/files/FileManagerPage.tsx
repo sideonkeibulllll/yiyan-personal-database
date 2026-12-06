@@ -117,6 +117,8 @@ function hashStr(s: string): number {
  * 就是那个 100ms 的重排。这里把上一次的 meta 一起缓存，首屏直接按正确位置画。
  */
 const META_CACHE_KEY = 'yiyan_file_meta_cache_v1';
+/** 非置顶作品只缓存最近打开的这么多条（v6.1.0：全量缓存 20k 条约 1.8MB，会和作品快照一起撑爆配额） */
+const META_CACHE_RECENT_LIMIT = 300;
 
 function readMetaCache(): Record<string, FileMeta> {
   try {
@@ -131,9 +133,23 @@ function readMetaCache(): Record<string, FileMeta> {
   }
 }
 
+/** 只留「置顶」+ 最近打开 N 条：首屏绘制只需要这两类，其余 meta 等 IndexedDB 回来再补 */
+function slimMetaCache(meta: Record<string, FileMeta>): Record<string, FileMeta> {
+  const out: Record<string, FileMeta> = {};
+  const recent: FileMeta[] = [];
+  for (const [name, item] of Object.entries(meta)) {
+    if (!item) continue;
+    if (item.pinned) out[name] = item;
+    else if (item.lastOpenedAt) recent.push({ ...item, name });
+  }
+  recent.sort((a, b) => (b.lastOpenedAt || 0) - (a.lastOpenedAt || 0));
+  for (const item of recent.slice(0, META_CACHE_RECENT_LIMIT)) out[item.name] = item;
+  return out;
+}
+
 function writeMetaCache(meta: Record<string, FileMeta>): void {
   try {
-    localStorage.setItem(META_CACHE_KEY, JSON.stringify(meta));
+    localStorage.setItem(META_CACHE_KEY, JSON.stringify(slimMetaCache(meta)));
   } catch {
     /* 缓存写不进去不影响主流程 */
   }
@@ -182,11 +198,12 @@ export function FileManagerPage({ embedded = false }: FileManagerPageProps) {
 
   const initialPaintRef = useRef(true);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (opts?: { force?: boolean }) => {
     /* v5.6.0：首屏先用持久化快照秒开。
      * 有些作品带上千个子页面，冷启动全量递归扫要好几秒（每次 readdir 都是一次
      * 原生桥往返）。现在先用上次的列表把卡片画出来，再在后台做「顶层 mtime 增量」，
-     * 只有真的变过的作品才重扫 —— 不再是「全都扫完才有东西看」。 */
+     * 只有真的变过的作品才重扫 —— 不再是「全都扫完才有东西看」。
+     * v6.1.0：force = 用户点「刷新列表」，绕过缓存与根目录快路径重扫。 */
     const quick = initialPaintRef.current ? peekWorksSnapshot() : null;
     const cachedMeta = initialPaintRef.current ? readMetaCache() : null;
     initialPaintRef.current = false;
@@ -199,7 +216,7 @@ export function FileManagerPage({ embedded = false }: FileManagerPageProps) {
     }
     try {
       await migrateLegacyFlatFiles();
-      const [list, meta] = await Promise.all([listWorks(), getMetaMap()]);
+      const [list, meta] = await Promise.all([listWorks(opts), getMetaMap()]);
       // 「打开列表 ≠ 打开文件」：这里只加载作品信息 + 一张封面，入口 html 一律不读。
       setWorks(list);
       setMetaMap(meta);
@@ -616,6 +633,13 @@ export function FileManagerPage({ embedded = false }: FileManagerPageProps) {
                     onClick={() => { setBarMenu(false); setSelectMode(true); }}
                   >
                     批量选择
+                  </button>
+                  <button
+                    type="button"
+                    className="files-menu-row"
+                    onClick={() => { setBarMenu(false); void refresh({ force: true }); }}
+                  >
+                    刷新列表
                   </button>
                 </div>
               </>

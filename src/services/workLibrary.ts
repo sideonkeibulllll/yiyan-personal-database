@@ -387,31 +387,131 @@ let worksCache: { version: number; at: number; data: WorkInfo[] } | null = null;
 const SNAPSHOT_KEY = 'yiyan_works_snapshot_v1';
 /** 快照最长信任期：超过就不拿它首屏（防止长期不动 / 换设备后的一堆幽灵作品） */
 const SNAPSHOT_MAX_AGE = 7 * 24 * 60 * 60_000;
+/** 根目录快路径的信任期：超过就完整重扫一次（兜底外部改文件的场景） */
+const ROOT_TRUST_MAX_AGE = 24 * 60 * 60_000;
 
 interface WorksSnapshot {
   at: number;
   /** 每个作品目录的 mtime：一致 = 顶层没增删，上次的统计仍然成立 */
   dirMtime: Record<string, number>;
   works: WorkInfo[];
+  /** works/ 根目录 mtime（v6.1.0）：一致 = 作品集合没增删 */
+  rootMtime?: number;
+  /** 这份快照之后本 App 没写过任何作品（v6.1.0）；写入/删除会置 false */
+  trusted?: boolean;
+  /** 写盘时配额不够、只存了一部分（v6.1.0）：此时不能走根目录快路径 */
+  truncated?: boolean;
+}
+
+/**
+ * v2 紧凑编码：一个作品压成一条元组（20k 作品 3.31MB → 约 1.86MB）
+ *
+ * 字段顺序即协议，别插队：
+ * [name, entry, isHtml(0/1), size, mtime, fileCount, cover, coverSource(0/1/2), coverSize]
+ */
+type WorkTuple = [
+  string,
+  string | null,
+  0 | 1,
+  number,
+  number,
+  number,
+  string | null,
+  0 | 1 | 2,
+  number | null,
+];
+
+function encodeWork(work: WorkInfo): WorkTuple {
+  return [
+    work.name,
+    work.entry,
+    work.isHtml ? 1 : 0,
+    work.size,
+    work.mtime,
+    work.fileCount,
+    work.cover,
+    work.coverSource === 'manifest' ? 1 : work.coverSource === 'file' ? 2 : 0,
+    work.coverSize,
+  ];
+}
+
+function decodeWork(row: unknown): WorkInfo | null {
+  if (!Array.isArray(row) || typeof row[0] !== 'string') return null;
+  const source = row[7];
+  return {
+    name: row[0],
+    entry: typeof row[1] === 'string' ? row[1] : null,
+    isHtml: row[2] === 1,
+    size: Number(row[3]) || 0,
+    mtime: Number(row[4]) || 0,
+    fileCount: Number(row[5]) || 0,
+    cover: typeof row[6] === 'string' ? row[6] : null,
+    coverSource: source === 1 ? 'manifest' : source === 2 ? 'file' : null,
+    coverSize: typeof row[8] === 'number' ? row[8] : null,
+  };
 }
 
 function readSnapshot(): WorksSnapshot | null {
   try {
     const raw = localStorage.getItem(SNAPSHOT_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as WorksSnapshot;
-    if (!parsed || !Array.isArray(parsed.works) || typeof parsed.dirMtime !== 'object') return null;
-    return parsed;
+    const parsed = JSON.parse(raw) as Partial<WorksSnapshot> & { v?: number; works?: unknown[] };
+    if (!parsed || !Array.isArray(parsed.works) || !parsed.dirMtime || typeof parsed.dirMtime !== 'object') {
+      return null;
+    }
+    const works = parsed.v === 2
+      ? parsed.works.map(decodeWork).filter((work): work is WorkInfo => work !== null)
+      : (parsed.works as WorkInfo[]);
+    return {
+      at: Number(parsed.at) || 0,
+      dirMtime: parsed.dirMtime as Record<string, number>,
+      works,
+      rootMtime: typeof parsed.rootMtime === 'number' ? parsed.rootMtime : undefined,
+      trusted: parsed.trusted === true,
+      truncated: parsed.truncated === true,
+    };
   } catch {
     return null;
   }
 }
 
+function serializeSnapshot(
+  snap: WorksSnapshot,
+  works: WorkInfo[],
+  dirMtime: Record<string, number>,
+  truncated: boolean,
+): string {
+  return JSON.stringify({
+    v: 2,
+    at: snap.at,
+    dirMtime,
+    works: works.map(encodeWork),
+    rootMtime: snap.rootMtime,
+    trusted: truncated ? false : snap.trusted,
+    truncated,
+  });
+}
+
+/** 配额降级时最多保留的作品数（快照按 mtime 倒序，丢的是最老的） */
+const SNAPSHOT_QUOTA_KEEP = 5000;
+
 function writeSnapshot(snap: WorksSnapshot): void {
   try {
-    localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(snap));
+    localStorage.setItem(SNAPSHOT_KEY, serializeSnapshot(snap, snap.works, snap.dirMtime, false));
+    return;
   } catch {
-    /* 配额满了就只留内存缓存，不影响功能 */
+    /* 配额满了：降级到只存最近的一部分 */
+  }
+  if (snap.works.length <= SNAPSHOT_QUOTA_KEEP) return;
+  try {
+    const kept = snap.works.slice(0, SNAPSHOT_QUOTA_KEEP);
+    const dirMtime: Record<string, number> = {};
+    for (const work of kept) {
+      if (work.name in snap.dirMtime) dirMtime[work.name] = snap.dirMtime[work.name];
+    }
+    localStorage.setItem(SNAPSHOT_KEY, serializeSnapshot(snap, kept, dirMtime, true));
+  } catch {
+    /* 还是写不进去就只留内存缓存，不影响功能 */
   }
 }
 
@@ -462,7 +562,9 @@ function invalidateWorksCache(...workNames: string[]): void {
     clearSnapshot();
     return;
   }
-  let changed = false;
+  // 本进程刚写过作品：根目录快路径不再可信，下次必须走目录增量扫描
+  snap.trusted = false;
+  let changed = true;
   for (const name of workNames) {
     if (name in snap.dirMtime) { delete snap.dirMtime[name]; changed = true; }
     const before = snap.works.length;
@@ -475,8 +577,22 @@ function invalidateWorksCache(...workNames: string[]): void {
 /**
  * 真正扫盘：顶层 readdir 一遍，然后逐个作品「stat 目录 mtime → 没变就复用快照」，
  * 只有变化的作品才递归读文件清单 + mod.json。作品级限并发 4。
+ *
+ * v6.1.0 根目录快路径：works/ 根 mtime 没变 + 上次快照可信（本进程之后没写过任何作品），
+ * 说明作品集合和内容都没被动过 —— 直接复用上次结果，连 readdir 都省掉
+ * （20k 作品：20,002 次原生调用 → 约 3 次）。
  */
-async function computeWorks(prev: WorksSnapshot | null): Promise<{ works: WorkInfo[]; dirMtime: Record<string, number> }> {
+async function computeWorks(
+  prev: WorksSnapshot | null,
+  options?: { force?: boolean },
+): Promise<{
+  works: WorkInfo[];
+  dirMtime: Record<string, number>;
+  rootMtime: number | null;
+  trusted: boolean;
+  /** 这份结果真正的「扫盘时刻」；快路径复用旧结果时保留旧时刻，别把 24h 信任期刷成无限 */
+  scannedAt: number;
+}> {
   let entries: Array<{ name: string; type?: string }> = [];
   // mkdir 必须单独吞错：web 端对已存在目录会抛，混进同一个 try 会让 readdir 永远走不到
   try {
@@ -484,11 +600,22 @@ async function computeWorks(prev: WorksSnapshot | null): Promise<{ works: WorkIn
   } catch {
     /* 已存在 */
   }
+  const rootMtime = await statDirMtime(WORKS_DIR);
+  if (
+    !options?.force &&
+    rootMtime !== null &&
+    prev?.trusted === true &&
+    prev.truncated !== true &&
+    prev.rootMtime === rootMtime &&
+    Date.now() - prev.at < ROOT_TRUST_MAX_AGE
+  ) {
+    return { works: prev.works, dirMtime: prev.dirMtime, rootMtime, trusted: true, scannedAt: prev.at };
+  }
   try {
     const result = await Filesystem.readdir({ path: WORKS_DIR, directory: Directory.Data });
     entries = (result.files ?? []) as Array<{ name: string; type?: string }>;
   } catch {
-    return { works: [], dirMtime: {} };
+    return { works: [], dirMtime: {}, rootMtime: null, trusted: false, scannedAt: Date.now() };
   }
 
   const out: WorkInfo[] = [];
@@ -554,24 +681,32 @@ async function computeWorks(prev: WorksSnapshot | null): Promise<{ works: WorkIn
     await Promise.all(entries.slice(i, i + 4).map(scanOne));
   }
   out.sort((a, b) => (b.mtime || 0) - (a.mtime || 0) || a.name.localeCompare(b.name));
-  return { works: out, dirMtime };
+  return { works: out, dirMtime, rootMtime, trusted: true, scannedAt: Date.now() };
 }
 
 /**
  * 列出全部作品（按修改时间倒序，新改的排前面）。
  * 走「内存缓存 → 持久化快照 + 目录 mtime 增量」两级，详见上面的注释。
+ *
+ * @param options.force 用户手动「刷新列表」：跳过内存缓存和根目录快路径，
+ *                      重新 readdir + 逐作品 stat（外部改了文件时用）
  */
-export async function listWorks(): Promise<WorkInfo[]> {
-  if (worksCache && worksCache.version === worksCacheVersion && Date.now() - worksCache.at < WORKS_CACHE_TTL) {
+export async function listWorks(options?: { force?: boolean }): Promise<WorkInfo[]> {
+  if (
+    !options?.force &&
+    worksCache &&
+    worksCache.version === worksCacheVersion &&
+    Date.now() - worksCache.at < WORKS_CACHE_TTL
+  ) {
     return worksCache.data.slice();
   }
   const startVersion = worksCacheVersion;
   const prev = readSnapshot();
-  const { works, dirMtime } = await computeWorks(prev);
+  const { works, dirMtime, rootMtime, trusted, scannedAt } = await computeWorks(prev, options);
   // 扫盘期间若有写入，这份结果已经旧了：存进去会被当成新缓存，宁可丢掉
   if (startVersion === worksCacheVersion) {
     worksCache = { version: startVersion, at: Date.now(), data: works };
-    writeSnapshot({ at: Date.now(), dirMtime, works });
+    writeSnapshot({ at: scannedAt, dirMtime, works, rootMtime: rootMtime ?? undefined, trusted });
   }
   return works.slice();
 }
