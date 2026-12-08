@@ -383,26 +383,6 @@ export interface PresenceSettings {
 /** 内置状态页地址（服务器地址留空时用这个） */
 export const DEFAULT_PRESENCE_SERVER = 'https://sleepy.traesite.cn';
 
-/**
- * 网站接口（v6.3.0）
- *
- * 在本机 HTTP 服务上加一个 `POST /notify`，让手机浏览器里打开的任何页面
- * （比如主人自己的博客）能给这台手机发一条本地通知。
- *
- * 三条硬约束：
- * - **默认关**：不打开就完全不监听，也不占端口；
- * - **token 必填**：本机任何 App / 网页都能打 127.0.0.1，没有口令等于
- *   给全世界一个「往你通知栏塞字」的发射器；
- * - **端口限 1024–65535**：避开系统保留端口。
- */
-export interface SiteApiSettings {
-  enabled: boolean;
-  /** 监听端口（默认 8917，避开常见开发端口） */
-  port: number;
-  /** 一次性口令：请求头 `X-Site-Token` 或 body.token 必须与它一致 */
-  token: string;
-}
-
 /** 设备固定 ID：一台手机一个 id，重装也不变，避免服务器上堆重复设备 */
 export const PRESENCE_DEVICE_ID = 'yiyan-android';
 
@@ -423,8 +403,6 @@ export interface Settings {
   cloud?: CloudConfig;
   /** 在线状态（v6.1.0：对外展示「我在干什么」） */
   presence: PresenceSettings;
-  /** 网站接口（v6.3.0：网页 → 手机通知） */
-  siteApi: SiteApiSettings;
 }
 
 /**
@@ -1194,12 +1172,6 @@ export const DEFAULT_SETTINGS: Settings = {
     watchOthers: false,
     deviceName: '记忆库',
     secret: '',
-  },
-  // 网站接口（v6.3.0）：默认关；打开也没口令就不监听
-  siteApi: {
-    enabled: false,
-    port: 8917,
-    token: '',
   },
 };
 

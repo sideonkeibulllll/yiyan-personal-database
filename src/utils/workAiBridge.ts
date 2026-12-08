@@ -24,7 +24,21 @@ export function buildWorkAiBridgeScript(config: WorkAiBridgeConfig): string {
 
   window.addEventListener('message', function (ev) {
     var d = ev.data;
-    if (!d || !d.__yiyanAIResult) return;
+    if (!d) return;
+    // v6.4.0：作品发通知的回执（与 AI 回执分开走，别让一个通道堵另一个）
+    if (d.__yiyanNotifyResult) {
+      var nr = d.__yiyanNotifyResult;
+      var nit = pending[nr.id];
+      if (!nit) return;
+      delete pending[nr.id];
+      clearTimeout(nit.timer);
+      if (nr.ok) { nit.resolve(true); return; }
+      var nerr = new Error(nr.error || '通知发送失败');
+      nerr.code = nr.code || 'failed';
+      nit.reject(nerr);
+      return;
+    }
+    if (!d.__yiyanAIResult) return;
     var r = d.__yiyanAIResult;
     var item = pending[r.id];
     if (!item) return;
@@ -82,6 +96,45 @@ export function buildWorkAiBridgeScript(config: WorkAiBridgeConfig): string {
     ask: function (prompt, opts) { return call('ask', prompt, opts); },
     json: function (prompt, opts) { return call('json', prompt, opts); }
   };
+
+  /**
+   * v6.4.0：让作品直接往通知栏写一条。
+   *   await yiyanNotify('标题', '正文')
+   *   await yiyanNotify({ title: '标题', body: '正文' })
+   * 不需要授权卡、不需要联网 —— 通知权限本身由系统把关。
+   */
+  window.yiyanNotify = function (titleOrOpts, maybeBody) {
+    var opts = (titleOrOpts && typeof titleOrOpts === 'object')
+      ? titleOrOpts
+      : { title: titleOrOpts, body: maybeBody };
+    return new Promise(function (resolve, reject) {
+      var id = 'n' + (++seq);
+      pending[id] = {
+        resolve: resolve,
+        reject: reject,
+        kind: 'notify',
+        timer: setTimeout(function () {
+          delete pending[id];
+          var e = new Error('通知发送超时');
+          e.code = 'timeout';
+          reject(e);
+        }, 10000)
+      };
+      try {
+        parent.postMessage({
+          __yiyanNotify: {
+            id: id,
+            title: String(opts.title == null ? '' : opts.title),
+            body: String(opts.body == null ? '' : opts.body)
+          }
+        }, '*');
+      } catch (err) {
+        clearTimeout(pending[id].timer);
+        delete pending[id];
+        reject(err);
+      }
+    });
+  };
 })();
 </script>`;
 }
@@ -101,7 +154,7 @@ export const WORK_GUIDE_VERSION = 1;
  * 回执里给的指针。不能只写「见 guide.md」——不给内容提要，AI 就不会去读。
  * 约 30 字，替代了原来 758 字的整本手册。
  */
-export const WORK_GUIDE_POINTER = 'guide.md（作品开发细则：资源路径 / yiyanAI 用法 / 记录约定）';
+export const WORK_GUIDE_POINTER = 'guide.md（作品开发细则：资源路径 / yiyanAI 与 yiyanNotify 用法 / 记录约定）';
 
 /** README.md 的初始内容：只有标题，作用是「占位 + 让人知道这文件干什么用」 */
 export function workReadmeStub(name: string): string {
@@ -156,14 +209,24 @@ export const WORK_GUIDE_MD = [
   '4. 失败兜底：可能因未授权/额度用完/超时失败，try/catch 后给用户一句人话。',
   '5. 默认别开 thinking，也别默认开 search —— 慢、贵，且联网要用户单独授权。',
   '',
-  '## 四、改文件的姿势',
+  '## 四、往通知栏写一条：window.yiyanNotify',
+  '',
+  '- await yiyanNotify("标题", "正文")',
+  '- await yiyanNotify({ title: "标题", body: "正文" })',
+  '- 成功 resolve(true)；被节流时 reject，err.code 为 throttled（同一作品 1.5 秒内只放一条）',
+  '',
+  '它**不需要联网、不需要授权卡**，系统通知权限由主应用去申请。',
+  '使用分寸：只在用户明确点了「提醒我 / 到点叫我」时调，别在页面加载时自动弹——',
+  '通知是打扰，被打扰一次主人就会把这个作品关掉。',
+  '',
+'## 五、改文件的姿势',
   '',
   '- 改已有文件用 edit_file 做局部替换，**别用 write_file 整份重写**（长文件重打必漏行）。',
   '- edit_file 一次只改一处；要改多个文件就在同一轮发多个 edit_file，系统会并行不同文件、串行同一个文件。',
   '- 一次要动多个文件就用 write_files / read_files 批量版，别一个文件一轮。',
   '- 封面不要为了封面去改 html：draw_image 或 copy_file 之后调 set_cover 写 mod.json 就行。',
   '',
-  '## 五、memory.md 怎么写',
+  '## 六、memory.md 怎么写',
   '',
   '新内容**追加在最上面**，一条不超过 5 行，写结论和原因，别贴大段代码（代码在文件里）：',
   '',
@@ -176,7 +239,7 @@ export const WORK_GUIDE_MD = [
   '- 下次：从哪继续',
   '```',
   '',
-  '## 六、README.md 怎么写',
+  '## 七、README.md 怎么写',
   '',
   '- 这是什么 / 给谁用 / 怎么打开（双击入口，或从「文件与作品」进）',
   '- 目录结构：只列主干，别把每个文件都写上',

@@ -199,6 +199,35 @@ class NativeDatabaseService implements IDatabaseService {
         FOREIGN KEY (entry_id) REFERENCES entries(id) ON DELETE CASCADE
       )`,
       `CREATE INDEX IF NOT EXISTS idx_attachments_entry ON attachments(entry_id)`,
+      // ============ 媒体库（v6.4.0）============
+      // 内容寻址：一张图按 sha256 只落一份盘，聊天 / 卡片 / 作品共用同一个 blob。
+      // 「原图」只有一份语义 —— ≤10MB 原样存，>10MB 才先压到合理体积，压过的
+      // 那份就当原图（主人 2026-12-08 定），所以这里不存「原始 + 优化」两套。
+      // thumb_state: 0=未生成 1=已生成 -1=解不了（HEIC 之类，UI 回落到原图）
+      `CREATE TABLE IF NOT EXISTS media (
+        sha TEXT PRIMARY KEY,
+        bytes INTEGER NOT NULL,
+        mime TEXT NOT NULL,
+        ext TEXT NOT NULL,
+        width INTEGER,
+        height INTEGER,
+        source TEXT,
+        thumb_state INTEGER DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        last_used_at INTEGER NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_media_used ON media(last_used_at DESC)`,
+      // 引用表（而不是只存 ref_count）：计数会漂移，引用表能自愈、能反查
+      `CREATE TABLE IF NOT EXISTS media_ref (
+        sha TEXT NOT NULL,
+        owner_kind TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        path TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (sha, owner_kind, owner_id, path),
+        FOREIGN KEY (sha) REFERENCES media(sha) ON DELETE CASCADE
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_media_ref_owner ON media_ref(owner_kind, owner_id)`,
       // 对话历史表（v2.0.0 新增；v2.11.0 增思考模式列）
       `CREATE TABLE IF NOT EXISTS chat_sessions (
         id TEXT PRIMARY KEY,
@@ -1189,6 +1218,19 @@ class NativeDatabaseService implements IDatabaseService {
         );
       }
     });
+  }
+
+  /* ===== 通用 SQL 入口（v6.4.0 媒体库专用，见 types.ts 的说明）===== */
+
+  async rawRun(sql: string, values?: unknown[]): Promise<void> {
+    if (!this.db) throw new Error('Database not initialized');
+    await this.db.run(sql, values as any[] | undefined);
+  }
+
+  async rawAll<T = Record<string, unknown>>(sql: string, values?: unknown[]): Promise<T[]> {
+    if (!this.db) throw new Error('Database not initialized');
+    const result = await this.db.query(sql, values as any[] | undefined);
+    return (result.values ?? []) as T[];
   }
 }
 

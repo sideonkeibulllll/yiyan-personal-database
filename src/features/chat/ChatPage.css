@@ -116,30 +116,6 @@
   color: var(--color-text-tertiary);
 }
 
-/* v6.3.0：当前作品 / 运行中标记 */
-.history-item-work {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  margin-top: 3px;
-  max-width: 100%;
-  font-size: var(--text-2xs);
-  color: var(--color-text-disabled);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.history-run-dot {
-  flex: 0 0 auto;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--color-accent-primary);
-  box-shadow: 0 0 0 2px rgba(var(--accent-rgb, 255, 122, 89), 0.22);
-  animation: pulse 1.2s ease-in-out infinite;
-}
-
 .history-item-actions {
   display: flex;
   align-items: center;

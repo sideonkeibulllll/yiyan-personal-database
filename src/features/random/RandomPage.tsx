@@ -6,7 +6,7 @@
  * 抽卡时主卡向上飞出，下一张从牌堆里顶上来。
  * 筛选从右上角一颗圆钮进入底部抽屉（EntryFilterPanel）。
  */
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useEntryStore } from '@/stores/entryStore';
 import { useTagStore } from '@/stores/tagStore';
@@ -21,7 +21,7 @@ import { QuickMenu } from './QuickMenu';
 import { TagSelector } from '@/components/TagSelector';
 import { EntryFilterPanel } from '@/components/EntryFilterPanel/EntryFilterPanel';
 import { ImageViewer } from '@/components/ImageViewer';
-import { readThumbAsSrc } from '@/services/attachmentService';
+import { readThumbAsSrc, readImageAsSrc } from '@/services/attachmentService';
 import { hasLocalOriginal, addMissingOriginal } from '@/services/syncService';
 import type { Entry } from '@/types';
 import './RandomPage.css';
@@ -135,7 +135,7 @@ export function RandomPage() {
   // 每条 entry 的缩略图 src 数组（与 entry.attachments 顺序一致）
   const [thumbSrcsByEntry, setThumbSrcsByEntry] = useState<Record<string, string[]>>({});
   // 图片查看器状态
-  const [viewerState, setViewerState] = useState<{ images: string[]; startIndex: number } | null>(null);
+  const [viewerState, setViewerState] = useState<{ images: string[]; startIndex: number; entryId: string } | null>(null);
 
   const [showMenu, setShowMenu] = useState(false);
   const [menuEntry, setMenuEntry] = useState<Entry | null>(null);
@@ -337,7 +337,7 @@ export function RandomPage() {
   const openViewer = useCallback((entryId: string, startIndex: number) => {
     const images = thumbSrcsByEntry[entryId] || [];
     if (images.length === 0) return;
-    setViewerState({ images, startIndex });
+    setViewerState({ images, startIndex, entryId });
 
     // 点开大图时，检查本地是否有原图；缺失的加入待拉取队列
     // 队列会在下次同步连接到任意有原图的设备时批量拉取（省电，不时刻保持连接）
@@ -352,6 +352,27 @@ export function RandomPage() {
       ).catch(() => { /* ignore */ });
     }
   }, [thumbSrcsByEntry, currentEntries]);
+
+  /* v6.4.0：点开大图换原图（同卡片详情页）。
+   * 以前查看器拿的是 thumbSrcs（长边 400），放大必糊、保存下来的也是缩略图。 */
+  const [viewerFulls, setViewerFulls] = useState<string[]>([]);
+  useEffect(() => {
+    if (!viewerState) { setViewerFulls([]); return; }
+    const atts = currentEntries.find(e => e.id === viewerState.entryId)?.attachments ?? [];
+    if (atts.length === 0) return;
+    let cancelled = false;
+    void (async () => {
+      const out: string[] = [];
+      for (const att of atts) out.push(await readImageAsSrc(att.filePath));
+      if (!cancelled) setViewerFulls(out);
+    })();
+    return () => { cancelled = true; };
+  }, [viewerState, currentEntries]);
+
+  const viewerImages = useMemo(
+    () => (viewerState ? viewerState.images.map((s, i) => viewerFulls[i] || s) : []),
+    [viewerState, viewerFulls],
+  );
 
   // 阻止冒泡（避免触发卡片复制/长按）
   const stopPropagation = useCallback((e: React.SyntheticEvent) => {
@@ -842,9 +863,10 @@ export function RandomPage() {
       {/* 图片查看器 */}
       {viewerState && (
         <ImageViewer
-          images={viewerState.images}
+          images={viewerImages}
           startIndex={viewerState.startIndex}
           onClose={() => setViewerState(null)}
+          resolveSaveSource={async i => viewerFulls[i] || null}
         />
       )}
 

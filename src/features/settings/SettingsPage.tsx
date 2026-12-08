@@ -79,7 +79,6 @@ import { WidgetPanel } from './panels/WidgetPanel';
 import { WidgetStylePanel } from './panels/WidgetStylePanel';
 import { ThemePanel } from './panels/ThemePanel';
 import { PresencePanel } from './panels/PresencePanel';
-import { SiteApiPanel } from './panels/SiteApiPanel';
 import { MusicPanel } from '@/features/music/MusicPanel';
 import './SettingsPage.css';
 import './SettingsNavMobile.css';
@@ -108,7 +107,6 @@ type SettingsTab =
   | 'files'
   | 'music'
   | 'presence'
-  | 'siteApi'
   | 'glm';
 
 /** 导航叶子项 */
@@ -191,13 +189,12 @@ const NAV_GROUPS: NavGroup[] = [
   {
     key: 'daily',
     label: '日常与通知',
-    desc: '待办 · 随机浏览 · 记忆来信 · 在线状态 · 网站接口',
+    desc: '待办 · 随机浏览 · 记忆来信 · 在线状态',
     items: [
       { key: 'todo', label: '待办配置', alias: '模板 自动' },
       { key: 'random', label: '随机浏览', alias: '权重 卡片' },
       { key: 'notify', label: '记忆来信', alias: '提醒 推送' },
       { key: 'presence', label: '在线状态', alias: 'sleepy 状态页 我在干什么 设备名 密钥' },
-      { key: 'siteApi', label: '网站接口', alias: '网页 博客 通知 api 端口 token 口令 本机 http' },
     ],
   },
   {
@@ -915,10 +912,6 @@ export function SettingsPage() {
       case 'presence':
         // 开关类设置：选中即生效，不走底部「保存更改」（同 NotifyPanel 的即时写入）
         return <PresencePanel />;
-
-      case 'siteApi':
-        // 同上：开关 + 端口 + 口令都是即时写入 settingsStore，服务启停由面板自己管
-        return <SiteApiPanel />;
 
       case 'widget':
         return <WidgetPanel markDirty={markDirty} />;

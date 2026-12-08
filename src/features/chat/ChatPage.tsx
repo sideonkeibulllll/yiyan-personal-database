@@ -452,12 +452,6 @@ export function ChatPage() {
   const streamingOwnRef = useRef(false);
   /** 当前会话是否有一条不属于本组件的后台流在跑（v3.6.4） */
   const [externalBusy, setExternalBusy] = useState(false);
-  /**
-   * v6.3.0：哪些对话正在跑（侧栏打「运行中」标记用）。
-   * v6.3.1：从单个换成一串 —— 并行之后可能同时有好几条在跑。
-   */
-  const [runSessionIds, setRunSessionIds] = useState<string[]>([]);
-
   /* v6.3.0：切对话 = 切工作区。
    * 绑定之后，getCurrentWork() / 工具补 work 参数 / 系统提示里的「当前作品」
    * 读到的都是这条对话自己的那一份，新建对话从「还没有当前作品」开始。 */
@@ -1561,11 +1555,6 @@ export function ChatPage() {
    * - 流在跑时同步 isLoading，让「思考过程」的展开态与停止按钮都对得上。
    */
   useEffect(() => {
-    /** 侧栏「运行中」圆点：把所有在跑的会话同步到状态里 */
-    const refreshRunning = () => {
-      setRunSessionIds(getActiveChatSessions().map(s => s.sessionId));
-    };
-
     const applyRunSnapshot = (sid: string) => {
       const snap = getChatRunMessages(sid);
       if (!snap || snap.length === 0) return;
@@ -1578,7 +1567,6 @@ export function ChatPage() {
     };
 
     const sync = () => {
-      refreshRunning();
       // v6.3.1：所有在跑的会话都标上 —— 切过去时 isLoading 才立刻是对的
       for (const s of getActiveChatSessions()) setIsLoading(true, s.sessionId);
       // 回到页面时若还没选中会话，自动接上「最近启动」的那条 —— 否则提示无处可显示，
@@ -1600,7 +1588,6 @@ export function ChatPage() {
     sync();
 
     const offStream = subscribeChatStream((stream, sid) => {
-      refreshRunning();
       const mine = sid === currentSessionIdRef.current;
 
       if (stream) {
@@ -1934,21 +1921,6 @@ export function ChatPage() {
       // 隐私说明：不再无条件注入最近条目。笔记内容只在用户显式勾选
       // 「发送最近条目」时，通过下方 context 注入流程加入，避免误发隐私数据。
       let systemPrompt = settings.ai.chatSoul || '你是一个友好的AI助手。';
-
-      // v6.3.1: 应用结构速查 —— 解决「AI 把工作区和记忆库搞混」。
-      // 主人的原话：「应用思考/人格不完善，AI 把工作区和记忆库搞混」。
-      // 根因不是 Soul 写得不好，而是提示词里从来没告诉模型这个 App 有哪些
-      // 互不相干的东西。名字相近（记忆库 / 作品 / 工作区 / 卡片 / 待办）就会串。
-      // 这段是固定说明书，别往里塞会变的东西。
-      systemPrompt += `\n\n## 这个应用是什么
-「记忆库」是主人自己搭的个人数据库 App。下面五样东西互不相干，别混：
-- **记忆卡片**（记忆库本体）：一句话或一段笔记，带标签、分组、图片附件。工具：search_cards / create_card / edit_card / link_cards。
-- **待办**：挂在某一天的任务，有起止时间与备注。工具：create_todo / get_today_todos / search_todos。
-- **文件与作品**：Data/works 下的一个个文件夹（HTML/CSS/JS/图片），能在 App 里全屏打开 —— 这就是「作品」，用户嘴里的「工作区」指的也是它。工具：list_works / list_files / read_file / write_file / edit_file / search_in_work / draw_image / render_music。
-- **Soul 事实档案**：主人自己的持久事实（身份、状态、关系），既不是笔记也不是待办。
-- **提示词库**：主人长期保存的提示词模板。
-「记忆库」≠「当前作品」：卡片是数据库里的记录，作品是磁盘上的文件夹。用户说「记一下 / 帮我记住」是写卡片；说「做个网页 / 小工具 / 页面」才是建作品。
-每个对话有各自独立的「当前作品」，会话之间互不影响。`;
 
       // 注入当前时间（北京时间）——让 AI 对「今天」有明确认知，
       // 能正确推算「明天/后天」等日期（此前 AI 不知当前日期容易算错）
@@ -2872,7 +2844,6 @@ export function ChatPage() {
         onForkSession={handleForkSession}
         onNewChat={handleNewChat}
         onCloseSidebar={handleCloseSidebar}
-        runningSessionIds={runSessionIds}
       />
 
       {sidebarOpen && (

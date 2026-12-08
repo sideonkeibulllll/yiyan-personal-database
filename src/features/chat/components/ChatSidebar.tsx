@@ -11,7 +11,6 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
-import { getWorkForSession } from '@/services/workContext';
 import { IconPlus, IconEdit, IconCopy, IconTrash, IconClose, IconExit, IconMore } from '@/components/icons';
 import { formatDate } from '../chatUtils';
 import type { ChatSession } from '../chatTypes';
@@ -34,8 +33,6 @@ interface ChatSidebarProps {
   onForkSession: (id: string, e: React.MouseEvent) => void;
   onNewChat: () => void;
   onCloseSidebar: () => void;
-  /** v6.3.0：正在跑的对话（侧栏打「运行中」标记）；v6.3.1 起可能同时有好几条 */
-  runningSessionIds?: string[];
 }
 
 /** 菜单估算高度（3 项 × ~36px + 内边距）：用于视口底部翻转判断 */
@@ -58,7 +55,6 @@ export const ChatSidebar = memo(function ChatSidebar({
   onForkSession,
   onNewChat,
   onCloseSidebar,
-  runningSessionIds,
 }: ChatSidebarProps) {
   const navigate = useNavigate();
 
@@ -126,13 +122,10 @@ export const ChatSidebar = memo(function ChatSidebar({
       <div className="chat-history">
         <div className="history-label">历史对话</div>
         {sessions.length > 0 ? (
-          sessions.map(session => {
-            const work = getWorkForSession(session.id);
-            const running = runningSessionIds?.includes(session.id) ?? false;
-            return (
+          sessions.map(session => (
             <div
               key={session.id}
-              className={`history-item ${currentSessionId === session.id ? 'active' : ''} ${running ? 'is-running' : ''}`}
+              className={`history-item ${currentSessionId === session.id ? 'active' : ''}`}
               onClick={() => onSelectSession(session.id)}
             >
               {renamingId === session.id ? (
@@ -158,13 +151,6 @@ export const ChatSidebar = memo(function ChatSidebar({
                       {session.messageCount ?? session.messages.length} 条 · {formatDate(session.updatedAt)}
                       {session.model && <span className="history-item-model"> · {modelOptions.find(m => m.value === session.model)?.label || session.model}</span>}
                     </span>
-                    {/* v6.3.0：这条对话的当前作品 + 是否在跑 —— 一眼看出谁占着哪个作品 */}
-                    {(work || running) && (
-                      <span className="history-item-work">
-                        {running && <i className="history-run-dot" aria-label="运行中" />}
-                        {work ? `◇ ${work}` : '运行中'}
-                      </span>
-                    )}
                   </div>
                   <div className="history-item-actions">
                     <button
@@ -180,8 +166,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                 </>
               )}
             </div>
-            );
-          })
+          ))
         ) : (
           <div className="history-empty">
             <p>暂无历史对话</p>

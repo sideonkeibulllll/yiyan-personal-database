@@ -118,6 +118,18 @@ export interface IDatabaseService {
   deleteAttachmentsByEntryId(entryId: string): Promise<void>;
   updateAttachmentSort(attachmentIds: string[], sortOrder: number[]): Promise<void>;
 
+  /* ===== 通用 SQL 入口（v6.4.0 媒体库专用）=====
+   * 为什么开这个口子：媒体库要维护自己的两张表（media / media_ref），
+   * 往 IDatabaseService 上挂十几个 mediaXxx 方法会把接口撑得更肿，
+   * 而这一层本来就只是「有没有连接」的门面。
+   *
+   * 约定：**只给 services/mediaVault.ts 用**，业务代码别拿它绕开领域方法。
+   * web 端没有 SQL（WebDatabase 走 localStorage），实现为静默空跑，
+   * 媒体库那边据此降级成「不去重、只按路径存」。
+   */
+  rawRun(sql: string, values?: unknown[]): Promise<void>;
+  rawAll<T = Record<string, unknown>>(sql: string, values?: unknown[]): Promise<T[]>;
+
   // 扩展查询
   getEntriesByTagId(tagId: string): Promise<Entry[]>;
   getEntriesByGroupId(groupId: string): Promise<Entry[]>;

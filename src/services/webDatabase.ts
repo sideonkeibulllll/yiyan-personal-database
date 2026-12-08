@@ -221,8 +221,7 @@ class WebDatabaseService implements IDatabaseService {
   async updateAttachmentSort(attachmentIds: string[], sortOrder: number[]): Promise<void> {
     if (attachmentIds.length !== sortOrder.length) {
       throw new Error('attachmentIds 和 sortOrder 长度不一致');
-    }
-    const attachments = this.getAttachmentsFromStorage();
+    }    const attachments = this.getAttachmentsFromStorage();
     const idToOrder = new Map<string, number>();
     for (let i = 0; i < attachmentIds.length; i++) {
       idToOrder.set(attachmentIds[i], sortOrder[i]);
@@ -661,6 +660,20 @@ class WebDatabaseService implements IDatabaseService {
 
   private generateId(): string {
     return `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 11)}`;
+  }
+
+  /* ===== 通用 SQL 入口（v6.4.0 媒体库专用，见 types.ts 的说明）=====
+   * web 端没有 SQL（整套走 localStorage），这里刻意「静默空跑」而不是抛错：
+   * 媒体库据此降级为「不去重、只按路径存」，网页版依旧能用，只是没有哈希索引。
+   * 本应用只做安卓端，这条路径不属于主战场。
+   */
+
+  async rawRun(_sql: string, _values?: unknown[]): Promise<void> {
+    /* no-op */
+  }
+
+  async rawAll<T = Record<string, unknown>>(_sql: string, _values?: unknown[]): Promise<T[]> {
+    return [];
   }
 }
 

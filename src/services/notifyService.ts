@@ -234,22 +234,27 @@ export async function testFireOnce(): Promise<{ ok: boolean; message: string }> 
 }
 
 /**
- * 立刻发一条自定义通知（v6.3.0：网站接口专用）。
+ * 立刻发一条自定义通知（v6.4.0：作品 HTML 里 `window.yiyanNotify()` 调的就是它）。
  *
- * 与「记忆来信」完全独立：不选卡、不进历史、不占排程额度，
- * 只是把外站递进来的标题/正文原样弹到通知栏。
- * 标题/正文都做长度与换行清洗，避免网页塞进来一整页 HTML。
+ * 与「记忆来信」完全独立：不选卡、不进历史、不占排程额度，只是把作品递进来的
+ * 标题/正文原样弹到通知栏。文本做长度与空白清洗 —— 作品里的文案常常是 AI
+ * 生成的字符串，别让一整页 HTML 挤进通知栏。
+ *
+ * id 用 2_000_000_000 起跳，避开「记忆来信」那一段（它是按日期序号排的），
+ * 否则自定义通知会把待投递的信件顶掉。
  */
-export async function fireCustomNotification(
+export async function postNotification(
   title: string,
   body: string,
 ): Promise<{ ok: boolean; message: string }> {
   if (!isNotifySupported()) {
     return { ok: false, message: '当前设备不支持本地通知（仅安卓端）' };
   }
-
-  const cleanTitle = (title || '').replace(/\s+/g, ' ').trim().slice(0, 60) || '来自网站';
-  const cleanBody = (body || '').replace(/\r/g, '').trim().slice(0, 300) || '（没有正文）';
+  const cleanTitle = (title || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+  const cleanBody = (body || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+  if (!cleanTitle && !cleanBody) {
+    return { ok: false, message: '标题和正文都是空的' };
+  }
 
   let perm = await getNotifyPermission();
   if (perm === 'prompt') {
@@ -257,21 +262,18 @@ export async function fireCustomNotification(
     perm = granted ? 'granted' : 'denied';
   }
   if (perm !== 'granted') {
-    return { ok: false, message: '没有通知权限，请在系统设置里允许' };
+    return { ok: false, message: '需要通知权限，请先在系统设置里允许' };
   }
 
   try {
     await ensureChannel();
-    const id = 2_000_000_000 + (Date.now() % 100_000_000);
     await LocalNotifications.schedule({
       notifications: [{
-        id,
-        title: cleanTitle,
+        id: 2_000_000_000 + (Date.now() % 100_000_000),
+        title: cleanTitle || '来自作品',
         body: cleanBody,
-        // 必须给未来时间，插件会丢弃「已经过去」的排程；300ms 足够
-        schedule: { at: new Date(Date.now() + 300), allowWhileIdle: true },
         channelId: NOTIFY_CHANNEL_ID,
-        extra: { kind: 'site' },
+        schedule: { at: new Date(Date.now() + 300) },
       }],
     });
     return { ok: true, message: '已发送' };
@@ -281,8 +283,8 @@ export async function fireCustomNotification(
   }
 }
 
-/** 清空全部待投递的通知（关闭开关 / 重置时调用） */export async function cancelAll(): Promise<void> {
-  if (!isNotifySupported()) return;
+/** 清空全部待投递的通知（关闭开关 / 重置时调用） */
+export async function cancelAll(): Promise<void> {  if (!isNotifySupported()) return;
   try {
     const pending = await LocalNotifications.getPending();
     const list = pending.notifications || [];

@@ -124,8 +124,14 @@ const TRAE_MODEL_IDS: Record<string, string> = {
   'Qwen3.8-Max': 'qwen3.8-max',
   // v6.3.0：Flash 一直漏映射，UI 的大写名被原样透传 → 服务端大小写敏感 → 4001。
   // 「其他如 GLM、Qwen3.8-Max 都正常」正在于它们在这张表里。
+  // v6.3.1：对照过 Trae 的 state.vscdb（model_list_map 里的 display_name ↔ name），
+  // Qwen3.7-Plus 的真实 id 是 `qwen-3.7-plus`（**带连字符**），写成 qwen3.7-plus 照样 4001。
   'Qwen3.8-Flash': 'qwen3.8-flash',
-  'Qwen3.7-Plus': 'qwen3.7-plus',
+  'Qwen3.7-Plus': 'qwen-3.7-plus',
+  'Kimi-K3.1-Pro': 'kimi-k3.1-pro',
+  'Kimi-K3.1-Pro-Highspeed': 'kimi-k3.1-pro-highspeed',
+  // 下面这条是旧版列表里的名字，Trae 当前配置已没有它；留着只是为了
+  // 老会话里存过这个 label 时不至于把大写名直接当 id 传过去。
   'Kimi-K2.8-Preview': 'kimi-k2.8-preview',
 }
 

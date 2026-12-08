@@ -64,6 +64,7 @@ import {
   type FileVersion,
 } from '@/services/fileAssets';
 import { buildWorkPreview, parseNavTarget } from '@/utils/workPreview';
+import { postNotification } from '@/services/notifyService';
 import { resolveWorkResourceDataUrl, resourceBaseDirOf } from '@/utils/workResourceShim';
 import { exportWorkToDevice } from '@/services/workBundle';
 import { bytesToBase64 } from '@/services/traeImage';
@@ -270,6 +271,8 @@ export function FileViewPage() {
   const [coverThumbs, setCoverThumbs] = useState<Record<string, string>>({});
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  /** 作品发通知的节流时间戳（v6.4.0）：防止作品在循环里把通知栏刷爆 */
+  const lastNotifyAtRef = useRef(0);
   /**
    * iframe 当前**实际**加载的地址（v5.9.0）。
    * 站内点 `<a href>` 是浏览器自己导航的，React 并不知道；
@@ -681,6 +684,28 @@ export function FileViewPage() {
     const onMessage = (ev: MessageEvent) => {
       const win = iframeRef.current?.contentWindow;
       if (!win || ev.source !== win) return;
+
+      // v6.4.0：作品里的 `yiyanNotify(...)` —— 走 iframe 内部通道，不开任何网络端口。
+      // 只认当前这个 iframe 的消息源（上面已校验 ev.source），别的页面发不进来。
+      const notifyReq = (ev.data as { __yiyanNotify?: { id?: string; title?: string; body?: string } } | null)?.__yiyanNotify;
+      if (notifyReq && typeof notifyReq.id === 'string') {
+        const id = notifyReq.id;
+        void (async () => {
+          // 简单节流：同一作品 1.5 秒内只放一条，防止循环里刷屏把通知栏糊死
+          const now = Date.now();
+          if (now - lastNotifyAtRef.current < 1500) {
+            win.postMessage({ __yiyanNotifyResult: { id, ok: false, code: 'throttled', error: '发得太快了，歇一下喵' } }, '*');
+            return;
+          }
+          lastNotifyAtRef.current = now;
+          const result = await postNotification(notifyReq.title ?? '', notifyReq.body ?? '');
+          win.postMessage({
+            __yiyanNotifyResult: { id, ok: result.ok, error: result.ok ? '' : result.message },
+          }, '*');
+        })();
+        return;
+      }
+
       const data = ev.data as { __yiyanAI?: PendingAiAsk['req'] & { id: string } } | null;
       const req = data?.__yiyanAI;
       if (!req || typeof req.id !== 'string') return;

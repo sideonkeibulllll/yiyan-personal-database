@@ -14,7 +14,7 @@ import { useState, useEffect, useCallback, useMemo } from 'react';
 import type { CSSProperties } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { getDatabase } from '@/services/database';
-import { readThumbAsSrc, deleteAttachmentFiles } from '@/services/attachmentService';
+import { readThumbAsSrc, readImageAsSrc, deleteAttachmentFiles } from '@/services/attachmentService';
 import { useEntryStore } from '@/stores/entryStore';
 import { ImageViewer } from '@/components/ImageViewer';
 import type { Entry, Tag, Attachment } from '@/types';
@@ -208,9 +208,29 @@ export function EntryViewPage() {
     if (!entry?.attachments) return [];
     return entry.attachments.filter(att => !!thumbSrcs[att.id]);
   }, [entry, thumbSrcs]);
+  /* v6.4.0：点开大图必须先换成原图。
+   *
+   * 以前 viewerImages 直接拿 thumbSrcs（长边 400 的缩略图）交给查看器：
+   * ① 放大看就是糊的；② 点「保存到设备」存下来的也是缩略图 ——
+   * 主人截图里「654KB 原图，从应用下载只剩 12.55KB」就是这么来的。
+   * 现在照聊天的两段式：缩略图先顶上去，原图在后台读完再替换。 */
+  const [viewerFulls, setViewerFulls] = useState<Record<number, string>>({});
+  useEffect(() => {
+    if (viewerStart === null) return;
+    let cancelled = false;
+    void (async () => {
+      for (let i = 0; i < viewableAtts.length; i++) {
+        const src = await readImageAsSrc(viewableAtts[i].filePath);
+        if (cancelled) return;
+        if (src) setViewerFulls(prev => ({ ...prev, [i]: src }));
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [viewerStart, viewableAtts]);
+
   const viewerImages = useMemo(
-    () => viewableAtts.map(att => thumbSrcs[att.id]),
-    [viewableAtts, thumbSrcs],
+    () => viewableAtts.map((att, i) => viewerFulls[i] || thumbSrcs[att.id]),
+    [viewableAtts, thumbSrcs, viewerFulls],
   );
 
   // 正文排版：第一段若是短句，就当成标题；其余按段落铺开
@@ -375,6 +395,12 @@ export function EntryViewPage() {
           images={viewerImages}
           startIndex={viewerStart}
           onClose={() => setViewerStart(null)}
+          resolveSaveSource={async (i) => {
+            const att = viewableAtts[i];
+            if (!att) return null;
+            // 原图读不到就返回 null，查看器会退回屏上那张（至少不丢操作）
+            return (await readImageAsSrc(att.filePath)) || null;
+          }}
         />
       )}
     </div>

@@ -17,6 +17,15 @@ import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from './filesystemAdapter';
 import { mirrorChatImageToDocuments } from './chatMediaExport';
 import { getDatabase } from './database';
+// v6.4.0：卡片附件的图统一进媒体库（内容寻址 + 去重 + 320 小图）。
+// 别担心循环依赖：媒体库只依赖 filesystemAdapter / database，不认识这里。
+import {
+  put as mediaVaultPut,
+  thumbPath as mediaVaultThumbPath,
+  attach as mediaVaultAttach,
+  detach as mediaVaultDetach,
+  shaFromPath as mediaVaultShaFromPath,
+} from './mediaVault';
 import type { Attachment } from '@/types';
 
 /** 选中的图片（未压缩的原始 base64，不含 data: 前缀） */
@@ -30,9 +39,6 @@ interface CompressOptions {
   maxSize: number;   // 长边最大像素
   quality: number;   // 0-1
 }
-
-const ORIG_COMPRESS: CompressOptions = { maxSize: 1920, quality: 0.9 };
-const THUMB_COMPRESS: CompressOptions = { maxSize: 400, quality: 0.75 };
 
 const ATTACHMENT_DIR = 'attachments';
 
@@ -621,43 +627,43 @@ function genFileName(): string {
 }
 
 /**
- * 保存图片为某条目的附件（压缩+存盘）
+ * 保存图片为某条目的附件（v6.4.0：进媒体库）
+ *
+ * 录入数据时选图上传走的就是这里。和聊天图片同一套口径：
+ * ≤10MB 原样存，>10MB 压到 ≤6MB 后当作原图（不存两份）。
+ * 顺手做的两件事：同图去重（一条图被多个条目引用只占一份盘）、生成 320 小图。
+ *
+ * 写进 attachments 表的还是普通路径（media/blobs/… 与 media/deriv/…），
+ * 所以详情页、备份、导出这些老代码一个字都不用改。
+ *
  * @returns 附件记录（不含 id，由 DB 层生成）
  */
 export async function saveImageForEntry(
   entryId: string,
   image: SelectedImage
 ): Promise<Omit<Attachment, 'id'>> {
-  const fileName = genFileName();
-  const dir = `${ATTACHMENT_DIR}/${entryId}`;
-  const origPath = `${dir}/${fileName}_orig.jpg`;
-  const thumbPath = `${dir}/${fileName}_thumb.jpg`;
+  const srcMime = image.mimeType && image.mimeType.startsWith('image/')
+    ? image.mimeType
+    : mimeOfBase64(image.base64);
+  const srcBytes = Math.floor(image.base64.length * 0.75);
 
-  // 并行压缩
-  const [orig, thumb] = await Promise.all([
-    compressImage(image, ORIG_COMPRESS),
-    compressImage(image, THUMB_COMPRESS),
-  ]);
+  // v6.4.0：不再无条件重编码成 jpg —— 老逻辑会把透明 PNG 的 alpha 和动图直接毁掉。
+  const orig: SelectedImage = srcBytes <= IMAGE_KEEP_BYTES
+    ? { base64: image.base64, mimeType: srcMime }
+    : await compressImageToBudget(image, IMAGE_TARGET_BYTES, IMAGE_KEEP_EDGE);
 
-  // 写文件（recursive 自动建目录）
-  await Filesystem.writeFile({
-    path: origPath,
-    data: orig.base64,
-    directory: Directory.Data,
-    recursive: true,
-  });
-  await Filesystem.writeFile({
-    path: thumbPath,
-    data: thumb.base64,
-    directory: Directory.Data,
-    recursive: true,
-  });
+  const stored = await mediaVaultPut(orig.base64, orig.mimeType, { source: 'entry' });
+  if (!stored) throw new Error('图片写入媒体库失败');
+
+  const thumb = (await mediaVaultThumbPath(stored.sha)) ?? stored.path;
+  // 归属到条目：删条目/删附件时能精确解引用，gc 才敢回收没人在用的 blob
+  await mediaVaultAttach(stored.sha, 'entry', entryId);
 
   return {
     entryId,
-    filePath: origPath,
-    thumbPath,
-    mimeType: orig.mimeType,
+    filePath: stored.path,
+    thumbPath: thumb,
+    mimeType: stored.mime,
     sortOrder: 0,
     createdAt: Date.now(),
   };
@@ -696,6 +702,15 @@ export async function readThumbAsSrc(path: string): Promise<string> {
  * 删除单张附件文件（原图+缩略图）
  */
 export async function deleteAttachmentFiles(att: Attachment): Promise<void> {
+  // v6.4.0：媒体库里的图是**共享**的（同一张图可能被多个条目引用），
+  // 这里绝不能直接删 blob —— 只解除本条目的引用，盘上的字节交给
+  // mediaVault.gc()（没人引用 + 超过冷静期才收）。
+  const vaultSha = mediaVaultShaFromPath(att.filePath);
+  if (vaultSha) {
+    await mediaVaultDetach(vaultSha, 'entry', att.entryId);
+    return;
+  }
+
   const tasks: Promise<void>[] = [];
   if (att.filePath) {
     tasks.push(
@@ -749,12 +764,15 @@ const CHAT_IMAGE_DIR = 'chat-images';
  *
  * 现在的规矩：**小于 10MB 的图一个字节都不动**。超过的才「按性价比压」——
  * 先保分辨率、让 JPEG 质量逐级让步，最后才缩尺寸，目标是 ≤6MB 且肉眼无损。
+ *
+ * v6.4.0：这套口径**所有图片通用**（卡片附件 / 聊天），而且「原图」只有一份语义 ——
+ * 超过 10MB 时压过的那份就是原图，不保留「真原始 + 优化版」两套。
  */
-const CHAT_IMAGE_KEEP_BYTES = 10 * 1024 * 1024;
+const IMAGE_KEEP_BYTES = 10 * 1024 * 1024;
 /** 超过直存上限时的压缩目标 */
-const CHAT_IMAGE_TARGET_BYTES = 6 * 1024 * 1024;
+const IMAGE_TARGET_BYTES = 6 * 1024 * 1024;
 /** 压缩时允许保留的最大长边（再大就没意义了，手机屏也放不下） */
-const CHAT_IMAGE_KEEP_EDGE = 4096;
+const IMAGE_KEEP_EDGE = 4096;
 /** 缩略图：消息列表里显示。400 太小，长截图缩完看不清，720 刚好 */
 const CHAT_THUMB_COMPRESS: CompressOptions = { maxSize: 720, quality: 0.8 };
 /** 发给模型的中图：长边 1568（多数视觉模型的有效输入上限附近，再大只烧 token） */
@@ -786,9 +804,9 @@ export async function saveChatImage(
     ? image.mimeType
     : mimeOfBase64(image.base64);
   const srcBytes = Math.floor(image.base64.length * 0.75);
-  const orig: SelectedImage = srcBytes <= CHAT_IMAGE_KEEP_BYTES
+  const orig: SelectedImage = srcBytes <= IMAGE_KEEP_BYTES
     ? { base64: image.base64, mimeType: srcMime }
-    : await compressImageToBudget(image, CHAT_IMAGE_TARGET_BYTES, CHAT_IMAGE_KEEP_EDGE);
+    : await compressImageToBudget(image, IMAGE_TARGET_BYTES, IMAGE_KEEP_EDGE);
 
   const origFile = `${fileName}_orig.${extOfMime(orig.mimeType)}`;
   const origPath = `${dir}/${origFile}`;
