@@ -10,13 +10,14 @@
  * 只读地「看一张记忆」为主；收藏、生成连线、删除也可在 ⋯ 里完成。
  * 入口：记忆来信通知、随机页 / 搜索页的卡片右箭头。
  */
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import type { CSSProperties } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { getDatabase } from '@/services/database';
 import { readThumbAsSrc, readImageAsSrc, deleteAttachmentFiles } from '@/services/attachmentService';
 import { useEntryStore } from '@/stores/entryStore';
 import { ImageViewer } from '@/components/ImageViewer';
+import { AttachmentImage } from '@/components/AttachmentImage';
 import type { Entry, Tag, Attachment } from '@/types';
 import './EntryViewPage.css';
 
@@ -87,15 +88,31 @@ export function EntryViewPage() {
   const [loading, setLoading] = useState(true);
   /** 附件缩略图：attachment.id → src */
   const [thumbSrcs, setThumbSrcs] = useState<Record<string, string>>({});
+  /** 附件原图：attachment.id → src（进视口才读，详情页直接看原图） */
+  const [fullSrcs, setFullSrcs] = useState<Record<string, string>>({});
   /** 图片查看器起始索引（null = 未打开） */
   const [viewerStart, setViewerStart] = useState<number | null>(null);
   /** 顶部 ⋯ 菜单 */
   const [menuOpen, setMenuOpen] = useState(false);
   /** 返回条是否已经「浮」起来 */
   const [scrolled, setScrolled] = useState(false);
+  /** 轻提示（复制成功之类，按下要有回声） */
+  const [toast, setToast] = useState('');
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout>>();
 
   const updateEntry = useEntryStore(state => state.updateEntry);
   const deleteEntry = useEntryStore(state => state.deleteEntry);
+  const markAsUsed = useEntryStore(state => state.markAsUsed);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(''), 1800);
+  }, []);
+
+  useEffect(() => () => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+  }, []);
   const tagColors = useMemo(() => readTagColors(), []);
 
   useEffect(() => {
@@ -203,35 +220,80 @@ export function EntryViewPage() {
     }
   }, [id, entry, deleteEntry, handleBack]);
 
-  // 可查看的附件（有缩略图的），索引与查看器列表一致
+  // 可查看的附件（缩略图或原图任一可读就显示），顺序与查看器列表一致
   const viewableAtts: Attachment[] = useMemo(() => {
     if (!entry?.attachments) return [];
-    return entry.attachments.filter(att => !!thumbSrcs[att.id]);
-  }, [entry, thumbSrcs]);
-  /* v6.4.0：点开大图必须先换成原图。
+    return entry.attachments.filter(att => !!thumbSrcs[att.id] || !!fullSrcs[att.id]);
+  }, [entry, thumbSrcs, fullSrcs]);
+
+  /* v6.5.0：详情页直接看原图。
    *
-   * 以前 viewerImages 直接拿 thumbSrcs（长边 400 的缩略图）交给查看器：
-   * ① 放大看就是糊的；② 点「保存到设备」存下来的也是缩略图 ——
-   * 主人截图里「654KB 原图，从应用下载只剩 12.55KB」就是这么来的。
-   * 现在照聊天的两段式：缩略图先顶上去，原图在后台读完再替换。 */
-  const [viewerFulls, setViewerFulls] = useState<Record<number, string>>({});
+   * 以前页面铺的是长边 320 的缩略图 —— 拉到 430px 宽必糊，而点开才换原图。
+   * 现在反过来：缩略图只当占位，进视口附近就把原图读上来原位替换。
+   *
+   * ⚠️ 原图是 data URL，一张 1080×2400 截图解码 ≈ 10MB。一条记忆挂 8 张时
+   * 全量解码能把低端机顶到 OOM，所以「读不读」交给 AttachmentImage 用
+   * IntersectionObserver 决定，且原图只留这一份 map —— 查看器直接复用，
+   * 不再另存一份（旧代码 viewerFulls 就是第二份）。 */
+  const loadingFullRef = useRef<Set<string>>(new Set());
+  const ensureFull = useCallback(async (att: Attachment) => {
+    if (!att.filePath || loadingFullRef.current.has(att.id)) return;
+    loadingFullRef.current.add(att.id);
+    try {
+      const src = await readImageAsSrc(att.filePath);
+      if (src) {
+        setFullSrcs(prev => (prev[att.id] ? prev : { ...prev, [att.id]: src }));
+      }
+    } catch {
+      /* 单张失败不影响其它图片 */
+    } finally {
+      loadingFullRef.current.delete(att.id);
+    }
+  }, []);
+
+  // 查看器打开时把这一条还没读的原图补齐（顺序读，不并发抢 IO）
   useEffect(() => {
     if (viewerStart === null) return;
     let cancelled = false;
     void (async () => {
-      for (let i = 0; i < viewableAtts.length; i++) {
-        const src = await readImageAsSrc(viewableAtts[i].filePath);
+      for (const att of viewableAtts) {
         if (cancelled) return;
-        if (src) setViewerFulls(prev => ({ ...prev, [i]: src }));
+        await ensureFull(att);
       }
     })();
     return () => { cancelled = true; };
-  }, [viewerStart, viewableAtts]);
+  }, [viewerStart, viewableAtts, ensureFull]);
+
+  const handleNeedFull = useCallback((filePath: string) => {
+    const att = viewableAtts.find(a => a.filePath === filePath);
+    if (att) void ensureFull(att);
+  }, [viewableAtts, ensureFull]);
 
   const viewerImages = useMemo(
-    () => viewableAtts.map((att, i) => viewerFulls[i] || thumbSrcs[att.id]),
-    [viewableAtts, thumbSrcs, viewerFulls],
+    () => viewableAtts.map(att => fullSrcs[att.id] || thumbSrcs[att.id]),
+    [viewableAtts, thumbSrcs, fullSrcs],
   );
+
+  // 复制正文（⋯ 菜单里；只取正文，口径与随机页的「复制」一致）
+  const handleCopy = useCallback(async () => {
+    if (!entry) return;
+    setMenuOpen(false);
+    const text = entry.content;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    try { await markAsUsed(entry.id); } catch { /* 统计失败不影响复制结果 */ }
+    showToast('已复制正文');
+  }, [entry, markAsUsed, showToast]);
 
   // 正文排版：第一段若是短句，就当成标题；其余按段落铺开
   const blocks = useMemo(() => {
@@ -304,6 +366,7 @@ export function EntryViewPage() {
           <>
             <div className="entry-view-scrim" onClick={() => setMenuOpen(false)} />
             <div className="entry-view-menu" role="menu" onClick={e => e.stopPropagation()}>
+              <button role="menuitem" onClick={handleCopy}>复制正文</button>
               <button role="menuitem" onClick={handleToggleStar}>
                 {entry.isStarred ? '取消收藏' : '收藏'}
               </button>
@@ -335,7 +398,14 @@ export function EntryViewPage() {
                   onClick={() => setViewerStart(idx)}
                   aria-label={`查看附件 ${idx + 1}`}
                 >
-                  <img src={thumbSrcs[att.id]} alt={`附件 ${idx + 1}`} className="entry-view-img" />
+                  <AttachmentImage
+                    filePath={att.filePath}
+                    thumbSrc={thumbSrcs[att.id]}
+                    fullSrc={fullSrcs[att.id]}
+                    onNeed={handleNeedFull}
+                    alt={`附件 ${idx + 1}`}
+                    className="entry-view-img"
+                  />
                 </button>
               ))}
             </div>
@@ -398,10 +468,17 @@ export function EntryViewPage() {
           resolveSaveSource={async (i) => {
             const att = viewableAtts[i];
             if (!att) return null;
-            // 原图读不到就返回 null，查看器会退回屏上那张（至少不丢操作）
-            return (await readImageAsSrc(att.filePath)) || null;
+            // 已经换过原图的直接复用（省一次文件读），否则现读
+            return fullSrcs[att.id] || (await readImageAsSrc(att.filePath)) || null;
           }}
         />
+      )}
+
+      {/* 轻提示：复制要有回声，否则像没按 */}
+      {toast && (
+        <div className="entry-view-toast">
+          <span>{toast}</span>
+        </div>
       )}
     </div>
   );

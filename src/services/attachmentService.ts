@@ -189,10 +189,17 @@ export const CHAT_FILE_INLINE_MAX_CHARS = 30_000;
 export const CHAT_FILE_PREVIEW_CHARS = 2_000;
 
 /**
- * 拼一个聊天文件块（`【文件：…】…【文件结束】`）。
+ * 拼一个聊天文件块（`【文件：…】…【文件结束：…】`）。
+ *
+ * v6.5.0 改了协议，因为旧版把系统元信息**混进正文第一行**，出了两个真问题：
+ * 1. 卡片上的「1133 字」把元信息那 ~66 字也算进去了，用户看到的字数一直是错的；
+ * 2. 文件本身带序号（`1:a` `2:b`）时，正文里又出现「本地副本 / 按行读」这类话，
+ *    模型会把「文件自带序号」和「行号」混成一锅（真实事故：它得出「编号被行号覆盖」）。
+ * 现在：元信息全部收进文件头，正文保持原样，终止符带上文件名（防止正文里的
+ * `【文件结束】` 提前截断块）。老消息由 splitChatFileBlocks 兼容。
  *
  * 三种形态：
- * - 有本地副本且内容不长 → 全文 + 一行「本地副本」提示（AI 既懂内容、又能原样搬运）
+ * - 有本地副本且内容不长 → 全文
  * - 有本地副本且超 3 万字 → 只贴开头 2000 字 + 提示用 read_upload / copy_file
  * - 没有本地副本（落盘失败/超大）→ 退回老行为：全文照贴，别让 AI 两眼一抹黑
  */
@@ -203,17 +210,20 @@ export function buildChatFileBlock(file: {
   cachePath?: string;
 }): string {
   const note = file.truncated ? '（内容过长已截断）' : '';
-  const loc = file.cachePath
-    ? `〔本地副本 ${file.cachePath} · 要把它放进作品就用 copy_file（原样复制，别重写内容）；要看具体内容用 read_upload 按行读〕`
-    : '';
+  const label = `${file.name}${note}`;
+  const lines = file.text.length > 0 ? file.text.split('\n').length : 0;
+  // 元信息字段用「｜」分隔；顺序固定：文件名｜N 行｜N 字｜副本 路径
+  const fields = [label, `${lines} 行`, `${file.text.length} 字`];
+  if (file.cachePath) fields.push(`副本 ${file.cachePath}`);
+  const header = `【文件：${fields.join('｜')}】`;
+  const footer = `【文件结束：${label}】`;
   const tooLong = !!file.cachePath && file.text.length > CHAT_FILE_INLINE_MAX_CHARS;
   if (!tooLong) {
-    const body = loc ? `${loc}\n${file.text}` : file.text;
-    return `【文件：${file.name}${note}】\n${body}\n【文件结束】`;
+    return `${header}\n${file.text}\n${footer}`;
   }
   const preview = file.text.slice(0, CHAT_FILE_PREVIEW_CHARS);
   const rest = file.text.length - CHAT_FILE_PREVIEW_CHARS;
-  return `【文件：${file.name}${note}】\n${loc}\n${preview}\n…（后面 ${rest} 字没有贴出来；要看细节用 read_upload，要整份放进作品用 copy_file）\n【文件结束】`;
+  return `${header}\n${preview}\n…（后面 ${rest} 字没有贴出来；要细节用 read_upload 按行读，要整份放进作品用 copy_file）\n${footer}`;
 }
 
 /** 单文件读取上限（字符） */

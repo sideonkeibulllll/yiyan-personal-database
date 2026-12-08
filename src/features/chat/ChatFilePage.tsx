@@ -22,6 +22,8 @@ export function ChatFilePage() {
   const [state, setState] = useState<'loading' | 'ok' | 'missing'>('loading');
   const [name, setName] = useState('');
   const [body, setBody] = useState('');
+  /** v6.5.0：字数/行数来自文件头（老消息没有就按正文算） */
+  const [metaText, setMetaText] = useState('');
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -39,6 +41,10 @@ export function ChatFilePage() {
         if (target && target.type === 'file') {
           setName(target.block.name);
           setBody(target.block.body);
+          // v6.5.0：字数/行数优先用文件头声明的真实值（超长文件只贴了开头，不能再数正文）
+          setMetaText(
+            `${formatCharCount(target.block.chars ?? target.block.body.length)} · ${target.block.lines ?? target.block.body.split('\n').length} 行`,
+          );
           setState('ok');
         } else {
           setState('missing');
@@ -50,7 +56,7 @@ export function ChatFilePage() {
     return () => { alive = false; };
   }, [sessionId, msgId, index]);
 
-  const meta = useMemo(() => (state === 'ok' ? `${formatCharCount(body.length)} · ${body.split('\n').length} 行` : ''), [state, body]);
+  const meta = useMemo(() => (state === 'ok' ? metaText : ''), [state, metaText]);
 
   const copyAll = async () => {
     try {

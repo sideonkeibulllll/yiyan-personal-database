@@ -67,6 +67,9 @@ const ChevronRightIcon = () => (
   </svg>
 );
 
+/** v6.5.0: 卡片里最多铺几张附件小图，多的收进 +N */
+const INLINE_ATT_MAX = 3;
+
 export function RandomPage() {
   const navigate = useNavigate();
   const entries = useEntryStore(state => state.entries);
@@ -325,7 +328,8 @@ export function RandomPage() {
         const srcs = await Promise.all(
           (entry.attachments || []).map(a => readThumbAsSrc(a.thumbPath))
         );
-        if (!cancelled) map[entry.id] = srcs.filter(Boolean);
+        // ⚠️ 不 filter：索引必须和 entry.attachments 一一对应，否则点第 3 张会打开第 2 张
+        if (!cancelled) map[entry.id] = srcs;
       }));
       if (!cancelled) setThumbSrcsByEntry(map);
     };
@@ -635,7 +639,10 @@ export function RandomPage() {
                       {isClamped ? getCollapsedText(entry.content, collapseLen) : entry.content}
                     </div>
 
-                    {/* 图片附件展示 - inline 模式：纵向堆叠在文本下方 */}
+                    {/* 图片附件展示 - inline 模式：横向小图条
+                        v6.5.0：原来满宽 + max-height 320 的竖排，一张长截图就吃掉半屏，
+                        「翻牌」变成了「看图」。改成 84px 方图横滑，卡片高度恒定，
+                        超过 3 张末尾给 +N（点它从第一张被藏起来的开始看）。 */}
                     {attachmentMode === 'inline' && thumbs.length > 0 && (
                       <div
                         className="rp-attachments"
@@ -645,7 +652,7 @@ export function RandomPage() {
                         onTouchStart={stopPropagation}
                         onTouchEnd={stopPropagation}
                       >
-                        {thumbs.map((src, idx) => (
+                        {thumbs.slice(0, INLINE_ATT_MAX).map((src, idx) => (
                           <img
                             key={idx}
                             src={src}
@@ -655,6 +662,15 @@ export function RandomPage() {
                             onClick={() => openViewer(entry.id, idx)}
                           />
                         ))}
+                        {thumbs.length > INLINE_ATT_MAX && (
+                          <button
+                            className="rp-attachment-more"
+                            onClick={() => openViewer(entry.id, INLINE_ATT_MAX)}
+                            aria-label={`还有 ${thumbs.length - INLINE_ATT_MAX} 张`}
+                          >
+                            +{thumbs.length - INLINE_ATT_MAX}
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>

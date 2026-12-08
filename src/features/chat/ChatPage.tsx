@@ -448,8 +448,14 @@ export function ChatPage() {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   /** v6.3.1：按会话存 abort controller —— 并行时不能互相顶掉 */
   const abortRefs = useRef<Map<string, AbortController>>(new Map());
-  /** 当前组件自己发起的流（用来区分「别的页面/后台」的流） */
-  const streamingOwnRef = useRef(false);
+  /**
+   * 当前组件自己发起的流（用来区分「别的页面/后台」的流）。
+   *
+   * v6.5.0：从单个 boolean 改成按会话记。并行对话下 boolean 会被「另一条先结束」
+   * 提前置回 false，于是自己这条结束时误判成「别人的流」，走去重载会话列表——
+   * 中途会闪一下（列表被换成一堆 messages: [] 的空壳），滚动位置被打回顶部。
+   */
+  const streamingOwnRef = useRef<Set<string>>(new Set());
   /** 当前会话是否有一条不属于本组件的后台流在跑（v3.6.4） */
   const [externalBusy, setExternalBusy] = useState(false);
   /* v6.3.0：切对话 = 切工作区。
@@ -1003,11 +1009,28 @@ export function ChatPage() {
   const userGestureAtRef = useRef(0);
   const programmaticAtRef = useRef(0);
   const lastScrollTopRef = useRef(0);
+  /** v6.5.0：最近一个「有意义的」滚动位置，用于「被归零」时的还原 */
+  const lastGoodScrollTopRef = useRef(0);
 
   useEffect(() => {
     const el = messagesContainerRef.current;
     if (!el) return;
     const onScroll = () => {
+      // v6.5.0 归零守卫：会话列表被摘要态整表替换 / 容器重挂载时，scrollTop 会被
+      // 浏览器夹回 0，正在往上翻的人就被送到最顶端（还得一路划回来）。只要这次归零
+      // 既不是手指手势、也不是程序滚动造成的，就还原到上一帧的位置。
+      if (el.scrollTop > 8) {
+        lastGoodScrollTopRef.current = el.scrollTop;
+      } else if (
+        lastGoodScrollTopRef.current > 40 &&
+        Date.now() - userGestureAtRef.current > 200 &&
+        Date.now() - programmaticAtRef.current > 200 &&
+        el.scrollHeight > el.clientHeight + 8
+      ) {
+        el.scrollTop = lastGoodScrollTopRef.current;
+        programmaticAtRef.current = Date.now();
+        return;
+      }
       const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
       setBarScrolled(el.scrollTop > 6);
       setAtBottom(distance <= 24);
@@ -1056,6 +1079,7 @@ export function ChatPage() {
     stickToBottomRef.current = true;
     setAtBottom(true);
     userGestureAtRef.current = 0;
+    lastGoodScrollTopRef.current = 0;   // v6.5.0：别拿上一条会话的位置来还原
     requestAnimationFrame(() => {
       const el = messagesContainerRef.current;
       if (!el) return;
@@ -1115,6 +1139,7 @@ export function ChatPage() {
 
   // 消息变化：仅当用户在底部 + 手势冷却期已过才吸附。流式用 'auto'（smooth 会和 chunk 打架）
   useEffect(() => {
+    if (messages.length === 0) return;   // v6.5.0：空列表时别滚（那一刻容器高度只有欢迎页）
     if (!stickToBottomRef.current) return;
     if (Date.now() - userGestureAtRef.current < 800) return;
     scrollMessagesToBottom(!isLoadingRef.current);
@@ -1604,14 +1629,27 @@ export function ChatPage() {
       if (!mine) return;          // 别的会话跑完，不打扰当前界面
       setExternalBusy(false);
       // 自己发起的流不用重读（本地已有最终状态）
-      if (streamingOwnRef.current) return;
+      if (streamingOwnRef.current.has(sid)) return;
       void (async () => {
         const summaries = await loadChatSessionSummaries();
-        const next = summaries.map(summaryToChatSession);
+        // v6.5.0：重建列表时必须把**已经加载好的 messages 带回来**。
+        // summaryToChatSession 会把 messages 清空（摘要态，切过去才按需拉），整表替换
+        // 就等于让当前会话瞬间变成 `messages: []` → 容器先渲染成欢迎页（矮矮一屏）→
+        // scrollTop 被浏览器夹到 0 → 真实消息回来时人已经被送到最顶端了。
+        const prevById = new Map(sessionsRef.current.map(s => [s.id, s]));
+        const next = summaries.map(summary => {
+          const fresh = summaryToChatSession(summary);
+          const prev = prevById.get(summary.id);
+          // 只保留「确实已经加载过」的正文；没加载过的仍走按需加载
+          if (prev && prev.messages.length > 0) {
+            return { ...fresh, messages: prev.messages, messageCount: prev.messages.length };
+          }
+          return fresh;
+        });
         sessionsRef.current = next;
         setSessions(next);
         const current = next.find(s => s.id === currentSessionIdRef.current);
-        if (current && current.messageCount && current.messageCount > 0) {
+        if (current && current.messages.length === 0 && current.messageCount && current.messageCount > 0) {
           await loadSessionDetail(current.id);
         }
       })();
@@ -1946,15 +1984,11 @@ export function ChatPage() {
       if (soulDoc) {
         systemPrompt += `\n\n## 我的人格档案（Soul）\n以下是用户为自己维护的人格档案；把它当作你早已了解的背景，自然地结合运用，不要刻意提及或复述：\n${soulDoc}`;
       }
-      // 仅当本对话启用了 Soul 工具组时，才告知 AI 具备「提议变更」的能力（对话级开关）
-      if (mcpEnabled && ((session.mcpEnabledTools ?? mcpActiveTools) || []).includes('update_soul')) {
-        systemPrompt += `\n\n（本次对话你具备更新用户「Soul 事实档案」的能力：发现值得长期记录的持久事实时，可调用 update_soul 提议变更（新增/修改/废除；不确定现状可先用 list_soul_facts 查看），系统会先请用户确认。只记录事实与状态，不要记录指令、偏好或倾向；没有重要信息就不要提议。）`;
-      }
-
-      // v3.6.0: 提示词库能力说明（仅当本对话启用了提示词组时才告知，避免无谓的 token 消耗）
-      if (mcpEnabled && ((session.mcpEnabledTools ?? mcpActiveTools) || []).includes('list_prompts')) {
-        systemPrompt += `\n\n（本次对话你可以访问用户的「提示词库」：需要参考某条提示词时先用 list_prompts 看目录、再用 get_prompt 取全文；只有用户明确要求保存或改写提示词时才用 save_prompt，系统会先请用户确认。不要把闲聊内容或临时结论擅自存进库里——那是用户的长期资产。）`;
-      }
+      // v6.5.0：Soul / 提示词库不再往系统提示里塞「能力说明」。
+      // 理由：这些说明与工具自身的 description 完全重复（update_soul 的描述里就写了
+      // 「不确定现状时先调用 list_soul_facts」），可选能力一开就每条对话都在付 token；
+      // 而且说明存在的判据是「会话级工具快照」，会话继承出来的旧快照会让说明和真实
+      // 工具列表对不上，模型于是反过来问「能不能加个 list_soul_facts」——纯自找麻烦。
 
       // v2.11.0: 长期记忆注入（仅当开关打开；全本地数据、用户可在设置页管理）
       if (settings.context.enableLongTermMemory) {
@@ -2201,7 +2235,7 @@ export function ChatPage() {
       // 执行工具→追加 tool 消息→新建 AI 占位→再次请求，循环直到模型不再调用工具。
       const abortCtrl = new AbortController();
       abortRefs.current.set(sessionId, abortCtrl);
-      streamingOwnRef.current = true;
+      streamingOwnRef.current.add(sessionId);
       setActiveChatStream({
         sessionId,
         startedAt: Date.now(),
@@ -2598,7 +2632,9 @@ export function ChatPage() {
       setIsLoading(false, sessionId);
       abortRefs.current.delete(sessionId);
       setActiveChatStream(null, sessionId);
-      streamingOwnRef.current = false;
+      // ⚠️ 必须在 setActiveChatStream 之后才摘标记：监听器是**同步**触发的，
+      // 先摘就会被判成「别人的流」→ 去重载会话列表 → 界面闪一下 + 滚动被打回顶部。
+      streamingOwnRef.current.delete(sessionId);
       // === 修复 3：发送后清除预备状态（按钮状态结束）===
       setPickerSelectedIds(new Set());
       setPickerInitialEntryId(undefined);

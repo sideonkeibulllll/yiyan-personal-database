@@ -165,7 +165,9 @@
 .entry-edit-content {
   display: block;
   width: 100%;
-  min-height: 46vh;
+  /* v6.5.0：属性铺到正文下方了，这里就不再占半屏空纸，
+     给一个「写三行」的起始高度，写长了由 auto-grow 接管 */
+  min-height: 150px;
   padding: 10px 0 0;
   border: none;
   background: transparent;
@@ -185,41 +187,29 @@
   color: var(--color-text-disabled);
 }
 
-/* 一行属性摘要，像纸脚的注记 */
-.entry-edit-props {
+/* ══════════ 属性（就地展开，不再用抽屉） ══════════ */
+
+.entry-edit-attrs {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  margin-top: 28px;
-  padding: 16px 0 4px;
-  border-top: 1px solid rgba(255, 255, 255, 0.05);
-  text-align: left;
-  cursor: pointer;
+  flex-direction: column;
+  gap: 20px;
+  margin-top: 26px;
+  padding-top: 18px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
 }
 
-.entry-edit-props-text {
-  flex: 1;
-  min-width: 0;
+/* 区段标题：和抽屉标题同一套排版，只是从浮层挪到纸面 */
+.entry-edit-attrs-head {
   font-size: var(--text-xs);
-  letter-spacing: 0.03em;
+  letter-spacing: 0.14em;
   color: var(--color-text-tertiary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.entry-edit-props-text.is-empty {
+.entry-edit-attrs-note {
+  margin: 0;
+  font-size: var(--text-2xs);
+  line-height: 1.7;
   color: var(--color-text-disabled);
-}
-
-.entry-edit-props-arrow {
-  display: inline-flex;
-  color: var(--color-text-disabled);
-}
-
-.entry-edit-props:active .entry-edit-props-text {
-  color: var(--color-text-secondary);
 }
 
 /* ══════════ 底部：字数 + 保存 ══════════ */
@@ -272,83 +262,6 @@
   color: rgba(255, 255, 255, 0.22);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09);
   cursor: default;
-}
-
-/* ══════════ 属性抽屉 ══════════ */
-
-.entry-edit-sheet-scrim {
-  position: fixed;
-  inset: 0;
-  z-index: 58;
-  background: rgba(0, 0, 0, 0.52);
-  backdrop-filter: blur(3px);
-  -webkit-backdrop-filter: blur(3px);
-  animation: fadeIn 180ms var(--ease-out);
-}
-
-.entry-edit-sheet {
-  position: fixed;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 60;
-  display: flex;
-  flex-direction: column;
-  max-height: 86dvh;
-  padding: 10px 0 calc(18px + var(--safe-bottom));
-  border-radius: var(--radius-2xl) var(--radius-2xl) 0 0;
-  background: rgba(var(--bg-float-rgb), 0.98);
-  backdrop-filter: blur(28px) saturate(150%);
-  -webkit-backdrop-filter: blur(28px) saturate(150%);
-  box-shadow: 0 -1px 0 rgba(255, 255, 255, 0.06), 0 -20px 60px rgba(0, 0, 0, 0.7);
-  animation: eeSheetUp 260ms var(--ease-out) both;
-}
-
-@keyframes eeSheetUp {
-  from {
-    transform: translateY(100%);
-  }
-}
-
-.entry-edit-sheet-grip {
-  display: block;
-  width: 34px;
-  height: 4px;
-  margin: 0 auto 12px;
-  border-radius: var(--radius-xs);
-  background: rgba(255, 255, 255, 0.16);
-}
-
-.entry-edit-sheet-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 20px 8px;
-  font-size: var(--text-xs);
-  letter-spacing: 0.14em;
-  color: var(--color-text-tertiary);
-}
-
-.entry-edit-sheet-head button {
-  padding: 6px 2px;
-  font-size: var(--text-sm);
-  letter-spacing: 0.02em;
-  color: var(--color-accent-primary);
-  cursor: pointer;
-}
-
-.entry-edit-sheet-body {
-  min-height: 0;
-  overflow-y: auto;
-  padding: 6px 20px 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-  scrollbar-width: none;
-}
-
-.entry-edit-sheet-body::-webkit-scrollbar {
-  display: none;
 }
 
 /* ══════════ 字段 ══════════ */
@@ -593,6 +506,22 @@
   object-fit: cover;
   display: block;
   cursor: zoom-in;
+}
+
+/* v6.5.0：整块缩略图都是「打开大图」的热区（以前只有 img 自己绑了 onClick，
+   而查看器压根没渲染 → 看起来只有 ✕ 有反应） */
+.entry-edit-att-open {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: zoom-in;
+}
+
+.entry-edit-att-open:active .entry-edit-att-thumb {
+  opacity: 0.85;
 }
 
 .entry-edit-att-delete {

@@ -19,8 +19,8 @@ import { useNavigate } from 'react-router-dom';
 import { renderMarkdown } from '@/utils/markdown';
 import { readImageAsSrc } from '@/services/attachmentService';
 import { ImageViewer } from '@/components/ImageViewer';
-import { IconMessage, IconCheck, IconBrain, IconFile, IconChevronRight } from '@/components/icons';
-import { formatTime, splitChatFileBlocks, formatCharCount } from '../chatUtils';
+import { IconMessage, IconCheck, IconBrain, IconFile, IconChevronRight, IconChevronDown, IconClipboard } from '@/components/icons';
+import { formatTime, splitChatFileBlocks, formatCharCount, hasBlockSegments } from '../chatUtils';
 import { installChatSelectionGuard } from '../chatSelectionGuard';
 import type { ChatMessage, ChatImage, ChatVideo } from '../chatTypes';
 
@@ -349,11 +349,12 @@ const ChatMessageItem = memo(function ChatMessageItem({
   const navigate = useNavigate();
 
   // v3.6.4：用户消息里的「文件块」单独抽出来做卡片，点开跳独立页看全文
+  // v6.5.0：提示词块同样折叠成卡片（气泡里只留标题，点开原地展开）
   const segments = useMemo(
     () => (msg.role === 'user' && !confirm ? splitChatFileBlocks(msg.content) : []),
     [msg.role, msg.content, confirm],
   );
-  const hasFileBlocks = segments.some(seg => seg.type === 'file');
+  const hasFileBlocks = hasBlockSegments(segments);
 
   // v3.6.5：文件类工具结果 → 可点卡片，点一下直接全屏打开（不用绕文件管理器）
   // v4.1.0：带上「写的是哪一页」，点开直接落在那一页，而不是永远回到目录页
@@ -531,7 +532,8 @@ const ChatMessageItem = memo(function ChatMessageItem({
             </details>
           </>
         ) : hasFileBlocks ? (
-          /* 文件卡片：气泡里只显示文件名与字数，点开跳独立页（避免长文把聊天撑爆） */
+          /* 文件 / 提示词卡片：气泡里只显示标题与字数（v6.5.0 提示词也折叠进来，
+             否则挂一条长提示词就是一堵墙，翻页要翻半天，AI 也分不清谁说的话） */
           <div className="message-content chat-file-segments">
             {segments.map((seg, i) => seg.type === 'file' ? (
               <button
@@ -543,10 +545,30 @@ const ChatMessageItem = memo(function ChatMessageItem({
                 <span className="chat-file-card-icon"><IconFile size={16} /></span>
                 <span className="chat-file-card-main">
                   <span className="chat-file-card-name">{seg.block.name}</span>
-                  <span className="chat-file-card-meta">{formatCharCount(seg.block.body.length)} · 点击查看全文</span>
+                  <span className="chat-file-card-meta">
+                    {formatCharCount(seg.block.chars ?? seg.block.body.length)}
+                    {seg.block.lines ? ` · ${seg.block.lines} 行` : ''} · 点击查看全文
+                  </span>
                 </span>
                 <IconChevronRight size={14} />
               </button>
+            ) : seg.type === 'prompt' ? (
+              <details key={`p${i}`} className="chat-prompt-card">
+                <summary className="chat-prompt-card-head">
+                  <span className="chat-file-card-icon"><IconClipboard size={16} /></span>
+                  <span className="chat-file-card-main">
+                    <span className="chat-file-card-name">{seg.block.name}</span>
+                    <span className="chat-file-card-meta">
+                      提示词 · {formatCharCount(seg.block.body.length)} · 点击展开
+                    </span>
+                  </span>
+                  <span className="chat-prompt-card-chevron"><IconChevronDown size={14} /></span>
+                </summary>
+                <div
+                  className="chat-prompt-card-body markdown-body"
+                  dangerouslySetInnerHTML={{ __html: renderMarkdown(seg.block.body) }}
+                />
+              </details>
             ) : (
               <div key={`t${i}`} className="markdown-body" dangerouslySetInnerHTML={{ __html: renderMarkdown(seg.text) }} />
             ))}

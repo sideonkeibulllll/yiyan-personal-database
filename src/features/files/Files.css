@@ -786,31 +786,6 @@
 }
 .fv-info-act:active { transform: scale(.95); background: var(--color-accent-subtle); color: var(--color-accent-primary); }
 
-/* 悬浮控件收起/展开 */
-.file-chrome-toggle {
-  position: absolute;
-  right: 12px;
-  bottom: calc(72px + var(--safe-bottom));
-  z-index: 40;
-  height: 30px;
-  padding: 0 11px;
-  border: 1px solid var(--color-border-primary);
-  border-radius: var(--radius-full);
-  background: rgba(18, 18, 24, .78);
-  backdrop-filter: blur(18px) saturate(140%);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
-  color: var(--color-text-secondary);
-  font-size: var(--text-2xs);
-  cursor: pointer;
-  transition: transform .12s ease, background .12s ease, bottom .18s ease;
-}
-.file-chrome-toggle.is-hidden {
-  bottom: calc(12px + var(--safe-bottom));
-  background: rgba(18, 18, 24, .9);
-  color: var(--color-text-primary);
-}
-.file-chrome-toggle:active { transform: scale(.95); }
-
 /* 内容层铺满整屏 */
 .file-view-page .file-view-frame,
 .file-view-page .file-view-editor,

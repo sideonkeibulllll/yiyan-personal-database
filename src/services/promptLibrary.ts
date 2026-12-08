@@ -175,7 +175,18 @@ export function importBuiltinPrompts(): { added: number; skipped: number } {
   return { added: added.length, skipped: BUILTIN_PROMPTS.length - added.length };
 }
 
-/** 挂载多条时拼给模型的文本：按顺序，条间空一行（只关心正文，接受任何带 content 的结构） */
-export function composePromptText(prompts: { content: string }[]): string {
-  return prompts.map(p => p.content.trim()).filter(Boolean).join('\n\n');
+/**
+ * 挂载多条时拼给模型的文本（v6.5.0：每条包一层块标记）。
+ *
+ * 以前是裸拼（`content` 直接 join），气泡里是一堵墙，模型也分不清哪句是模板、
+ * 哪句是用户临场说的话——真实事故：提示词末尾孤零零一个「11」被当成用户的提问，
+ * AI 回了一句「11 后面什么都没有」。现在带标题与边界，模型能明确区分；
+ * 前端再把这个块折叠成卡片（见 chatUtils.splitChatFileBlocks）。
+ */
+export function composePromptText(prompts: { title?: string; content: string }[]): string {
+  return prompts
+    .map(p => ({ title: (p.title || '').replace(/[\n】]/g, ' ').trim() || '未命名', body: p.content.trim() }))
+    .filter(p => p.body.length > 0)
+    .map(p => `【提示词：${p.title}】\n${p.body}\n【提示词结束】`)
+    .join('\n\n');
 }

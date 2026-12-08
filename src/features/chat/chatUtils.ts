@@ -184,36 +184,107 @@ export function buildUserMessageContent(opts: {
 export interface ChatFileBlock {
   /** 文件名（可能带「（内容过长已截断）」后缀） */
   name: string;
-  /** 文件正文 */
+  /** 文件正文（v6.5.0 起已剥掉系统写的元信息行） */
+  body: string;
+  /** 头里声明的真实字数（老消息没有，退回 body.length） */
+  chars?: number;
+  /** 头里声明的真实行数（老消息没有，退回 body 行数） */
+  lines?: number;
+}
+
+/**
+ * v6.5.0：消息里挂载的「提示词块」。
+ *
+ * 以前挂载的提示词是**裸拼**进正文的（`content` 直接 join），结果气泡里是一堵墙、
+ * AI 也分不清哪句是模板哪句是用户临场说的话（真实事故：提示词末尾的「11」被当成
+ * 用户的提问）。现在发送时包一层 `【提示词：标题】…【提示词结束】`，气泡里折叠成卡片。
+ */
+export interface ChatPromptBlock {
+  /** 提示词标题 */
+  name: string;
+  /** 提示词正文 */
   body: string;
 }
 
 export type ChatContentSegment =
   | { type: 'text'; text: string }
-  | { type: 'file'; block: ChatFileBlock; index: number };
+  | { type: 'file'; block: ChatFileBlock; index: number }
+  | { type: 'prompt'; block: ChatPromptBlock; index: number };
 
-const FILE_BLOCK_RE = /【文件：([^】\n]+)】\n([\s\S]*?)\n【文件结束】/g;
+/**
+ * 文件块 / 提示词块的统一匹配器（v6.5.0）。
+ *
+ * 兼容三种历史形态：
+ * - 老文件块：`【文件：name】\n正文\n【文件结束】`（无元信息，终止符裸写）
+ * - 老文件块（元信息混在正文里）：正文首行是 `〔本地副本 …〕`，读取时剥掉
+ * - 新文件块：`【文件：name｜113 行｜1067 字｜副本 …】\n正文\n【文件结束：name】`
+ *
+ * 新格式那条**用反向引用来要求终止符重写文件名**：正文里万一出现一行
+ * `【文件结束】` 也不会被提前截断（老格式做不到，只能裸匹配——为了兼容已入库的老消息）。
+ * 两条必须新在前，否则新格式会被老规则抢先按裸终止符吃掉。
+ */
+const BLOCK_RE =
+  /【文件：(([^】\n｜]+)｜[^】\n]*)】\n([\s\S]*?)\n【文件结束[:：]\2】|【文件：([^】\n]+)】\n([\s\S]*?)\n【文件结束】|【提示词：([^】\n]+)】\n([\s\S]*?)\n【提示词结束】/g;
 
-/** 按文件块拆分消息正文（没有文件块时返回单个 text 段）。 */
+/** 老格式里系统塞在正文首行的元信息，展示/计数时剥掉（不能让它算进文件字数） */
+const LEGACY_FILE_META_RE = /^〔本地副本[^\n]*〕\n?/;
+
+/** 文件头里的元信息分隔符（新格式：name｜113 行｜1067 字｜副本 …） */
+const FILE_HEADER_SEP = '｜';
+
+/** 从文件头里取纯文件名（老格式头里没有分隔符，原样返回） */
+function fileDisplayName(raw: string): string {
+  const idx = raw.indexOf(FILE_HEADER_SEP);
+  return (idx < 0 ? raw : raw.slice(0, idx)).trim() || raw.trim();
+}
+
+/** 从文件头的 `113 行` / `1067 字` 字段里取数字（取不到就是 undefined） */
+function pickHeaderCount(raw: string, unit: '行' | '字'): number | undefined {
+  for (const field of raw.split(FILE_HEADER_SEP)) {
+    const m = field.trim().match(/^(\d+)\s*(行|字)$/);
+    if (m && m[2] === unit) return Number(m[1]);
+  }
+  return undefined;
+}
+
+/** 按块拆分消息正文（没有块时返回单个 text 段）。 */
 export function splitChatFileBlocks(content: string): ChatContentSegment[] {
-  if (!content || !content.includes('【文件：')) {
+  if (!content || (!content.includes('【文件：') && !content.includes('【提示词：'))) {
     return content ? [{ type: 'text', text: content }] : [];
   }
   const segments: ChatContentSegment[] = [];
   let cursor = 0;
-  let index = 0;
-  FILE_BLOCK_RE.lastIndex = 0;
+  let fileIndex = 0;
+  let promptIndex = 0;
+  BLOCK_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
-  while ((match = FILE_BLOCK_RE.exec(content)) !== null) {
+  while ((match = BLOCK_RE.exec(content)) !== null) {
     if (match.index > cursor) {
       const text = content.slice(cursor, match.index).trim();
       if (text) segments.push({ type: 'text', text });
     }
-    segments.push({
-      type: 'file',
-      block: { name: match[1]!.trim(), body: match[2] ?? '' },
-      index: index++,
-    });
+    if (match[6] !== undefined) {
+      segments.push({
+        type: 'prompt',
+        block: { name: match[6].trim(), body: match[7] ?? '' },
+        index: promptIndex++,
+      });
+    } else {
+      // 第 1-3 组是新格式（1=整头 2=文件名 3=正文），第 4-5 组是老格式
+      const isNew = match[1] !== undefined;
+      const header = isNew ? match[1] : match[4];
+      const raw = (isNew ? match[3] : match[5]) ?? '';
+      segments.push({
+        type: 'file',
+        block: {
+          name: fileDisplayName(header),
+          body: raw.replace(LEGACY_FILE_META_RE, ''),
+          chars: pickHeaderCount(header, '字'),
+          lines: pickHeaderCount(header, '行'),
+        },
+        index: fileIndex++,
+      });
+    }
     cursor = match.index + match[0].length;
   }
   if (cursor < content.length) {
@@ -222,6 +293,11 @@ export function splitChatFileBlocks(content: string): ChatContentSegment[] {
   }
   // 正则没命中（格式被手改过）→ 整体当文本，别把消息吞掉
   return segments.length > 0 ? segments : [{ type: 'text', text: content }];
+}
+
+/** 消息里是否有需要折叠成卡片的块（文件 / 提示词） */
+export function hasBlockSegments(segments: ChatContentSegment[]): boolean {
+  return segments.some(seg => seg.type === 'file' || seg.type === 'prompt');
 }
 
 /** 文件块在消息里的字符数展示 */

@@ -2,9 +2,11 @@
  * 数据编辑页面（UI v5）
  *
  * 结构决策：这是详情页那张纸的「可写版本」。
- *  - 顶部 44px：左「取消」、右「⋯」（属性 / 删除）
+ *  - 顶部 44px：左「取消」、右「⋯」（只剩删除）
  *  - 正文就是纸面本身：无边框、auto-grow 的 textarea，边距与详情页一致
- *  - 所有字段（标签 / 分组 / 星标 / 来源 / 补充 / 图片）收进底部「属性」抽屉
+ *  - v6.5.0：所有属性（标签 / 分组 / 星标 / 来源 / 补充 / 图片）**就地铺在正文下方**。
+ *    以前收在底部抽屉里，改一个标签要「正文 ↔ 抽屉」来回跷跷板；
+ *    而这页没有「看」的任务，属性就是内容的一部分，藏起来纯属自找麻烦。
  *  - 底部只有一条：左「字数」、右「保存」（唯一主色，且有改动才亮）
  */
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
@@ -16,7 +18,7 @@ import { useSettingsStore } from '@/stores/settingsStore';
 import { ai } from '@/services/ai';
 import { TagSelector } from '@/components/TagSelector/TagSelector';
 import { GroupSelector } from '@/components/GroupSelector/GroupSelector';
-import { pickImages, saveImageForEntry, deleteAttachmentFiles, readThumbAsSrc } from '@/services/attachmentService';
+import { pickImages, saveImageForEntry, deleteAttachmentFiles, readThumbAsSrc, readImageAsSrc } from '@/services/attachmentService';
 import { ImageViewer } from '@/components/ImageViewer/ImageViewer';
 import { hasAIAccess } from '@/utils/aiAccess';
 import type { Entry, Tag, Group, Attachment } from '@/types';
@@ -94,9 +96,8 @@ export function EntryEditPage() {
   // 弹出层
   const [showTagSelector, setShowTagSelector] = useState(false);
   const [showGroupSelector, setShowGroupSelector] = useState(false);
-  // ⋯ 菜单 / 属性抽屉
+  // ⋯ 菜单（v6.5.0 起只放删除）
   const [menuOpen, setMenuOpen] = useState(false);
-  const [propsOpen, setPropsOpen] = useState(false);
 
   // b.8: 智能标签和智能组状态
   const settings = useSettingsStore(state => state.settings);
@@ -110,6 +111,8 @@ export function EntryEditPage() {
   const [isPickingImage, setIsPickingImage] = useState(false);
   // 缩略图点击浏览大图（null=未打开；数字=起始索引）
   const [viewerStart, setViewerStart] = useState<number | null>(null);
+  // 查看器里的原图（打开才读，编辑页不预载原图，省内存）
+  const [viewerFulls, setViewerFulls] = useState<Record<number, string>>({});
 
   // 标签和组信息（用于显示）
   const [entryTags, setEntryTags] = useState<Tag[]>([]);
@@ -432,6 +435,30 @@ export function EntryEditPage() {
     el.style.height = `${el.scrollHeight}px`;
   }, [content, loading]);
 
+  /* v6.5.0：点缩略图要真的能看原图。
+   * 以前这里只 setViewerStart(idx)，然后……根本没有渲染 <ImageViewer>，
+   * 所以点图毫无反应，只剩「✕」能用 —— 主人截图里就是这个症状。
+   * 顺带补上「保存到设备」取原图那条钩子（别存下 320 缩略图）。 */
+  useEffect(() => {
+    if (viewerStart === null) return;
+    let cancelled = false;
+    void (async () => {
+      const out: Record<number, string> = {};
+      for (let i = 0; i < attachments.length; i++) {
+        const src = await readImageAsSrc(attachments[i].filePath);
+        if (cancelled) return;
+        if (src) out[i] = src;
+      }
+      if (!cancelled) setViewerFulls(out);
+    })();
+    return () => { cancelled = true; };
+  }, [viewerStart, attachments]);
+
+  const viewerImages = useMemo(
+    () => attachments.map((att, i) => viewerFulls[i] || thumbSrcs[att.id] || ''),
+    [attachments, thumbSrcs, viewerFulls],
+  );
+
   // 是否有未保存改动
   const initialTagKey = useMemo(
     () => entryTags.map(t => t.id).sort().join(','),
@@ -459,18 +486,6 @@ export function EntryEditPage() {
     if (dirty && !confirm('有未保存的修改，确定放弃吗？')) return;
     navigate(-1);
   }, [dirty, navigate]);
-
-  // 属性摘要：一眼看到这张纸上还有什么
-  const propsSummary = useMemo(() => {
-    const parts: string[] = [];
-    if (selectedTagIds.length > 0) parts.push(`${selectedTagIds.length} 个标签`);
-    if (groupId) parts.push(getGroupName());
-    if (isStarred) parts.push('已星标');
-    if (id && id !== 'new' && attachments.length > 0) parts.push(`${attachments.length} 张图片`);
-    if (source.trim()) parts.push('有来源');
-    if (supplement.trim()) parts.push('有补充');
-    return parts.join(' · ');
-  }, [selectedTagIds.length, groupId, isStarred, id, attachments.length, source, supplement, getGroupName]);
 
   if (loading) {
     return (
@@ -501,35 +516,38 @@ export function EntryEditPage() {
 
   return (
     <div className="entry-edit-page">
-      {/* 顶部 44px：取消 / 模式 / ⋯ */}
+      {/* 顶部 44px：取消 / 模式 / ⋯（v6.5.0 起 ⋯ 只剩删除，属性已铺到正文下面） */}
       <header className="entry-edit-bar">
         <button className="entry-edit-cancel" onClick={handleCancel}>取消</button>
         <span className="entry-edit-bar-center">{id === 'new' ? '新记忆' : '编辑'}</span>
-        <button
-          className={`entry-edit-more${menuOpen ? ' on' : ''}`}
-          onClick={() => setMenuOpen(v => !v)}
-          aria-label="更多操作"
-          aria-expanded={menuOpen}
-        >
-          <IconDots />
-        </button>
-
-        {menuOpen && (
+        {id && id !== 'new' ? (
           <>
-            <div className="entry-edit-scrim" onClick={() => setMenuOpen(false)} />
-            <div className="entry-edit-menu" role="menu" onClick={e => e.stopPropagation()}>
-              <button role="menuitem" onClick={() => { setMenuOpen(false); setPropsOpen(true); }}>属性</button>
-              {id && id !== 'new' && (
-                <button role="menuitem" className="is-danger" onClick={() => { setMenuOpen(false); void handleDelete(); }}>
-                  删除
-                </button>
-              )}
-            </div>
+            <button
+              className={`entry-edit-more${menuOpen ? ' on' : ''}`}
+              onClick={() => setMenuOpen(v => !v)}
+              aria-label="更多操作"
+              aria-expanded={menuOpen}
+            >
+              <IconDots />
+            </button>
+
+            {menuOpen && (
+              <>
+                <div className="entry-edit-scrim" onClick={() => setMenuOpen(false)} />
+                <div className="entry-edit-menu" role="menu" onClick={e => e.stopPropagation()}>
+                  <button role="menuitem" className="is-danger" onClick={() => { setMenuOpen(false); void handleDelete(); }}>
+                    删除
+                  </button>
+                </div>
+              </>
+            )}
           </>
+        ) : (
+          <span className="entry-edit-bar-spacer" />
         )}
       </header>
 
-      {/* 纸面：与详情页同一套边距与字号 */}
+      {/* 纸面：正文 + 属性，一路铺下来（不再有抽屉） */}
       <div className="entry-edit-body">
         <div className="entry-edit-paper">
           <textarea
@@ -542,12 +560,156 @@ export function EntryEditPage() {
             autoFocus
           />
 
-          <button className="entry-edit-props" onClick={() => setPropsOpen(true)}>
-            <span className={`entry-edit-props-text${propsSummary ? '' : ' is-empty'}`}>
-              {propsSummary || '标签 · 分组 · 来源 · 图片'}
-            </span>
-            <span className="entry-edit-props-arrow"><IconChevronRight /></span>
-          </button>
+          <section className="entry-edit-attrs" aria-label="属性">
+            <div className="entry-edit-attrs-head">属性</div>
+
+            {/* 标签 */}
+            <div className="entry-edit-field">
+              <div className="entry-edit-label">
+                <span>标签</span>
+                <button
+                  className="smart-suggest-btn"
+                  onClick={handleSmartTagSuggest}
+                  disabled={isSmartTagLoading}
+                  title="AI 智能标签"
+                >
+                  {isSmartTagLoading ? 'AI…' : '智能标签'}
+                </button>
+              </div>
+              <div className="entry-edit-tags">
+                {selectedTagIds.map(tagId => (
+                  <span key={tagId} className="entry-edit-tag-chip">
+                    <span className="entry-edit-tag-name">#{getTagName(tagId)}</span>
+                    <button
+                      className="entry-edit-tag-remove"
+                      onClick={() => handleRemoveTag(tagId)}
+                      aria-label="移除标签"
+                    >
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M18 6 6 18" /><path d="m6 6 12 12" />
+                      </svg>
+                    </button>
+                  </span>
+                ))}
+                <button
+                  className="entry-edit-tag-add"
+                  onClick={() => setShowTagSelector(true)}
+                >
+                  + 添加标签
+                </button>
+              </div>
+            </div>
+
+            {/* 组 */}
+            <div className="entry-edit-field">
+              <div className="entry-edit-label">
+                <span>所属组</span>
+                <button
+                  className="smart-suggest-btn"
+                  onClick={handleSmartGroupSuggest}
+                  disabled={isSmartGroupLoading}
+                  title="AI 智能组"
+                >
+                  {isSmartGroupLoading ? 'AI…' : '智能组'}
+                </button>
+              </div>
+              <button
+                className="entry-edit-group-display"
+                onClick={() => setShowGroupSelector(true)}
+              >
+                <span className="entry-edit-group-icon">{groupId ? <IconFolder /> : <IconFileText />}</span>
+                <span className="entry-edit-group-name">{getGroupName()}</span>
+                <span className="entry-edit-group-arrow"><IconChevronRight /></span>
+              </button>
+            </div>
+
+            {/* 星标 */}
+            <div className="entry-edit-field">
+              <div className="entry-edit-label"><span>收藏</span></div>
+              <button
+                className={`entry-edit-star-toggle ${isStarred ? 'active' : ''}`}
+                onClick={() => setIsStarred(!isStarred)}
+              >
+                <span className="entry-edit-star-icon">{isStarred ? <IconStar /> : <IconStarOutline />}</span>
+                <span className="entry-edit-star-text">
+                  {isStarred ? '已收藏' : '未收藏'}
+                </span>
+              </button>
+            </div>
+
+            {/* 来源 */}
+            <div className="entry-edit-field">
+              <div className="entry-edit-label"><span>来源</span></div>
+              <input
+                type="text"
+                className="entry-edit-input"
+                value={source}
+                onChange={e => setSource(e.target.value)}
+                placeholder="从哪里记下的？"
+              />
+            </div>
+
+            {/* 补充信息 */}
+            <div className="entry-edit-field">
+              <div className="entry-edit-label"><span>补充</span></div>
+              <textarea
+                className="entry-edit-textarea"
+                value={supplement}
+                onChange={e => setSupplement(e.target.value)}
+                placeholder="再补一句…"
+                rows={3}
+              />
+            </div>
+
+            {/* 图片附件（新建模式还没有 entryId，文件无处挂载，保存后再加） */}
+            <div className="entry-edit-field">
+              <div className="entry-edit-label">
+                <span>图片附件</span>
+                {attachments.length > 0 && (
+                  <span className="entry-edit-att-count">{attachments.length}</span>
+                )}
+              </div>
+              {id && id !== 'new' ? (
+                <div className="entry-edit-attachments">
+                  {attachments.map((att, idx) => (
+                    <div key={att.id} className="entry-edit-att-item">
+                      <button
+                        className="entry-edit-att-open"
+                        onClick={() => setViewerStart(idx)}
+                        aria-label={`查看第 ${idx + 1} 张图片`}
+                        title="点击查看大图"
+                      >
+                        <img
+                          src={thumbSrcs[att.id] || ''}
+                          alt={`附件 ${idx + 1}`}
+                          className="entry-edit-att-thumb"
+                        />
+                      </button>
+                      <button
+                        className="entry-edit-att-delete"
+                        onClick={() => handleDeleteImage(att)}
+                        aria-label="删除这张图片"
+                        title="删除"
+                      >
+                        <IconTrash />
+                      </button>
+                    </div>
+                  ))}
+                  <button
+                    className="entry-edit-att-add"
+                    onClick={handleAddImage}
+                    disabled={isPickingImage}
+                    title="添加图片"
+                  >
+                    <IconImage />
+                    <span>{isPickingImage ? '选图中…' : '添加'}</span>
+                  </button>
+                </div>
+              ) : (
+                <p className="entry-edit-attrs-note">先在右下角保存，保存后就能添加图片。</p>
+              )}
+            </div>
+          </section>
         </div>
       </div>
 
@@ -563,159 +725,18 @@ export function EntryEditPage() {
         </button>
       </footer>
 
-      {/* 属性抽屉：原来屏幕上的所有字段，一件都没少 */}
-      {propsOpen && (
-        <>
-          <div className="entry-edit-sheet-scrim" onClick={() => setPropsOpen(false)} />
-          <div className="entry-edit-sheet" role="dialog" aria-label="属性">
-            <span className="entry-edit-sheet-grip" aria-hidden="true" />
-            <div className="entry-edit-sheet-head">
-              <span>属性</span>
-              <button onClick={() => setPropsOpen(false)}>完成</button>
-            </div>
-
-            <div className="entry-edit-sheet-body">
-              {/* 标签 */}
-              <div className="entry-edit-field">
-                <div className="entry-edit-label">
-                  <span>标签</span>
-                  <button
-                    className="smart-suggest-btn"
-                    onClick={handleSmartTagSuggest}
-                    disabled={isSmartTagLoading}
-                    title="AI 智能标签"
-                  >
-                    {isSmartTagLoading ? 'AI…' : '智能标签'}
-                  </button>
-                </div>
-                <div className="entry-edit-tags">
-                  {selectedTagIds.map(tagId => (
-                    <span key={tagId} className="entry-edit-tag-chip">
-                      <span className="entry-edit-tag-name">#{getTagName(tagId)}</span>
-                      <button
-                        className="entry-edit-tag-remove"
-                        onClick={() => handleRemoveTag(tagId)}
-                        aria-label="移除标签"
-                      >
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M18 6 6 18" /><path d="m6 6 12 12" />
-                        </svg>
-                      </button>
-                    </span>
-                  ))}
-                  <button
-                    className="entry-edit-tag-add"
-                    onClick={() => setShowTagSelector(true)}
-                  >
-                    + 添加标签
-                  </button>
-                </div>
-              </div>
-
-              {/* 组 */}
-              <div className="entry-edit-field">
-                <div className="entry-edit-label">
-                  <span>所属组</span>
-                  <button
-                    className="smart-suggest-btn"
-                    onClick={handleSmartGroupSuggest}
-                    disabled={isSmartGroupLoading}
-                    title="AI 智能组"
-                  >
-                    {isSmartGroupLoading ? 'AI…' : '智能组'}
-                  </button>
-                </div>
-                <button
-                  className="entry-edit-group-display"
-                  onClick={() => setShowGroupSelector(true)}
-                >
-                  <span className="entry-edit-group-icon">{groupId ? <IconFolder /> : <IconFileText />}</span>
-                  <span className="entry-edit-group-name">{getGroupName()}</span>
-                  <span className="entry-edit-group-arrow"><IconChevronRight /></span>
-                </button>
-              </div>
-
-              {/* 星标 */}
-              <div className="entry-edit-field">
-                <div className="entry-edit-label"><span>收藏</span></div>
-                <button
-                  className={`entry-edit-star-toggle ${isStarred ? 'active' : ''}`}
-                  onClick={() => setIsStarred(!isStarred)}
-                >
-                  <span className="entry-edit-star-icon">{isStarred ? <IconStar /> : <IconStarOutline />}</span>
-                  <span className="entry-edit-star-text">
-                    {isStarred ? '已收藏' : '未收藏'}
-                  </span>
-                </button>
-              </div>
-
-              {/* 来源 */}
-              <div className="entry-edit-field">
-                <div className="entry-edit-label"><span>来源</span></div>
-                <input
-                  type="text"
-                  className="entry-edit-input"
-                  value={source}
-                  onChange={e => setSource(e.target.value)}
-                  placeholder="从哪里记下的？"
-                />
-              </div>
-
-              {/* 补充信息 */}
-              <div className="entry-edit-field">
-                <div className="entry-edit-label"><span>补充</span></div>
-                <textarea
-                  className="entry-edit-textarea"
-                  value={supplement}
-                  onChange={e => setSupplement(e.target.value)}
-                  placeholder="再补一句…"
-                  rows={3}
-                />
-              </div>
-
-              {/* 图片附件（仅编辑已有条目时显示，新建模式等保存后再加） */}
-              {id && id !== 'new' && (
-                <div className="entry-edit-field">
-                  <div className="entry-edit-label">
-                    <span>图片附件</span>
-                    {attachments.length > 0 && (
-                      <span className="entry-edit-att-count">{attachments.length}</span>
-                    )}
-                  </div>
-                  <div className="entry-edit-attachments">
-                    {attachments.map((att, idx) => (
-                      <div key={att.id} className="entry-edit-att-item">
-                        <img
-                          src={thumbSrcs[att.id] || ''}
-                          alt="附件"
-                          className="entry-edit-att-thumb"
-                          onClick={() => setViewerStart(idx)}
-                          title="点击查看大图"
-                        />
-                        <button
-                          className="entry-edit-att-delete"
-                          onClick={() => handleDeleteImage(att)}
-                          title="删除"
-                        >
-                          <IconTrash />
-                        </button>
-                      </div>
-                    ))}
-                    <button
-                      className="entry-edit-att-add"
-                      onClick={handleAddImage}
-                      disabled={isPickingImage}
-                      title="添加图片"
-                    >
-                      <IconImage />
-                      <span>{isPickingImage ? '选图中…' : '添加'}</span>
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        </>
+      {/* 图片查看器（v6.5.0：以前只有 setViewerStart，没有渲染器，点图没反应） */}
+      {viewerStart !== null && viewerImages.length > 0 && (
+        <ImageViewer
+          images={viewerImages}
+          startIndex={viewerStart}
+          onClose={() => setViewerStart(null)}
+          resolveSaveSource={async i => {
+            const att = attachments[i];
+            if (!att) return null;
+            return viewerFulls[i] || (await readImageAsSrc(att.filePath)) || null;
+          }}
+        />
       )}
 
       {/* 标签选择器弹层 */}

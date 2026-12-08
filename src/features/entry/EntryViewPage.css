@@ -208,7 +208,10 @@
   word-break: break-all;
 }
 
-/* 图片：走满宽，圆角 14 */
+/* 图片：走满宽，圆角 14。
+   v6.5.0：详情页直接看原图（缩略图只当占位），所以这里要防两件事：
+   ① 原图可能被 4 倍放大 —— 只有限高才能真的「原尺寸感」；
+   ② 一条记忆挂 8 张长截图时不能把正文冲到十屏之外 —— 62vh 是上限。 */
 .entry-view-images {
   display: flex;
   flex-direction: column;
@@ -231,10 +234,15 @@
   transform: scale(var(--press));
 }
 
+/* width:100% + max-height + contain：
+   横图按整宽铺满；竖长截图被缩进 62vh 里，两侧留中性底色（不裁切、不糊）。
+   点开仍有全屏原图，所以这里不追求「一屏看完」，只求「看得清、不占山为王」。 */
 .entry-view-img {
   display: block;
   width: 100%;
-  height: auto;
+  max-height: 62vh;
+  object-fit: contain;
+  background: var(--color-bg-secondary);
 }
 
 /* ══════════ 元信息：竖排在正文之下 ══════════ */
@@ -439,8 +447,27 @@
   transform: scale(0.96);
 }
 
-@media (max-width: 360px) {
-  .entry-view-body {
+/* ══════════ 轻提示（复制成功） ══════════ */
+
+.entry-view-toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(96px + var(--safe-bottom));
+  transform: translateX(-50%);
+  z-index: 80;
+  padding: 9px 16px;
+  border-radius: var(--radius-full);
+  background: rgba(40, 40, 50, 0.94);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  box-shadow: var(--edge-top), 0 10px 28px -10px rgba(0, 0, 0, 0.85);
+  color: var(--color-text-primary);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+  animation: popIn var(--duration-normal) var(--ease-spring) both;
+}
+
+@media (max-width: 360px) {  .entry-view-body {
     padding-left: 18px;
     padding-right: 18px;
   }

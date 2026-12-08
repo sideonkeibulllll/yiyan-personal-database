@@ -211,7 +211,10 @@ export function FileViewPage() {
   /** v5.6.1：作品笔记（guide/README/memory）默认收起，别跟页面混在一起 */
   const [notesOpen, setNotesOpen] = useState(false);
   const [panel, setPanel] = useState<Panel>(null);
-  /** 隐藏返回/资源角标/悬浮球/底部信息条，只留右下角小按钮，给作品内容让位 */
+  /* 隐藏「页面控件」：返回胶囊 / 资源角标 / 底部信息条。
+   * ⚠️ v6.5.0：悬浮球**不再跟着隐藏** —— 它是这个页面唯一可靠的出入口，
+   * 一起藏掉就等于把「操作」「退出」也锁死了。真正的开关挪进了
+   * 悬浮球 → ··· → 操作面板里（「隐藏控件 / 显示控件」）。 */
   const [chromeHidden, setChromeHidden] = useState(() => {
     try {
       return localStorage.getItem('yiyan_file_chrome_hidden_v1') === '1';
@@ -1129,13 +1132,14 @@ export function FileViewPage() {
 
   return (
     <div className="file-view-page" ref={pageRef}>
-      {/* 悬浮球：收起是一颗球，点开向左长成 退出 / 操作 / 选页 三个圆钮 */}
-      {!editing && !chromeHidden && (
+      {/* 悬浮球：收起是一颗球，点开向左长成 退出 / 操作 / 选页 三个圆钮。
+          ⚠️ 不受 chromeHidden 影响：藏了它就没有回去的路了 */}
+      {!editing && (
         <>
           {expanded && <div className="island-scrim" onClick={() => setExpanded(false)} />}
           <div
             ref={islandRef}
-            className={`file-island ${expanded ? `expanded ${islandPos && islandPos.left > hostWidth / 2 ? 'expand-left' : 'expand-right'}` : ''} ${islandDim && !expanded ? 'dim' : ''}`}
+            className={`file-island ${expanded ? `expanded ${islandPos && islandPos.left > hostWidth / 2 ? 'expand-left' : 'expand-right'}` : ''} ${(islandDim || chromeHidden) && !expanded ? 'dim' : ''}`}
             style={islandPos
               ? { left: islandPos.left, top: islandPos.top, right: 'auto', bottom: 'auto' }
               : undefined}
@@ -1244,17 +1248,8 @@ export function FileViewPage() {
         </div>
       )}
 
-      {/* 悬浮控件收起/展开：藏在右下角，不跟内容抢位置 */}
-      {!editing && loaded && !missing && (
-        <button
-          type="button"
-          className={`file-chrome-toggle ${chromeHidden ? 'is-hidden' : ''}`}
-          onClick={toggleChrome}
-          title={chromeHidden ? '显示悬浮控件' : '隐藏悬浮控件'}
-        >
-          {chromeHidden ? '显示控件' : '隐藏控件'}
-        </button>
-      )}
+      {/* ⚠️ v6.5.0：原来这里有一颗「隐藏控件 / 显示控件」小按钮。
+          它和悬浮球的「操作」入口重复，还压在作品内容上 —— 已挪进操作面板。 */}
 
       <input
         ref={importInputRef}
@@ -1455,6 +1450,16 @@ export function FileViewPage() {
               >
                 <IconTrash size={17} />
                 <span>删除作品</span>
+              </button>
+              {/* v6.5.0：控件开关挪到这里（原来右下角那颗独立小按钮）。
+                  隐藏后只留悬浮球，回来点球 → ··· 就能再打开。 */}
+              <button
+                type="button"
+                className="sheet-action"
+                onClick={() => { toggleChrome(); setPanel(null); }}
+              >
+                <span className="sheet-action-icon">{chromeHidden ? '●' : '◌'}</span>
+                <span>{chromeHidden ? '显示控件' : '隐藏控件'}</span>
               </button>
             </div>
           </div>
