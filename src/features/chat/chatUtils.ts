@@ -125,7 +125,9 @@ export interface ApiToolCall {
  */
 export type ApiContentPart =
   | { type: 'text'; text: string }
-  | { type: 'image_url'; image_url: { url: string } };
+  | { type: 'image_url'; image_url: { url: string } }
+  /** v6.3.0：视频内联（OpenAI 多模态扩展写法，能否吃下由模型/通道决定） */
+  | { type: 'video_url'; video_url: { url: string } };
 
 /** 传给大模型 API 的消息（OpenAI 兼容格式，含 tool_calls / tool_call_id） */
 export interface ApiMessage {
@@ -146,22 +148,28 @@ export interface ApiMessage {
  */
 export function buildUserMessageContent(opts: {
   text: string;
-  /** 本轮图片块（已从本地文件读成 base64） */
+  /** 本轮图片/视频块（已从本地文件读成 base64） */
   imageParts?: ApiContentPart[];
   /** 历史消息里的图片数量（>0 时走占位分支） */
   historicalImageCount?: number;
+  /** 历史消息里的视频数量（v6.3.0） */
+  historicalVideoCount?: number;
 }): string | ApiContentPart[] {
-  const { text, imageParts, historicalImageCount = 0 } = opts;
+  const { text, imageParts, historicalImageCount = 0, historicalVideoCount = 0 } = opts;
   if (imageParts && imageParts.length > 0) {
+    const hasVideo = imageParts.some(part => part.type === 'video_url');
     return [
-      { type: 'text', text: text || '请看这张图片。' },
+      { type: 'text', text: text || (hasVideo ? '请看这段视频。' : '请看这张图。') },
       ...imageParts,
     ];
   }
-  if (historicalImageCount > 0) {
-    // v3.6.4：注明「历史图片、未重发」——否则模型只会说「我看到有个图片但看不到内容」，
-    // 让人误以为是传输坏了。
-    return `${text}${text ? '\n' : ''}[图片 × ${historicalImageCount}（历史图片，未重发）]`;
+  // 历史媒体一律不重发：agent loop 每轮都塞回去，token 会成倍涨
+  const placeholder = [
+    historicalImageCount > 0 ? `[图片 × ${historicalImageCount}（历史图片，未重发）]` : '',
+    historicalVideoCount > 0 ? `[视频 × ${historicalVideoCount}（历史视频，未重发）]` : '',
+  ].filter(Boolean).join('');
+  if (placeholder) {
+    return `${text}${text ? '\n' : ''}${placeholder}`;
   }
   return text;
 }

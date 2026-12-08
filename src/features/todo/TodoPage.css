@@ -383,16 +383,19 @@
   font-size: var(--text-2xs);
 }
 
+/*
+ * v6.3.0：备注不再截成 2 行。
+ * 备注是主人写给自己看的上下文（「为什么这条要今天做」），
+ * 曾经 -webkit-line-clamp:2 会把它咬成「…」，等于把信息吃掉一半。
+ * 现在整段放满，靠 pre-wrap 保留换行，长备注自然把卡片撑高。
+ */
 .todo-item-note {
   margin-top: 2px;
   font-size: var(--text-sm);
   line-height: 1.55;
   color: var(--color-text-tertiary);
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* 进行中：底部一条自己的进度，替代整块彩色背景 */

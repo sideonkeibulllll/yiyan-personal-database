@@ -308,12 +308,15 @@ class WebTodoDatabaseService implements ITodoDatabaseService {
     const baseTime = new Date(year, month - 1, day).getTime();
 
     for (const item of items) {
+      // 与原生端同一判据：null / undefined 都算「没设时间」，不能落成 00:00
+      const hasStart = item.startTime != null;
+      const hasEnd = item.endTime != null;
       const todo = await this.createTodo({
         title: item.title,
         note: item.note,
         status: 'pending',
-        startTime: item.startTime !== undefined ? baseTime + item.startTime * 60 * 1000 : undefined,
-        endTime: item.endTime !== undefined ? baseTime + item.endTime * 60 * 1000 : undefined,
+        startTime: hasStart ? baseTime + Number(item.startTime) * 60 * 1000 : undefined,
+        endTime: hasEnd ? baseTime + Number(item.endTime) * 60 * 1000 : undefined,
         isToday: item.isToday,
         tagIds: item.tagIds ? JSON.parse(item.tagIds) : undefined,
         createdAt: Date.now(),

@@ -233,8 +233,55 @@ export async function testFireOnce(): Promise<{ ok: boolean; message: string }> 
   }
 }
 
-/** 清空全部待投递的通知（关闭开关 / 重置时调用） */
-export async function cancelAll(): Promise<void> {
+/**
+ * 立刻发一条自定义通知（v6.3.0：网站接口专用）。
+ *
+ * 与「记忆来信」完全独立：不选卡、不进历史、不占排程额度，
+ * 只是把外站递进来的标题/正文原样弹到通知栏。
+ * 标题/正文都做长度与换行清洗，避免网页塞进来一整页 HTML。
+ */
+export async function fireCustomNotification(
+  title: string,
+  body: string,
+): Promise<{ ok: boolean; message: string }> {
+  if (!isNotifySupported()) {
+    return { ok: false, message: '当前设备不支持本地通知（仅安卓端）' };
+  }
+
+  const cleanTitle = (title || '').replace(/\s+/g, ' ').trim().slice(0, 60) || '来自网站';
+  const cleanBody = (body || '').replace(/\r/g, '').trim().slice(0, 300) || '（没有正文）';
+
+  let perm = await getNotifyPermission();
+  if (perm === 'prompt') {
+    const granted = await requestNotifyPermission();
+    perm = granted ? 'granted' : 'denied';
+  }
+  if (perm !== 'granted') {
+    return { ok: false, message: '没有通知权限，请在系统设置里允许' };
+  }
+
+  try {
+    await ensureChannel();
+    const id = 2_000_000_000 + (Date.now() % 100_000_000);
+    await LocalNotifications.schedule({
+      notifications: [{
+        id,
+        title: cleanTitle,
+        body: cleanBody,
+        // 必须给未来时间，插件会丢弃「已经过去」的排程；300ms 足够
+        schedule: { at: new Date(Date.now() + 300), allowWhileIdle: true },
+        channelId: NOTIFY_CHANNEL_ID,
+        extra: { kind: 'site' },
+      }],
+    });
+    return { ok: true, message: '已发送' };
+  } catch (e) {
+    console.warn('[notify] 自定义通知失败:', e);
+    return { ok: false, message: '投递失败，请检查系统通知设置' };
+  }
+}
+
+/** 清空全部待投递的通知（关闭开关 / 重置时调用） */export async function cancelAll(): Promise<void> {
   if (!isNotifySupported()) return;
   try {
     const pending = await LocalNotifications.getPending();

@@ -10,6 +10,12 @@
  *      「工具调用卡着不动，最后蹦一句已到上限」）。
  *   3. 正在写入的消息 id —— 回页后据此恢复「思考过程」的展开态。
  *
+ * v6.3.1：单条流 → **按会话的多条流**。
+ * 主人的原话是「一个对话正在跑，别的对话不能同时跑」。原来的病根就在
+ * `let active: ActiveChatStream | null` 这一个变量：新 run 一启动就把前一个
+ * 顶掉（还会被 abort），于是全局只有一条流，别的会话只能等。
+ * 现在运行时按 sessionId 存多条，内容快照也按会话存 —— 各跑各的、互不覆盖。
+ *
  * 刻意仍不接管 loop 本身（不做全局 store）：ChatPage 的 agent loop 状态太多，
  * 搬出去风险远大于收益；这里只解决「可观测 / 可控制 / 可恢复」三件事。
  */
@@ -35,25 +41,67 @@ export interface ChatRunContent {
   messages: ChatMessage[];
 }
 
-type Listener = (stream: ActiveChatStream | null) => void;
+/** 监听器：变了哪条流就报哪条（sessionId 为空表示「全部清空」） */
+type Listener = (stream: ActiveChatStream | null, sessionId: string) => void;
 type ContentListener = (content: ChatRunContent) => void;
 
-let active: ActiveChatStream | null = null;
+/** 按会话存的多条并发流 */
+const actives = new Map<string, ActiveChatStream>();
+/** 最近一次启动/结束的会话，用于「没有指定会话时该看哪条」 */
+let lastSessionId = '';
 const listeners = new Set<Listener>();
 
-/** 最近一次 run 的消息快照（模块级，页面卸载后仍然有效） */
-let live: { sessionId: string; messages: ChatMessage[] } | null = null;
+/** 各会话最近一次 run 的消息快照（模块级，页面卸载后仍然有效） */
+const liveBySession = new Map<string, ChatMessage[]>();
 const contentListeners = new Set<ContentListener>();
 
-export function getActiveChatStream(): ActiveChatStream | null {
-  return active;
+/**
+ * 取某条流。
+ * @param sessionId 指定会话；不传则返回最近启动的那条（兼容老调用点）
+ */
+export function getActiveChatStream(sessionId?: string): ActiveChatStream | null {
+  if (sessionId) return actives.get(sessionId) ?? null;
+  if (lastSessionId) return actives.get(lastSessionId) ?? null;
+  return null;
 }
 
-export function setActiveChatStream(next: ActiveChatStream | null): void {
-  active = next;
-  if (!next) live = null;
+/** 当前所有在跑的流（侧栏打点用） */
+export function getActiveChatSessions(): ActiveChatStream[] {
+  return [...actives.values()];
+}
+
+/**
+ * 登记 / 注销一条流。
+ * @param next 新的流；`null` 表示这条跑完了
+ * @param sessionId 注销时的目标会话（`null` 且不传则清空全部，仅限极端兜底）
+ */
+export function setActiveChatStream(next: ActiveChatStream | null, sessionId?: string): void {
+  if (next) {
+    actives.set(next.sessionId, next);
+    lastSessionId = next.sessionId;
+    listeners.forEach(listener => {
+      try { listener(next, next.sessionId); } catch { /* 单个订阅者出错不影响别人 */ }
+    });
+    return;
+  }
+
+  const target = sessionId || lastSessionId;
+  if (!target) {
+    // 谁也没指定：清空（老语义兜底，正常路径不会走到）
+    actives.clear();
+    liveBySession.clear();
+    lastSessionId = '';
+    listeners.forEach(listener => {
+      try { listener(null, ''); } catch { /* 忽略 */ }
+    });
+    return;
+  }
+
+  actives.delete(target);
+  liveBySession.delete(target);
+  if (lastSessionId === target) lastSessionId = actives.size > 0 ? [...actives.keys()][0] : '';
   listeners.forEach(listener => {
-    try { listener(active); } catch { /* 单个订阅者出错不影响别人 */ }
+    try { listener(null, target); } catch { /* 忽略 */ }
   });
 }
 
@@ -64,23 +112,22 @@ export function subscribeChatStream(listener: Listener): () => void {
 }
 
 /**
- * 发布 run 的当前消息快照。
+ * 发布某个会话 run 的当前消息快照。
  *
  * 由 agent loop 在每次 UI 合帧 / 每轮边界调用。调用时机本身已被合帧器
  * 节流到 ~100ms，所以订阅方不必再包一层防抖。
  */
 export function publishChatRunMessages(sessionId: string, messages: ChatMessage[]): void {
-  live = { sessionId, messages };
+  liveBySession.set(sessionId, messages);
   if (contentListeners.size === 0) return;
   contentListeners.forEach(listener => {
     try { listener({ sessionId, messages }); } catch { /* 忽略 */ }
   });
 }
 
-/** 取某个会话的 run 快照（不是这个会话就返回 null） */
+/** 取某个会话的 run 快照（没在跑 / 不是这个会话就返回 null） */
 export function getChatRunMessages(sessionId: string): ChatMessage[] | null {
-  if (!live || live.sessionId !== sessionId) return null;
-  return live.messages;
+  return liveBySession.get(sessionId) ?? null;
 }
 
 /** 订阅 run 的内容增量；返回取消订阅函数 */

@@ -13,11 +13,32 @@ export type ThinkingEffort = 'high' | 'max';
  * 发送给模型时再按路径读文件、按需压缩（见 attachmentService.readChatImageForModel）。
  */
 export interface ChatImage {
-  /** 原图相对路径（长边≤1600） */
+  /** 原图相对路径（v6.3.0 起大小与格式按原图策略：≤10MB 原样存，可能是 .jpg/.png/.webp） */
   path: string;
-  /** 缩略图相对路径（长边≤400） */
+  /** 缩略图相对路径（长边≤720） */
   thumbPath: string;
   mimeType: string;
+}
+
+/**
+ * 消息里的视频引用（v6.3.0）
+ *
+ * 与图片同一套思路：只存路径，字节在 chat-files/ 里。
+ * `inlined` 记录「这一条到底有没有真把视频内容发给模型」——
+ * 超过内联上限时会退化成「只发首帧」，界面上必须说清楚，
+ * 否则用户会以为模型看过整段视频。
+ */
+export interface ChatVideo {
+  /** chat-files/<sessionId>/xxx.mp4 */
+  path: string;
+  name: string;
+  /** 原始字节数 */
+  size: number;
+  mimeType: string;
+  /** 首帧海报（chat-images/<sessionId>/xxx_poster.jpg） */
+  posterPath?: string;
+  /** 是否已把完整视频内联进请求体 */
+  inlined?: boolean;
 }
 
 /** 尚未发送的图片（还停在内存里，未落盘；preview 为压缩后的 dataURL） */
@@ -27,6 +48,25 @@ export interface PendingChatImage {
   mimeType: string;
   /** 长边 400 的 dataURL，仅用于输入区预览条 */
   preview: string;
+}
+
+/**
+ * 尚未发送的视频（v6.3.0）
+ *
+ * 视频不做预压缩：WebView 里没有可用的转码器，硬压只会更糊。
+ * 选择时只记文件与元信息，发送时才落地 + 决定「内联」还是「只发首帧」。
+ */
+export interface PendingChatVideo {
+  id: string;
+  name: string;
+  size: number;
+  mimeType: string;
+  /** 原始 File（发送时落地/内联用） */
+  file?: File;
+  /** 首帧海报 dataURL（选择时抽，只在内存里） */
+  poster?: string;
+  /** 视频时长（毫秒），拿不到就不显示 */
+  durationMs?: number;
 }
 
 /**
@@ -63,6 +103,9 @@ export interface ChatMessage {
 
   /** 用户消息随附的图片（v3.5.3；只有 role='user' 会用） */
   images?: ChatImage[];
+
+  /** 用户消息随附的视频（v6.3.0；只有 role='user' 会用） */
+  videos?: ChatVideo[];
 
   /** assistant 触发工具调用时的原始 tool_calls（OpenAI 结构，用于重建 apiMessages） */
   toolCalls?: ResolvedToolCall[];

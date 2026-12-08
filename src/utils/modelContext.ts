@@ -36,6 +36,9 @@ const TRAE_AGENT_LITE: Record<string, ContextBudget> = {
   'MiMo-V2.6-Pro': { window: 981_504, promptMax: 936_000, outputMax: 64_000, estimated: false },
   'MiniMax-M3': { window: 1_000_000, promptMax: 936_000, outputMax: 64_000, estimated: false },
   'Qwen3.8-Max': { window: 1_000_000, promptMax: 936_000, outputMax: 64_000, estimated: false },
+  // v6.3.0：Flash 与 Max 同组（配置表快照），额度按同档计；万一落到 work_lite，
+  // 请求会 4001 自愈换通道，这里的百分比误差只影响展示，不影响功能。
+  'Qwen3.8-Flash': { window: 1_000_000, promptMax: 936_000, outputMax: 64_000, estimated: false },
 };
 
 /** 只能走 solo_work_lite 的模型（200K 档） */

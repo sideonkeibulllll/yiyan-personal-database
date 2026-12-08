@@ -568,11 +568,15 @@ class NativeTodoDatabaseService implements ITodoDatabaseService {
       id: row.id as string,
       templateId: row.template_id as string,
       title: row.title as string,
-      note: row.note as string | undefined,
-      startTime: row.start_time as number | undefined,
-      endTime: row.end_time as number | undefined,
+      note: (row.note as string | null) ?? undefined,
+      // v6.3.0：SQLite 的可空列读回来是 null 而不是 undefined。
+      // 以前直接 `as number | undefined`，运行时仍是 null —— 下游
+      // `item.startTime !== undefined` 判空失效，把「没设时间」算成 0 点，
+      // 于是应用模板会生成 00:00–00:00 的假时间。这里统一归一到 undefined。
+      startTime: (row.start_time as number | null) ?? undefined,
+      endTime: (row.end_time as number | null) ?? undefined,
       isToday: Boolean(row.is_today),
-      tagIds: row.tag_ids as string | undefined,
+      tagIds: (row.tag_ids as string | null) ?? undefined,
       sortOrder: row.sort_order as number,
     })) || [];
   }
@@ -584,11 +588,11 @@ class NativeTodoDatabaseService implements ITodoDatabaseService {
       id: row.id as string,
       templateId: row.template_id as string,
       title: row.title as string,
-      note: row.note as string | undefined,
-      startTime: row.start_time as number | undefined,
-      endTime: row.end_time as number | undefined,
+      note: (row.note as string | null) ?? undefined,
+      startTime: (row.start_time as number | null) ?? undefined,
+      endTime: (row.end_time as number | null) ?? undefined,
       isToday: Boolean(row.is_today),
-      tagIds: row.tag_ids as string | undefined,
+      tagIds: (row.tag_ids as string | null) ?? undefined,
       sortOrder: row.sort_order as number,
     })) || [];
   }
@@ -636,12 +640,16 @@ class NativeTodoDatabaseService implements ITodoDatabaseService {
     const baseTime = new Date(year, month - 1, day).getTime();
 
     for (const item of items) {
+      // 判空必须用 != null：模板项没设时间时是 undefined（老数据可能是 null），
+      // 两者都不该被算成「当天 00:00」。只有真的设了分钟数才落到具体时刻。
+      const hasStart = item.startTime != null;
+      const hasEnd = item.endTime != null;
       const todo = await this.createTodo({
         title: item.title,
         note: item.note,
         status: 'pending',
-        startTime: item.startTime !== undefined ? baseTime + item.startTime * 60 * 1000 : undefined,
-        endTime: item.endTime !== undefined ? baseTime + item.endTime * 60 * 1000 : undefined,
+        startTime: hasStart ? baseTime + Number(item.startTime) * 60 * 1000 : undefined,
+        endTime: hasEnd ? baseTime + Number(item.endTime) * 60 * 1000 : undefined,
         isToday: item.isToday,
         tagIds: item.tagIds ? JSON.parse(item.tagIds) : undefined,
         createdAt: Date.now(),
@@ -681,16 +689,16 @@ class NativeTodoDatabaseService implements ITodoDatabaseService {
     return {
       id: row.id as string,
       title: row.title as string,
-      note: row.note as string | undefined,
+      note: (row.note as string | null) ?? undefined,
       status: row.status as 'pending' | 'done',
-      startTime: row.start_time as number | undefined,
-      endTime: row.end_time as number | undefined,
+      startTime: (row.start_time as number | null) ?? undefined,
+      endTime: (row.end_time as number | null) ?? undefined,
       isToday: Boolean(row.is_today),
       tagIds,
       createdAt: row.created_at as number,
       updatedAt: row.updated_at as number,
-      completedAt: row.completed_at as number | undefined,
-      deletedAt: row.deleted_at as number | undefined,
+      completedAt: (row.completed_at as number | null) ?? undefined,
+      deletedAt: (row.deleted_at as number | null) ?? undefined,
       folderDate: row.folder_date as string,
     };
   }

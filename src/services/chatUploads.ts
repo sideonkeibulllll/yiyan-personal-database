@@ -26,6 +26,14 @@ export const UPLOAD_TTL_DAYS = 60;
 export const UPLOAD_TOTAL_MAX_BYTES = 300 * 1024 * 1024;
 /** 单个上传文件的落盘上限（与聊天文档读取上限一致） */
 export const UPLOAD_MAX_FILE_BYTES = 15 * 1024 * 1024;
+/**
+ * 聊天视频的落盘上限（v6.3.0）
+ *
+ * 视频不走文本那套 15MB：一段手机直出的几十秒 mp4 很容易 20–50MB，
+ * 卡在 15MB 等于「选得上、传不进」。这里单独放宽到 64MB，
+ * 再大就明确拒绝（内存里 base64 会翻 1.33 倍，不能无限放宽）。
+ */
+export const VIDEO_UPLOAD_MAX_BYTES = 64 * 1024 * 1024;
 /** 清理一天只跑一次 */
 const CLEANUP_FLAG = 'yiyan_chat_uploads_cleaned_v1';
 
@@ -105,6 +113,21 @@ export async function saveChatUpload(sessionId: string, file: File): Promise<Cha
     return await saveChatUploadBytes(sessionId, file.name, bytes);
   } catch (err) {
     console.warn('[chatUploads] save failed:', file.name, err);
+    return null;
+  }
+}
+
+/**
+ * 视频落盘（v6.3.0）：与文本上传同一套目录，只是上限宽松到 64MB。
+ * 落在这里的视频既能被 copy_file 搬进作品，也能作为「模型看不到时」的兜底出口。
+ */
+export async function saveChatVideo(sessionId: string, file: File): Promise<ChatUploadRef | null> {
+  if (!file || file.size <= 0 || file.size > VIDEO_UPLOAD_MAX_BYTES) return null;
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    return await saveChatUploadBytes(sessionId, file.name, bytes);
+  } catch (err) {
+    console.warn('[chatUploads] save video failed:', file.name, err);
     return null;
   }
 }

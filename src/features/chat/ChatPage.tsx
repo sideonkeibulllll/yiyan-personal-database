@@ -70,16 +70,19 @@ import {
   readChatImageForModel,
   deleteChatImageDir,
   buildChatFileBlock,
+  extractVideoPoster,
+  saveChatVideoPoster,
 } from '@/services/attachmentService';
-import { saveChatUpload, copyIntoUploads } from '@/services/chatUploads';
+import { saveChatUpload, saveChatVideo, copyIntoUploads, VIDEO_UPLOAD_MAX_BYTES } from '@/services/chatUploads';
 import { Capacitor } from '@capacitor/core';
 import { loadSessionsSync, createId, generateTitle, buildModelOptions, parseModelValue, truncateApiMessagesSafely, loadChatDrafts, saveChatDraft, deleteChatDraft, buildUserMessageContent } from './chatUtils';
 import type { ApiMessage, ApiContentPart } from './chatUtils';
-import { getCurrentWork, setCurrentWork } from '@/services/workContext';
-import type { ChatMessage, ChatSession, ChatImage, PendingChatImage, PendingChatFile, SearchSelectedResult, ThinkingEffort } from './chatTypes';
+import { bindWorkSession, clearCurrentWork, getCurrentWork, setCurrentWork } from '@/services/workContext';
+import type { ChatMessage, ChatSession, ChatImage, ChatVideo, PendingChatImage, PendingChatVideo, PendingChatFile, SearchSelectedResult, ThinkingEffort } from './chatTypes';
 import { streamChatCompletion } from './chatStream';
 import {
   getActiveChatStream,
+  getActiveChatSessions,
   setActiveChatStream,
   subscribeChatStream,
   publishChatRunMessages,
@@ -161,10 +164,15 @@ const DB_TOOL_NAMES = new Set([
  *   （同轮同时搜+写时看到旧内容是允许的，AI 应自己分轮）；
  * - 数据库工具：共用 db 键；联网工具每次独立键，可并行。
  */
-function toolResourceKeys(toolName: string, args: Record<string, unknown>, index: number): string[] {
+function toolResourceKeys(
+  toolName: string,
+  args: Record<string, unknown>,
+  index: number,
+  sessionId?: string,
+): string[] {
   const work = typeof args.work === 'string' ? args.work.trim() : '';
   const toWork = typeof args.to_work === 'string' ? args.to_work.trim() : '';
-  const current = work || toWork || getCurrentWork();
+  const current = work || toWork || getCurrentWork(sessionId);
   const cleanPath = (path: string) => path.replace(/\\/g, '/').replace(/^\/+/, '');
   const fileKey = (path: string) => `work:${current}:file:${cleanPath(path)}`;
   const treeKey = (name = current) => `work:${name}:tree`;
@@ -240,15 +248,20 @@ function toolResourceKeys(toolName: string, args: Record<string, unknown>, index
  * 并行执行时全局 currentWork 可能被别的调用改掉；先固化既能保证资源键和实际
  * 执行的是同一个作品，也符合「后一个显式 work 覆盖前一个」的规则。
  */
-function applyWorkContextToArgs(toolName: string, args: Record<string, unknown>): Record<string, unknown> {
+function applyWorkContextToArgs(
+  toolName: string,
+  args: Record<string, unknown>,
+  sessionId?: string,
+): Record<string, unknown> {
   const workParam = WORK_PARAM_BY_TOOL[toolName];
   if (!workParam) return args;
   const explicit = typeof args[workParam] === 'string' ? String(args[workParam]).trim() : '';
   if (explicit) {
-    setCurrentWork(explicit);
+    // v6.3.0：显式写在会话上 —— 后台 loop 跑到一半用户切成别的对话，也不会写错地方
+    setCurrentWork(explicit, sessionId);
     return args;
   }
-  const current = getCurrentWork();
+  const current = getCurrentWork(sessionId);
   return current ? { ...args, [workParam]: current } : args;
 }
 
@@ -256,6 +269,15 @@ import { ChatSidebar } from './components/ChatSidebar';
 import { ChatMessageList } from './components/ChatMessageList';
 import { ChatInputArea } from './components/ChatInputArea';
 import './ChatPage.css';
+
+/**
+ * 单条视频内联给模型的上限（v6.3.0）。
+ *
+ * 内联要把整段 mp4 编成 base64 塞进请求体（体积 ×1.33），12MB 的片子
+ * 已经接近 16MB 的请求体，再大基本必被网关/服务端拒。超过这条线不硬发，
+ * 改成「首帧 + 路径」——模型知道画面是什么，完整文件也还在本地。
+ */
+const VIDEO_INLINE_MAX_BYTES = 12 * 1024 * 1024;
 
 /** token 数显示：28500 → 28.5k，1200000 → 1.2M */
 function fmtTokens(n: number | undefined | null): string {
@@ -278,9 +300,12 @@ export function ChatPage() {
   const [pendingImages, setPendingImages] = useState<PendingChatImage[]>([]);
   /** v3.6.3: 待发送文本文件（内容发送时拼进正文，不落盘） */
   const [pendingFiles, setPendingFiles] = useState<PendingChatFile[]>([]);
+  /** v6.3.0: 待发送视频（发送时才落盘）：mp4/mov/webm，带首帧海报 */
+  const [pendingVideos, setPendingVideos] = useState<PendingChatVideo[]>([]);
   /** v3.5.0: 输入撤销栈版本号（栈本体在 refs，用它触发按钮可用态刷新） */
   const [historyVersion, setHistoryVersion] = useState(0);
-  const [isLoading, setIsLoading] = useState(false);
+  /** v6.3.1: 正在跑 agent loop 的会话集合（不再只允许一条） */
+  const [runningIds, setRunningIds] = useState<Set<string>>(() => new Set());
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [isMobile, setIsMobile] = useState(() => window.innerWidth < 768);
   /** v4.3.0: 删除轮次后的 5 秒撤销快照（含删除前的完整 messages） */
@@ -421,15 +446,56 @@ export function ChatPage() {
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const abortRef = useRef<AbortController | null>(null);
+  /** v6.3.1：按会话存 abort controller —— 并行时不能互相顶掉 */
+  const abortRefs = useRef<Map<string, AbortController>>(new Map());
   /** 当前组件自己发起的流（用来区分「别的页面/后台」的流） */
   const streamingOwnRef = useRef(false);
   /** 当前会话是否有一条不属于本组件的后台流在跑（v3.6.4） */
   const [externalBusy, setExternalBusy] = useState(false);
+  /**
+   * v6.3.0：哪些对话正在跑（侧栏打「运行中」标记用）。
+   * v6.3.1：从单个换成一串 —— 并行之后可能同时有好几条在跑。
+   */
+  const [runSessionIds, setRunSessionIds] = useState<string[]>([]);
+
+  /* v6.3.0：切对话 = 切工作区。
+   * 绑定之后，getCurrentWork() / 工具补 work 参数 / 系统提示里的「当前作品」
+   * 读到的都是这条对话自己的那一份，新建对话从「还没有当前作品」开始。 */
+  useEffect(() => {
+    bindWorkSession(currentSessionId);
+  }, [currentSessionId]);
   /** 危险操作的确认 resolver：confirmId → resolve(approved)。agent loop 停在这里等用户点击 */
   const confirmResolversRef = useRef<Map<string, (approved: boolean) => void>>(new Map());
   // v2.6.3: 本次发送是否实际消费了「预备列表」（决定发送后是否清除）
   const consumedPreparedRef = useRef(false);
+
+  /* === v6.3.1：并行对话 —— isLoading 从「全局一条」改成「这条会话在不在跑」 ===
+   *
+   * 旧实现的病根是 `const [isLoading, setIsLoading] = useState(false)`：
+   * 一个布尔代表全局，于是任何会话在跑都会 `|| isLoading` 直接 return，
+   * 别的对话连发都发不出去。加上 chatRuntime 里 `active` 也是单值 ——
+   * 新 run 一起就把前一个顶掉并 abort，等于「切会话 = 杀掉上一个」。
+   *
+   * 现在：runningIds 记住所有在跑的会话；isLoading 只是「当前会话」的投影，
+   * setIsLoading 保留同名同签名（不传会话就是当前会话），所以下面几十处调用
+   * 一个字都不用改 —— 只有跨会话的几处显式传 sessionId。
+   */
+  const currentSessionIdRef = useRef<string | null>(currentSessionId);
+  useEffect(() => { currentSessionIdRef.current = currentSessionId; }, [currentSessionId]);
+
+  const isLoading = !!currentSessionId && runningIds.has(currentSessionId);
+  const setIsLoading = useCallback((value: boolean, sessionId?: string) => {
+    const target = sessionId ?? currentSessionIdRef.current;
+    if (!target) return;
+    setRunningIds(prev => {
+      if (prev.has(target) === value) return prev;
+      const next = new Set(prev);
+      if (value) next.add(target);
+      else next.delete(target);
+      return next;
+    });
+  }, []);
+
   /** isLoading 镜像：供滚动 effect 在不额外触发重跑的前提下读取最新值 */
   const isLoadingRef = useRef(false);
   /** 用户是否停留在消息底部（v3.8.1：只有本就在底部时才吸附，翻上去看历史不被拽回） */
@@ -671,6 +737,7 @@ export function ChatPage() {
 
       const images: { base64: string; mimeType: string }[] = [];
       const texts: PendingChatFile[] = [];
+      const videos: PendingChatVideo[] = [];
       const skipped: string[] = [];
       // 已有文件占用的额度也要算进去，避免连选两次突破总量上限
       let usedChars = pendingFiles.reduce((sum, f) => sum + f.text.length, 0);
@@ -679,6 +746,26 @@ export function ChatPage() {
         if (file.type.startsWith('image/')) {
           const img = await fileToBase64(file);
           if (img.base64) images.push(img);
+          continue;
+        }
+        /* v6.3.0: 视频单独一条管线
+         * 主人的要求：不做「这个模型能不能看视频」的筛选，选得上就正常发出去。
+         * 这里只挡两件客观做不到的事：超过 64MB（内存装不下 base64）、读不出字节。
+         */
+        if (file.type.startsWith('video/') || /\.(mp4|m4v|mov|webm|mkv)$/i.test(file.name)) {
+          if (file.size > VIDEO_UPLOAD_MAX_BYTES) {
+            skipped.push(`${file.name}（超过 ${Math.round(VIDEO_UPLOAD_MAX_BYTES / 1024 / 1024)}MB，聊天里放不下）`);
+            continue;
+          }
+          const poster = await extractVideoPoster(file);
+          videos.push({
+            id: createId(),
+            name: file.name,
+            size: file.size,
+            mimeType: file.type || 'video/mp4',
+            file,
+            poster: poster ?? undefined,
+          });
           continue;
         }
         // PDF / Word / Excel：抽成文本再塞进正文（v3.6.4）
@@ -715,6 +802,7 @@ export function ChatPage() {
 
       if (images.length > 0) await appendPendingImages(images);
       if (texts.length > 0) setPendingFiles(prev => [...prev, ...texts]);
+      if (videos.length > 0) setPendingVideos(prev => [...prev, ...videos].slice(0, 3));
       if (skipped.length > 0) {
         alert(`以下文件没有读入：\n${skipped.join('\n')}\n\n提示：PDF / Word / Excel 需要在原应用里先转成文本。`);
       }
@@ -726,6 +814,10 @@ export function ChatPage() {
 
   const handleRemovePendingFile = useCallback((id: string) => {
     setPendingFiles(prev => prev.filter(p => p.id !== id));
+  }, []);
+
+  const handleRemovePendingVideo = useCallback((id: string) => {
+    setPendingVideos(prev => prev.filter(p => p.id !== id));
   }, []);
 
   // 首次挂载：从数据库异步加载对话历史（覆盖 localStorage 同步初始值）；
@@ -856,8 +948,9 @@ export function ChatPage() {
     if (resolver) { resolver(approved); return; }
     // v5.6.0：切页卸载后重新挂载 —— resolver 仍活在后台 loop 闭包里，走运行时点它。
     // 老实现只看本组件的 Map，回页点「确认」查的是空表 → 后台永久挂起。
-    getActiveChatStream()?.confirm?.(confirmId, approved);
-  }, []);
+    // v6.3.1：并行后要按会话找（同时可能有好几条流，都得能点）。
+    getActiveChatStream(currentSessionId ?? undefined)?.confirm?.(confirmId, approved);
+  }, [currentSessionId]);
 
   // 导出选中的消息为图片（DOM 截图逻辑见 chatExport.ts）
   const handleExportSelected = useCallback(async () => {
@@ -1257,6 +1350,8 @@ export function ChatPage() {
     deleteChatDraft(id);
     // v3.5.3: 级联清理该会话的聊天图片（chat-images/<sessionId>/ 整目录）
     deleteChatImageDir(id).catch(() => {});
+    // v6.3.0: 该会话的工作区记忆也一起清掉，别让作品映射表越来越脏
+    clearCurrentWork(id);
     const next = sessions.filter(s => s.id !== id);
     persistSessions(next);
     deleteSessionDb(id).catch(() => {});
@@ -1466,9 +1561,10 @@ export function ChatPage() {
    * - 流在跑时同步 isLoading，让「思考过程」的展开态与停止按钮都对得上。
    */
   useEffect(() => {
-    type Stream = ReturnType<typeof getActiveChatStream>;
-    const isMine = (stream: Stream) =>
-      !!stream && !!currentSessionId && stream.sessionId === currentSessionId;
+    /** 侧栏「运行中」圆点：把所有在跑的会话同步到状态里 */
+    const refreshRunning = () => {
+      setRunSessionIds(getActiveChatSessions().map(s => s.sessionId));
+    };
 
     const applyRunSnapshot = (sid: string) => {
       const snap = getChatRunMessages(sid);
@@ -1482,52 +1578,61 @@ export function ChatPage() {
     };
 
     const sync = () => {
-      const stream = getActiveChatStream();
-      // 回到页面时若还没选中会话，自动接上「正在生成」的那个 —— 否则提示无处可显示，
+      refreshRunning();
+      // v6.3.1：所有在跑的会话都标上 —— 切过去时 isLoading 才立刻是对的
+      for (const s of getActiveChatSessions()) setIsLoading(true, s.sessionId);
+      // 回到页面时若还没选中会话，自动接上「最近启动」的那条 —— 否则提示无处可显示，
       // 用户也容易以为回复丢了（ChatPage 本来不读 URL 里的会话 id）。
-      if (stream && !currentSessionId) {
-        setCurrentSessionId(stream.sessionId);
-        setExternalBusy(true);
-        setIsLoading(true);
-        applyRunSnapshot(stream.sessionId);
-        return;
+      if (!currentSessionId) {
+        const latest = getActiveChatStream();
+        if (latest) {
+          setCurrentSessionId(latest.sessionId);
+          setExternalBusy(true);
+          applyRunSnapshot(latest.sessionId);
+          return;
+        }
       }
-      const mine = isMine(stream);
-      setExternalBusy(mine);
-      if (mine && stream) {
-        setIsLoading(true);
-        applyRunSnapshot(stream.sessionId);
-      }
+      // 并行之后不能拿「最近那条」当自己的：要按当前会话来查
+      const mine = currentSessionId ? getActiveChatStream(currentSessionId) : null;
+      setExternalBusy(!!mine);
+      if (mine) applyRunSnapshot(mine.sessionId);
     };
     sync();
 
-    const offStream = subscribeChatStream(stream => {
-      const mine = isMine(stream);
-      setExternalBusy(mine);
-      if (mine && stream) {
-        setIsLoading(true);
-        applyRunSnapshot(stream.sessionId);
+    const offStream = subscribeChatStream((stream, sid) => {
+      refreshRunning();
+      const mine = sid === currentSessionIdRef.current;
+
+      if (stream) {
+        setIsLoading(true, sid);
+        if (mine) {
+          setExternalBusy(true);
+          applyRunSnapshot(sid);
+        }
         return;
       }
-      // 别人的流刚结束 → 重读摘要 + 当前会话（自己发起的流不用，本地已有最终状态）
-      if (!stream && !streamingOwnRef.current) {
-        setIsLoading(false);
-        void (async () => {
-          const summaries = await loadChatSessionSummaries();
-          const next = summaries.map(summaryToChatSession);
-          sessionsRef.current = next;
-          setSessions(next);
-          const current = next.find(s => s.id === currentSessionId);
-          if (current && current.messageCount && current.messageCount > 0) {
-            await loadSessionDetail(current.id);
-          }
-        })();
-      }
+
+      // 这条流结束了
+      setIsLoading(false, sid);
+      if (!mine) return;          // 别的会话跑完，不打扰当前界面
+      setExternalBusy(false);
+      // 自己发起的流不用重读（本地已有最终状态）
+      if (streamingOwnRef.current) return;
+      void (async () => {
+        const summaries = await loadChatSessionSummaries();
+        const next = summaries.map(summaryToChatSession);
+        sessionsRef.current = next;
+        setSessions(next);
+        const current = next.find(s => s.id === currentSessionIdRef.current);
+        if (current && current.messageCount && current.messageCount > 0) {
+          await loadSessionDetail(current.id);
+        }
+      })();
     });
 
-    // 内容增量：后台每帧都推过来，边跑边刷
+    // 内容增量：后台每帧都推过来，边跑边刷（只刷当前会话，别的会话等切过去再看快照）
     const offContent = subscribeChatRunMessages(({ sessionId: sid, messages: msgs }) => {
-      if (sid !== currentSessionId) return;
+      if (sid !== currentSessionIdRef.current) return;
       const next = sessionsRef.current.map(s => s.id === sid
         ? { ...s, messages: msgs, messageCount: msgs.length }
         : s
@@ -1537,18 +1642,22 @@ export function ChatPage() {
     });
 
     return () => { offStream(); offContent(); };
-  }, [currentSessionId]);
+  }, [currentSessionId, setIsLoading]);
 
   /* === 停止生成 === */
   const handleStop = useCallback(() => {
+    // v6.3.1：只停「当前这条会话」的流 —— 并行之后不能一停就把别人的也带走
+    const targetSession = currentSessionIdRef.current ?? undefined;
     // 若正卡在危险操作确认上，先放行（当作取消），避免 loop 永久挂起
-    const active = getActiveChatStream();
+    const active = getActiveChatStream(targetSession);
     const pending = active?.pendingConfirmId?.();
     if (pending) active?.confirm?.(pending, false);
+    // 只清掉当前会话挂着的确认器（Map 键是 confirmId，别人的还会被自己的 loop 解析）
     confirmResolversRef.current.forEach(resolve => resolve(false));
     confirmResolversRef.current.clear();
     // 本组件发起的流用本地 controller；回页接手别人的流时走运行时里的 abort
-    if (abortRef.current) abortRef.current.abort();
+    const local = targetSession ? abortRefs.current.get(targetSession) : undefined;
+    if (local) local.abort();
     else active?.abort();
   }, []);
 
@@ -1556,6 +1665,7 @@ export function ChatPage() {
   const handleSend = useCallback(async () => {
     const text = input.trim();
     const hasImages = pendingImages.length > 0;
+    const hasVideos = pendingVideos.length > 0;
     const hasFiles = pendingFiles.length > 0;
     // v3.6.0: 挂载的提示词正文在发送时才展开（输入框里只有胶囊）
     const promptText = composePromptText(attachedPrompts);
@@ -1565,7 +1675,7 @@ export function ChatPage() {
       alert('上一条回复还在后台生成，等它结束再发吧（会自动刷新）。');
       return;
     }
-    if ((!text && !hasImages && !hasFiles && !promptText) || isLoading) return;
+    if ((!text && !hasImages && !hasVideos && !hasFiles && !promptText) || isLoading) return;
 
     if (!effectiveAPIKey) {
       alert('请先在设置页面配置 AI API Key');
@@ -1594,6 +1704,12 @@ export function ChatPage() {
     let session = sessions.find(s => s.id === sessionId);
     let baseSessions = sessions;
 
+    /* v6.3.0：把「当前作品」绑到这条对话上。
+     * 必须在建系统提示与第一次 executeToolCall 之前 —— 否则这一轮读的还是
+     * 上一条对话留下的作品（那正是主人说的「新建对话后 AI 知道我上个对话的工作区」）。
+     */
+    bindWorkSession(sessionId);
+
     // 摘要态直接发消息：先把历史 messages 取回来，避免只把新消息写进去
     if (session && session.messages.length === 0 && (session.messageCount ?? 0) > 0) {
       const loaded = await loadSessionDetail(sessionId);
@@ -1605,7 +1721,7 @@ export function ChatPage() {
       baseSessions = sessionsRef.current;
     }
 
-    const titleSeed = text || pendingFiles[0]?.name || attachedPrompts.map(p => p.title).join('+') || '图片消息';
+    const titleSeed = text || pendingFiles[0]?.name || pendingVideos[0]?.name || attachedPrompts.map(p => p.title).join('+') || '媒体消息';
 
     if (!session) {
       session = {
@@ -1625,7 +1741,7 @@ export function ChatPage() {
      * 用户不会以为卡死而重复点发送。
      * 落盘失败的单张跳过；全部失败则中止本次发送（文字也一起保留在输入框）。
      */
-    setIsLoading(true);
+    setIsLoading(true, sessionId);
 
     /* === v4.2.0: 文本文件落地（原样副本进 chat-files/，AI 可用 copy_file 直接搬进作品） ===
      * 落地失败不拦发送：拿不到路径就退回「只有正文」的老行为，至少对话还能继续。
@@ -1674,12 +1790,74 @@ export function ChatPage() {
         console.error('[ChatPage] 图片保存失败:', err);
       }
       if (sentImages.length === 0) {
-        setIsLoading(false);
+        setIsLoading(false, sessionId);
         alert('图片处理失败，没有图片能发送。请重试一次。');
         return;
       }
       setPendingImages([]);
     }
+
+    /* === v6.3.0: 视频（mp4 等） ===
+     * 完整视频用 video_url 内联进请求体 —— 能不能看懂交给模型自己决定，
+     * 应用不做任何「这个模型应该不行」的筛选（主人的原话）。
+     * 超过内联上限时抽首帧当图片发，并明确告诉模型「只给了首帧」，
+     * 完整文件仍在 chat-files/ 里，可用 copy_file 原样搬进作品。
+     */
+    const sentVideos: ChatVideo[] = [];
+    const videoParts: ApiContentPart[] = [];
+    const videoNotes: string[] = [];
+    if (hasVideos) {
+      for (const v of pendingVideos) {
+        const file = v.file;
+        if (!file) continue;
+        const ref = await saveChatVideo(sessionId, file);
+        if (!ref) {
+          alert(`「${v.name}」超过 ${Math.round(VIDEO_UPLOAD_MAX_BYTES / 1024 / 1024)}MB 或读取失败，这一条没有发送`);
+          continue;
+        }
+        const posterPath = v.poster ? (await saveChatVideoPoster(sessionId, v.poster)) ?? undefined : undefined;
+
+        let inlined = false;
+        if (file.size <= VIDEO_INLINE_MAX_BYTES) {
+          try {
+            const encoded = await fileToBase64(file);
+            if (encoded.base64) {
+              videoParts.push({
+                type: 'video_url',
+                video_url: { url: `data:${encoded.mimeType || v.mimeType || 'video/mp4'};base64,${encoded.base64}` },
+              });
+              inlined = true;
+            }
+          } catch (err) {
+            console.warn('[ChatPage] 视频编码失败:', err);
+          }
+        }
+        if (!inlined && v.poster) {
+          videoParts.push({ type: 'image_url', image_url: { url: v.poster } });
+        }
+        const mb = (file.size / 1024 / 1024).toFixed(1);
+        videoNotes.push(inlined
+          ? `〔视频 ${v.name}（${mb}MB）已随本条消息发送；完整副本 ${ref.path}，要放进作品就用 copy_file 原样复制〕`
+          : `〔视频 ${v.name}（${mb}MB）超过 ${Math.round(VIDEO_INLINE_MAX_BYTES / 1024 / 1024)}MB 内联上限，模型只收到首帧；完整副本 ${ref.path}，要看真实视频请让用户确认后再 copy_file 进作品〕`);
+        sentVideos.push({
+          path: ref.path,
+          name: v.name,
+          size: file.size,
+          mimeType: v.mimeType || file.type || 'video/mp4',
+          posterPath,
+          inlined,
+        });
+      }
+      setPendingVideos([]);
+      if (sentVideos.length === 0 && !hasImages && !text && !hasFiles && !promptText) {
+        setIsLoading(false, sessionId);
+        alert('视频没有一条能发送，请换个小一点的文件。');
+        return;
+      }
+    }
+
+    /** 本轮真正发给模型的媒体块（图片 + 视频 / 视频首帧） */
+    const mediaParts: ApiContentPart[] = [...imageParts, ...videoParts];
 
     // 添加用户消息
     // v3.6.0: 挂载的提示词按顺序拼在用户消息最前面（可见、可回看、重发不丢）
@@ -1688,7 +1866,8 @@ export function ChatPage() {
     const imageHint = imageCopies.length > 0
       ? `〔图片本地副本：${imageCopies.join('、')} · 要把图放进作品就用 copy_file 原样复制，别用 write_image 重发 base64〕`
       : '';
-    const bodyText = [fileBlock, text, imageHint].filter(part => part.length > 0).join('\n\n');
+    const videoHint = videoNotes.join('\n');
+    const bodyText = [fileBlock, text, imageHint, videoHint].filter(part => part.length > 0).join('\n\n');
     const userMsg: ChatMessage = {
       id: createId(),
       role: 'user',
@@ -1697,6 +1876,7 @@ export function ChatPage() {
         : bodyText,
       timestamp: Date.now(),
       ...(sentImages.length > 0 ? { images: sentImages } : {}),
+      ...(sentVideos.length > 0 ? { videos: sentVideos } : {}),
     };
 
     const updatedMessages = [...session.messages, userMsg];
@@ -1755,6 +1935,21 @@ export function ChatPage() {
       // 「发送最近条目」时，通过下方 context 注入流程加入，避免误发隐私数据。
       let systemPrompt = settings.ai.chatSoul || '你是一个友好的AI助手。';
 
+      // v6.3.1: 应用结构速查 —— 解决「AI 把工作区和记忆库搞混」。
+      // 主人的原话：「应用思考/人格不完善，AI 把工作区和记忆库搞混」。
+      // 根因不是 Soul 写得不好，而是提示词里从来没告诉模型这个 App 有哪些
+      // 互不相干的东西。名字相近（记忆库 / 作品 / 工作区 / 卡片 / 待办）就会串。
+      // 这段是固定说明书，别往里塞会变的东西。
+      systemPrompt += `\n\n## 这个应用是什么
+「记忆库」是主人自己搭的个人数据库 App。下面五样东西互不相干，别混：
+- **记忆卡片**（记忆库本体）：一句话或一段笔记，带标签、分组、图片附件。工具：search_cards / create_card / edit_card / link_cards。
+- **待办**：挂在某一天的任务，有起止时间与备注。工具：create_todo / get_today_todos / search_todos。
+- **文件与作品**：Data/works 下的一个个文件夹（HTML/CSS/JS/图片），能在 App 里全屏打开 —— 这就是「作品」，用户嘴里的「工作区」指的也是它。工具：list_works / list_files / read_file / write_file / edit_file / search_in_work / draw_image / render_music。
+- **Soul 事实档案**：主人自己的持久事实（身份、状态、关系），既不是笔记也不是待办。
+- **提示词库**：主人长期保存的提示词模板。
+「记忆库」≠「当前作品」：卡片是数据库里的记录，作品是磁盘上的文件夹。用户说「记一下 / 帮我记住」是写卡片；说「做个网页 / 小工具 / 页面」才是建作品。
+每个对话有各自独立的「当前作品」，会话之间互不影响。`;
+
       // 注入当前时间（北京时间）——让 AI 对「今天」有明确认知，
       // 能正确推算「明天/后天」等日期（此前 AI 不知当前日期容易算错）
       {
@@ -1766,7 +1961,7 @@ export function ChatPage() {
 
       // 当前作品：省略 work 的作品工具默认操作它；要换作品再显式传 work
       if (mcpEnabled) {
-        const currentWork = getCurrentWork();
+        const currentWork = getCurrentWork(sessionId);
         systemPrompt += `\n\n## 当前作品\n${currentWork
           ? `当前作品是「${currentWork}」。作品工具（list_files / read_file / write_file / edit_file / render_music 等）省略 work 参数时默认操作它；要操作别的作品再显式传 work，传了之后当前作品会切换成它。`
           : '还没有当前作品。调用作品工具时需要在参数里传 work；也可以先用 list_works 看有哪些作品。'}`;
@@ -1964,8 +2159,12 @@ export function ChatPage() {
             role: 'user',
             content: buildUserMessageContent(
               isCurrentTurn
-                ? { text: m.content, imageParts }
-                : { text: m.content, historicalImageCount: m.images?.length ?? 0 }
+                ? { text: m.content, imageParts: mediaParts }
+                : {
+                    text: m.content,
+                    historicalImageCount: m.images?.length ?? 0,
+                    historicalVideoCount: m.videos?.length ?? 0,
+                  }
             ),
           };
         }
@@ -2029,7 +2228,7 @@ export function ChatPage() {
       // 每次 streamChatCompletion 返回 finish_reason='tool_calls' 时，
       // 执行工具→追加 tool 消息→新建 AI 占位→再次请求，循环直到模型不再调用工具。
       const abortCtrl = new AbortController();
-      abortRef.current = abortCtrl;
+      abortRefs.current.set(sessionId, abortCtrl);
       streamingOwnRef.current = true;
       setActiveChatStream({
         sessionId,
@@ -2238,7 +2437,7 @@ export function ChatPage() {
           const explicitWork = workParam && typeof args[workParam] === 'string'
             ? String(args[workParam]).trim()
             : '';
-          args = applyWorkContextToArgs(tc.function.name, args);
+          args = applyWorkContextToArgs(tc.function.name, args, sessionId);
           if (explicitWork) lastExplicitWork = explicitWork;
           jobs.push({ index: i, tc, args, run: true, result: { success: false, error: '工具未执行' } });
         }
@@ -2249,7 +2448,7 @@ export function ChatPage() {
         const resourceChains = new Map<string, Promise<void>>();
         const runJob = async (job: ToolJob): Promise<void> => {
           if (!job.run) return;
-          const keys = toolResourceKeys(job.tc.function.name, job.args, job.index);
+          const keys = toolResourceKeys(job.tc.function.name, job.args, job.index, sessionId);
           const previous = keys
             .map(key => resourceChains.get(key))
             .filter((promise): promise is Promise<void> => Boolean(promise));
@@ -2260,7 +2459,7 @@ export function ChatPage() {
 
           await Promise.all(previous);
           try {
-            job.result = await executeToolCall(job.tc.function.name, job.args);
+            job.result = await executeToolCall(job.tc.function.name, job.args, sessionId);
           } catch (err) {
             job.result = {
               success: false,
@@ -2271,7 +2470,7 @@ export function ChatPage() {
           }
         };
         await Promise.all(jobs.map(runJob));
-        if (lastExplicitWork) setCurrentWork(lastExplicitWork);
+        if (lastExplicitWork) setCurrentWork(lastExplicitWork, sessionId);
 
         for (const job of jobs) {
           const result = job.result;
@@ -2403,8 +2602,8 @@ export function ChatPage() {
       } else {
         // v3.6.4：带图请求收到 400，几乎都是「模型不吃图片」——直说，别丢一串原始报错
         const rawError = (error as Error).message;
-        const errorText = hasImages && /400/.test(rawError)
-          ? '这个模型不接受图片输入'
+        const errorText = (hasImages || hasVideos) && /400/.test(rawError)
+          ? (hasVideos && !hasImages ? '这个模型（或这条通道）不接受视频输入' : '这个模型不接受图片输入')
           : rawError;
         const errMsg: ChatMessage = {
           id: streamTargetId,
@@ -2424,9 +2623,9 @@ export function ChatPage() {
       // v5.6.0：流式期间走 'ui-only' 不落库，这里统一写一次定稿
       const finalSession = sessionsRef.current.find(s => s.id === sessionId);
       if (finalSession) saveSessionDb(finalSession).catch(() => {});
-      setIsLoading(false);
-      abortRef.current = null;
-      if (getActiveChatStream()?.sessionId === sessionId) setActiveChatStream(null);
+      setIsLoading(false, sessionId);
+      abortRefs.current.delete(sessionId);
+      setActiveChatStream(null, sessionId);
       streamingOwnRef.current = false;
       // === 修复 3：发送后清除预备状态（按钮状态结束）===
       setPickerSelectedIds(new Set());
@@ -2673,6 +2872,7 @@ export function ChatPage() {
         onForkSession={handleForkSession}
         onNewChat={handleNewChat}
         onCloseSidebar={handleCloseSidebar}
+        runningSessionIds={runSessionIds}
       />
 
       {sidebarOpen && (
@@ -2942,6 +3142,8 @@ export function ChatPage() {
           pendingFiles={pendingFiles}
           onPickFiles={handlePickFiles}
           onRemovePendingFile={handleRemovePendingFile}
+          pendingVideos={pendingVideos}
+          onRemovePendingVideo={handleRemovePendingVideo}
         />
       </main>
 

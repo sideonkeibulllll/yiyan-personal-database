@@ -16,7 +16,7 @@ import { Filesystem, Directory } from './filesystemAdapter';
 import { Encoding } from '@capacitor/filesystem';
 import { migrateVersionKeys, purgeFileAssets, migrateFileAssets, snapshotVersion } from './fileAssets';
 import { emitWorkFileWritten } from './workEvents';
-import { clearCurrentWork, getCurrentWork, setCurrentWork } from './workContext';
+import { clearWorkInContexts, renameWorkInContexts } from './workContext';
 import { forgetWorkIdByWork } from './workIds';
 import { forgetWorkRecent } from './workRecent';
 import { WORK_GUIDE_MD, WORK_MEMORY_STUB, workReadmeStub } from '@/utils/workAiBridge';
@@ -1001,7 +1001,9 @@ export async function seedNotesAfterWrite(rawName: string, beforePaths: string[]
   }
   // 改名是结构变化：作品名（缓存键）整体换了，两个名字都要失效
   invalidateWorksCache(from, to);
-  if (getCurrentWork() === from) setCurrentWork(to);
+  // v6.3.0：当前作品是「每个对话各存一份」，改名要把所有会话里的旧名一起换掉，
+  // 否则别的对话会指向一个已经不存在的作品
+  renameWorkInContexts(from, to);
   return to;
 }
 
@@ -1063,7 +1065,7 @@ export async function deleteWork(rawName: string): Promise<void> {
     /* ignore */
   }
   // 上面那条 rmdir / deleteFile 是目录级删除，不经过 deleteWorkFile，必须自己补失效
-  if (getCurrentWork() === name) clearCurrentWork();
+  clearWorkInContexts(name);
   invalidateWorksCache(name);
 }
 

@@ -417,6 +417,13 @@
   font-size: var(--text-md);
 }
 
+/* v6.3.0：备注面板铺满可用高度 —— 写长备注时别让人在 5 行的小框里挤 */
+.te-textarea-note {
+  min-height: min(46dvh, 420px);
+  max-height: 62dvh;
+  overflow-y: auto;
+}
+
 /* 快捷时间 */
 .te-presets {
   display: flex;

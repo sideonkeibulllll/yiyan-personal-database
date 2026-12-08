@@ -35,7 +35,7 @@ import {
   seedWorkNotes, shouldSeedNotes, seedNotesAfterWrite,
 } from './workLibrary';
 import { applyEdit, describeEditFailure } from './workPatch';
-import { getCurrentWork, setCurrentWork, clearCurrentWork } from './workContext';
+import { getCurrentWork, setCurrentWork, renameWorkInContexts, clearWorkInContexts } from './workContext';
 import { parseCoverMeta } from '@/utils/workCover';
 import { includesWholeWord, isAsciiWordQuery } from '@/utils/workSearch';
 import { auditWorkAssets, describeAssetAudit } from '@/utils/workAssetAudit';
@@ -1360,20 +1360,27 @@ function resolveWebSearchOptions(): {
   };
 }
 
-/** 执行工具调用 */
+/**
+ * 执行工具调用。
+ *
+ * @param sessionId v6.3.0：调用方所在对话。当前作品是「每个对话各一份」，
+ *   后台 loop 可能在用户切到别的对话之后还在跑，所以必须显式带上会话 id，
+ *   不能依赖模块级的「当前绑定」——那会被切会话改写，导致写错会话的工作区。
+ */
 export async function executeToolCall(
   toolName: string,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  sessionId?: string
 ): Promise<ToolResult> {
   try {
-    // 当前作品：请求里带了 work 就更新它；没带就用上一次的作品补上
+    // 当前作品：请求里带了 work 就更新它；没带就用「本对话」上一次的作品补上
     const workParam = WORK_PARAM_BY_TOOL[toolName];
     if (workParam) {
       const explicit = typeof args[workParam] === 'string' ? String(args[workParam]).trim() : '';
       if (explicit) {
-        setCurrentWork(explicit);
+        setCurrentWork(explicit, sessionId);
       } else {
-        const current = getCurrentWork();
+        const current = getCurrentWork(sessionId);
         if (!current) {
           return {
             success: false,
@@ -2778,7 +2785,7 @@ export async function executeToolCall(
         const content = typeof args.entry_content === 'string' ? args.entry_content : '';
         const entry = entryNameFor(name);
         const saved = await createWork(name, entry, content);
-        setCurrentWork(saved);
+        setCurrentWork(saved, sessionId);
         // 与 createWork 内部同一条判据（shouldSeedNotes）：只有作品一出生就「有结构」才会真种笔记。
         // 单页 index.html 不种，所以这里也不能无条件给 guide 指针 —— 指一个不存在的文件会让 AI 去找。
         const seeded = shouldSeedNotes([], [entry]);
@@ -2797,14 +2804,14 @@ export async function executeToolCall(
         const newName = typeof args.new_name === 'string' ? args.new_name.trim() : '';
         if (!name || !newName) return { success: false, error: 'name / new_name 必填' };
         const saved = await renameWork(name, newName);
-        if (getCurrentWork() === name) setCurrentWork(saved);
+        // 改名后的「当前作品」维护在 renameWork 内部（所有会话一起换），这里不用再动
         return { success: true, data: { name: saved, message: `已改名为「${saved}」` } };
       }
       case 'delete_work': {
         const name = typeof args.name === 'string' ? args.name.trim() : '';
         if (!name) return { success: false, error: 'name 必填' };
         await deleteWork(name);
-        if (getCurrentWork() === name) clearCurrentWork();
+        clearWorkInContexts(name);
         return { success: true, data: { name, message: `已删除作品「${name}」` } };
       }
       case 'list_files': {

@@ -8,6 +8,7 @@ import type {
   NotifySettings,
   PresenceSettings,
   Settings,
+  SiteApiSettings,
   ThemeSettings,
   WidgetSettings,
   WidgetStyle,
@@ -52,6 +53,8 @@ interface SettingsStore {
   updateCloudConfig: (config: Partial<CloudConfig>) => void;
   /** 在线状态（v6.1.0：往自建状态页推「我在干什么」） */
   updatePresenceConfig: (config: Partial<PresenceSettings>) => void;
+  /** 网站接口（v6.3.0：网页 → 手机通知） */
+  updateSiteApiConfig: (config: Partial<SiteApiSettings>) => void;
   resetSettings: () => void;
 }
 
@@ -186,8 +189,26 @@ function sanitizePresence(raw: Partial<PresenceSettings> | undefined): PresenceS
   };
 }
 
-function normalizeSettings(raw: Partial<Settings>): Settings {
-  const rawAi: Partial<Settings['ai']> = raw.ai || {};
+/**
+ * 网站接口兜底（v6.3.0）
+ *
+ * 端口只认 1024–65535（越界退回默认）；token 去空白、限 64 字
+ * （够 16 字节随机串，又不至于被粘进一整段配置）。
+ * `enabled` 必须严格为 true —— 老配置没有这个块时默认全关。
+ */
+function sanitizeSiteApi(raw: Partial<SiteApiSettings> | undefined): SiteApiSettings {
+  const r = raw || {};
+  const port = Number(r.port);
+  return {
+    enabled: r.enabled === true,
+    port: Number.isFinite(port) && port >= 1024 && port <= 65535
+      ? Math.floor(port)
+      : DEFAULT_SETTINGS.siteApi.port,
+    token: typeof r.token === 'string' ? r.token.trim().slice(0, 64) : '',
+  };
+}
+
+function normalizeSettings(raw: Partial<Settings>): Settings {  const rawAi: Partial<Settings['ai']> = raw.ai || {};
   const merged: Settings = {
     ...DEFAULT_SETTINGS,
     ...raw,
@@ -213,6 +234,8 @@ function normalizeSettings(raw: Partial<Settings>): Settings {
     theme: sanitizeTheme(raw.theme),
     // 在线状态：老配置没有 presence → 默认全关（升级后不会偷偷开始上报）
     presence: sanitizePresence(raw.presence),
+    // 网站接口：老配置没有 siteApi → 默认关、不监听
+    siteApi: sanitizeSiteApi(raw.siteApi),
   };
   merged.ai = migrateAIConfig(merged.ai);
   // v3.4.0: Soul 事实库清洗（只过滤无效项；绝不因缺省清空——坏数据逐项剔除）
@@ -398,6 +421,16 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
       ...get().settings,
       // 走 sanitize：防止 UI 传入超长设备名 / 空白密钥 / 非法地址
       presence: sanitizePresence({ ...get().settings.presence, ...config }),
+    };
+    saveToLocalStorage(settings);
+    saveToDatabase(settings);
+    set({ settings });
+  },
+
+  updateSiteApiConfig: (config) => {
+    const settings = {
+      ...get().settings,
+      siteApi: sanitizeSiteApi({ ...get().settings.siteApi, ...config }),
     };
     saveToLocalStorage(settings);
     saveToDatabase(settings);

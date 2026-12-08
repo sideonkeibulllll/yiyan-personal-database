@@ -512,6 +512,67 @@ async function compressImage(
   };
 }
 
+/**
+ * 预算内的「性价比压缩」（v6.3.0）
+ *
+ * 目标不是「压到某个尺寸」，而是「在 targetBytes 以内尽量好看」。所以顺序是：
+ * 1. 先用原始分辨率、质量 0.95 试一次；
+ * 2. 不行就只降质量（0.9 / 0.88），分辨率不动；
+ * 3. 还不行才逐级缩长边（3584 → 3072 → 2560），每级配一个不丢脸的质量。
+ *
+ * 手机上一次 JPEG 编码约 200–400ms，通常第一次或第二次就命中，不会有感知。
+ * 最坏情况（一张 50MB 的 8000px 长图）也只会走完 5 档，结果仍在 2048+ 量级，
+ * 远好于以前直接砍成 1600。
+ */
+async function compressImageToBudget(
+  image: SelectedImage,
+  targetBytes: number,
+  maxEdge = 4096,
+): Promise<SelectedImage> {
+  let img: HTMLImageElement;
+  try {
+    img = await loadImage(`data:${image.mimeType};base64,${image.base64}`);
+  } catch {
+    // 解不开（畸形文件/超大内存）→ 原样落盘，让用户至少还拿得到文件
+    return image;
+  }
+  const w0 = img.naturalWidth || img.width;
+  const h0 = img.naturalHeight || img.height;
+  if (!w0 || !h0) return image;
+
+  const plan = [
+    { edge: maxEdge, q: 0.95 },
+    { edge: maxEdge, q: 0.9 },
+    { edge: Math.min(maxEdge, 3584), q: 0.88 },
+    { edge: Math.min(maxEdge, 3072), q: 0.86 },
+    { edge: Math.min(maxEdge, 2560), q: 0.84 },
+  ];
+
+  let last: SelectedImage = image;
+  for (const step of plan) {
+    const scale = Math.min(1, step.edge / Math.max(w0, h0));
+    const w = Math.max(1, Math.round(w0 * scale));
+    const h = Math.max(1, Math.round(h0 * scale));
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return last;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, 0, 0, w, h);
+      const outDataUrl = canvas.toDataURL('image/jpeg', step.q);
+      const base64 = outDataUrl.substring(outDataUrl.indexOf(',') + 1);
+      if (!base64) return last;
+      last = { base64, mimeType: 'image/jpeg' };
+      if (Math.floor(base64.length * 0.75) <= targetBytes) return last;
+    } catch {
+      return last;
+    }
+  }
+  return last;
+}
+
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -519,6 +580,37 @@ function loadImage(src: string): Promise<HTMLImageElement> {
     img.onerror = reject;
     img.src = src;
   });
+}
+
+/**
+ * 从 base64 头部嗅出真实图片类型（v6.3.0）。
+ *
+ * 为什么不看扩展名：聊天图有三种来源（相册 JPEG、截图 PNG、粘贴的 WebP），
+ * 以前一律写 `_orig.jpg` + `data:image/jpeg`，PNG 被声明成 JPEG 时：
+ * - 浏览器多半靠内容嗅探还能显示；
+ * - 但「保存到设备」会存出一个后缀与内容不符的文件；
+ * - 发给模型时 data URL 的 MIME 也会骗人。
+ * 只读前 16 个字符就够判断，成本可忽略。
+ */
+export function mimeOfBase64(base64: string): string {
+  const head = base64.slice(0, 16);
+  if (head.startsWith('/9j/')) return 'image/jpeg';
+  if (head.startsWith('iVBOR')) return 'image/png';
+  if (head.startsWith('R0lGOD')) return 'image/gif';
+  if (head.startsWith('UklGR')) return 'image/webp';
+  if (head.startsWith('Qk0')) return 'image/bmp';
+  if (head.startsWith('AAAA')) return 'image/avif';
+  return 'image/jpeg';
+}
+
+/** MIME → 落盘扩展名 */
+export function extOfMime(mime: string): string {
+  if (mime === 'image/png') return 'png';
+  if (mime === 'image/webp') return 'webp';
+  if (mime === 'image/gif') return 'gif';
+  if (mime === 'image/bmp') return 'bmp';
+  if (mime === 'image/avif') return 'avif';
+  return 'jpg';
 }
 
 // ==================== 存储 ====================
@@ -580,7 +672,11 @@ export async function readImageAsSrc(path: string): Promise<string> {
       path,
       directory: Directory.Data,
     });
-    return `data:image/jpeg;base64,${data}`;
+    const base64 = String(data ?? '');
+    if (!base64) return '';
+    // v6.3.0：按内容嗅探 MIME —— 原图现在可能是 png/webp（不再强制转 jpg），
+    // 写死 image/jpeg 会让「保存到设备」存出后缀与内容不符的文件。
+    return `data:${mimeOfBase64(base64)};base64,${base64}`;
   } catch (err) {
     console.warn('[attachment] readImageAsSrc failed:', path, err);
     return '';
@@ -644,12 +740,27 @@ export async function deleteEntriesWithFiles(entryIds: string[]): Promise<void> 
  * ============================================================ */
 
 const CHAT_IMAGE_DIR = 'chat-images';
-/** 聊天原图压缩：比条目附件略小（1600 足够看细节，省磁盘） */
-const CHAT_ORIG_COMPRESS: CompressOptions = { maxSize: 1600, quality: 0.85 };
-/** 发给模型的中图：长边 1024（DeepSeek 单图折算 ≤384 tokens，尺寸再大也无收益） */
-const MODEL_IMAGE_COMPRESS: CompressOptions = { maxSize: 1024, quality: 0.82 };
-/** base64 字符数上限（≈ 480KB 二进制）；未超限的原图直接发，省一次重编码 */
-const MODEL_BASE64_LIMIT = 650_000;
+/**
+ * 原图直存上限（v6.3.0）。
+ *
+ * 以前的策略是「一律重编码成长边 1600 / 质量 0.85」——手机截图 1080×2400
+ * 被砍成 720×1600，聊天记录里的字直接糊成一片；一张 654KB 的原图
+ * 落到 App 里只剩 12KB，用户拿回来当然认不出。
+ *
+ * 现在的规矩：**小于 10MB 的图一个字节都不动**。超过的才「按性价比压」——
+ * 先保分辨率、让 JPEG 质量逐级让步，最后才缩尺寸，目标是 ≤6MB 且肉眼无损。
+ */
+const CHAT_IMAGE_KEEP_BYTES = 10 * 1024 * 1024;
+/** 超过直存上限时的压缩目标 */
+const CHAT_IMAGE_TARGET_BYTES = 6 * 1024 * 1024;
+/** 压缩时允许保留的最大长边（再大就没意义了，手机屏也放不下） */
+const CHAT_IMAGE_KEEP_EDGE = 4096;
+/** 缩略图：消息列表里显示。400 太小，长截图缩完看不清，720 刚好 */
+const CHAT_THUMB_COMPRESS: CompressOptions = { maxSize: 720, quality: 0.8 };
+/** 发给模型的中图：长边 1568（多数视觉模型的有效输入上限附近，再大只烧 token） */
+const MODEL_IMAGE_COMPRESS: CompressOptions = { maxSize: 1568, quality: 0.85 };
+/** base64 字符数上限（≈675KB 二进制）；未超限的原图直接发，省一次重编码 */
+const MODEL_BASE64_LIMIT = 900_000;
 
 /** 已落盘的聊天图片引用（写进 ChatMessage.images） */
 export interface ChatImageRef {
@@ -660,6 +771,9 @@ export interface ChatImageRef {
 
 /**
  * 保存一张聊天图片（原图 + 缩略图，双份落盘）
+ *
+ * v6.3.0：原图不再无条件重编码。≤10MB 原样落盘（后缀按真实 MIME），
+ * 超了才「先保分辨率、再降质量、最后缩尺寸」地压到 6MB 以内。
  */
 export async function saveChatImage(
   sessionId: string,
@@ -667,13 +781,25 @@ export async function saveChatImage(
 ): Promise<ChatImageRef> {
   const fileName = genFileName();
   const dir = `${CHAT_IMAGE_DIR}/${sessionId}`;
-  const origPath = `${dir}/${fileName}_orig.jpg`;
+
+  const srcMime = image.mimeType && image.mimeType.startsWith('image/')
+    ? image.mimeType
+    : mimeOfBase64(image.base64);
+  const srcBytes = Math.floor(image.base64.length * 0.75);
+  const orig: SelectedImage = srcBytes <= CHAT_IMAGE_KEEP_BYTES
+    ? { base64: image.base64, mimeType: srcMime }
+    : await compressImageToBudget(image, CHAT_IMAGE_TARGET_BYTES, CHAT_IMAGE_KEEP_EDGE);
+
+  const origFile = `${fileName}_orig.${extOfMime(orig.mimeType)}`;
+  const origPath = `${dir}/${origFile}`;
   const thumbPath = `${dir}/${fileName}_thumb.jpg`;
 
-  const [orig, thumb] = await Promise.all([
-    compressImage(image, CHAT_ORIG_COMPRESS),
-    compressImage(image, THUMB_COMPRESS),
-  ]);
+  let thumb: SelectedImage;
+  try {
+    thumb = await compressImage({ base64: orig.base64, mimeType: orig.mimeType }, CHAT_THUMB_COMPRESS);
+  } catch {
+    thumb = orig;
+  }
 
   await Filesystem.writeFile({
     path: origPath,
@@ -690,14 +816,14 @@ export async function saveChatImage(
 
   // v4.2.6：顺手镜像一份到公共 Documents（MT / 文件管理器里能直接找到）。
   // 不 await——私有目录那份才是功能依赖，公共目录只是出口，失败也不能拖慢发消息。
-  void mirrorChatImageToDocuments(`${fileName}_orig.jpg`, orig.base64);
+  void mirrorChatImageToDocuments(origFile, orig.base64);
 
   return { path: origPath, thumbPath, mimeType: orig.mimeType };
 }
 
 /**
  * 读取聊天原图并转成「可直接喂给模型」的 base64。
- * 原图已足够小（≤约 480KB）时原样返回，否则压到长边 1024 再返回。
+ * 体积不大时原样返回；否则压到长边 1568 再返回。
  * @returns null 表示文件缺失/读取失败（调用方降级为纯文本）
  */
 export async function readChatImageForModel(path: string): Promise<SelectedImage | null> {
@@ -705,15 +831,93 @@ export async function readChatImageForModel(path: string): Promise<SelectedImage
     const { data } = await Filesystem.readFile({ path, directory: Directory.Data });
     const base64 = typeof data === 'string' ? data : '';
     if (!base64) return null;
+    const mimeType = mimeOfBase64(base64);
     if (base64.length <= MODEL_BASE64_LIMIT) {
-      return { base64, mimeType: 'image/jpeg' };
+      return { base64, mimeType };
     }
-    return await compressImage(
-      { base64, mimeType: 'image/jpeg' },
-      MODEL_IMAGE_COMPRESS
-    );
+    return await compressImage({ base64, mimeType }, MODEL_IMAGE_COMPRESS);
   } catch (err) {
     console.warn('[attachment] readChatImageForModel failed:', path, err);
+    return null;
+  }
+}
+
+/**
+ * 抽出视频首帧当海报（v6.3.0）
+ *
+ * 两个用途：
+ * - 消息里显示一张能看的封面（否则只有文件名）；
+ * - 视频超过内联上限时，用它顶替「给模型看整段视频」——
+ *   模型至少知道画面里是什么，而完整文件仍然躺在 chat-files 里可被 copy_file。
+ *
+ * 取 10% 处而不是第 0 秒：很多视频开头是黑场/台标，抽出来是纯黑。
+ */
+export async function extractVideoPoster(file: Blob, maxEdge = 1280, quality = 0.85): Promise<string | null> {
+  if (typeof document === 'undefined') return null;
+  const url = URL.createObjectURL(file);
+  const video = document.createElement('video');
+  video.preload = 'metadata';
+  video.muted = true;
+  video.playsInline = true;
+  video.crossOrigin = 'anonymous';
+  video.src = url;
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(() => reject(new Error('视频元数据超时')), 8000);
+      video.onloadedmetadata = () => { window.clearTimeout(timer); resolve(); };
+      video.onerror = () => { window.clearTimeout(timer); reject(new Error('视频无法解码')); };
+    });
+
+    const duration = Number.isFinite(video.duration) ? video.duration : 0;
+    const target = duration > 0 ? Math.min(duration * 0.1, 2) : 0;
+    await new Promise<void>(resolve => {
+      const timer = window.setTimeout(resolve, 2500); // 部分容器不触发 seeked
+      video.onseeked = () => { window.clearTimeout(timer); resolve(); };
+      video.onerror = () => { window.clearTimeout(timer); resolve(); };
+      try {
+        video.currentTime = target;
+      } catch {
+        window.clearTimeout(timer);
+        resolve();
+      }
+    });
+
+    const w0 = video.videoWidth;
+    const h0 = video.videoHeight;
+    if (!w0 || !h0) return null;
+    const scale = Math.min(1, maxEdge / Math.max(w0, h0));
+    const w = Math.max(1, Math.round(w0 * scale));
+    const h = Math.max(1, Math.round(h0 * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(video, 0, 0, w, h);
+    return canvas.toDataURL('image/jpeg', quality);
+  } catch (err) {
+    console.warn('[attachment] 抽视频首帧失败:', err);
+    return null;
+  } finally {
+    video.removeAttribute('src');
+    try { video.load(); } catch { /* ignore */ }
+    URL.revokeObjectURL(url);
+  }
+}
+
+/** 把视频海报存进 chat-images（路径进消息，base64 不进） */
+export async function saveChatVideoPoster(sessionId: string, dataUrl: string): Promise<string | null> {
+  const comma = dataUrl.indexOf(',');
+  if (comma < 0) return null;
+  const base64 = dataUrl.slice(comma + 1);
+  if (!base64) return null;
+  const path = `${CHAT_IMAGE_DIR}/${sessionId}/${genFileName()}_poster.jpg`;
+  try {
+    await Filesystem.writeFile({ path, data: base64, directory: Directory.Data, recursive: true });
+    return path;
+  } catch (err) {
+    console.warn('[attachment] 存视频海报失败:', err);
     return null;
   }
 }

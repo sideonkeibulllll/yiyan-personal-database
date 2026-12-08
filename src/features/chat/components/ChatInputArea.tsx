@@ -12,7 +12,7 @@ import type { ClipboardEvent, RefObject } from 'react';
 import { IconUpload, IconBrain, IconTool, IconClose, IconSendAlt, IconCheck, IconUndo, IconRedo, IconImage, IconCamera, IconClipboard, IconFile, IconPlus } from '@/components/icons';
 import { PromptPickerPanel } from './PromptPickerPanel';
 import type { McpGroupConfig } from '@/types';
-import type { PendingChatImage, PendingChatFile, ThinkingEffort } from '../chatTypes';
+import type { PendingChatImage, PendingChatFile, PendingChatVideo, ThinkingEffort } from '../chatTypes';
 
 /** 字节数转可读文案（文件胶囊用） */
 function formatBytes(size: number): string {
@@ -80,6 +80,10 @@ interface ChatInputAreaProps {
   pendingFiles: PendingChatFile[];
   onPickFiles: () => void;
   onRemovePendingFile: (id: string) => void;
+
+  /* === 视频输入（v6.3.0） === */
+  pendingVideos: PendingChatVideo[];
+  onRemovePendingVideo: (id: string) => void;
 }
 
 export function ChatInputArea({
@@ -126,6 +130,8 @@ export function ChatInputArea({
   pendingFiles,
   onPickFiles,
   onRemovePendingFile,
+  pendingVideos,
+  onRemovePendingVideo,
 }: ChatInputAreaProps) {
   /** 「+」面板开合（纯展示态） */
   const [plusOpen, setPlusOpen] = useState(false);
@@ -153,7 +159,7 @@ export function ChatInputArea({
     }
   };
 
-  const canSend = input.trim().length > 0 || pendingImages.length > 0 || pendingFiles.length > 0 || attachedPrompts.length > 0;
+  const canSend = input.trim().length > 0 || pendingImages.length > 0 || pendingVideos.length > 0 || pendingFiles.length > 0 || attachedPrompts.length > 0;
   /** 面板里的行都先关面板再动作，避免面板挡住刚打开的选择器 */
   const runFromSheet = (fn: () => void) => () => {
     setPlusOpen(false);
@@ -234,6 +240,35 @@ export function ChatInputArea({
             </div>
           ))}
           <span className="chat5-attach-hint">{pendingImages.length} 张随消息发送</span>
+        </div>
+      )}
+
+      {/* 待发送视频（v6.3.0）：有首帧就显示首帧，没有就一个播放器图标 */}
+      {pendingVideos.length > 0 && (
+        <div className="chat5-attach">
+          {pendingVideos.map(v => (
+            <div className="chat-pending-video" key={v.id}>
+              {v.poster
+                ? <img src={v.poster} alt={v.name} />
+                : <span className="pending-video-glyph" aria-hidden="true">▶</span>}
+              <span className="pending-video-meta">
+                {v.name}
+                <i>{formatBytes(v.size)}</i>
+              </span>
+              <button
+                type="button"
+                className="pending-image-remove"
+                onClick={() => onRemovePendingVideo(v.id)}
+                aria-label={`移除 ${v.name}`}
+                title="移除"
+              >
+                <IconClose size={9} />
+              </button>
+            </div>
+          ))}
+          <span className="chat5-attach-hint">
+            {pendingVideos.length} 段视频随消息发送
+          </span>
         </div>
       )}
 

@@ -437,21 +437,44 @@ export async function startLocalServer(preferPort: number): Promise<number> {
     throw new Error('Web 平台不支持启动本地服务器');
   }
 
-  // 原生平台：启动 capacitor-http-server 插件
-  const { startHttpServer, isHttpServerSupported } = await import('./capacitorHttpServer');
-  if (!(await isHttpServerSupported())) {
-    throw new Error('插件未安装：@cantoo/capacitor-http-server');
+  // v6.3.0：服务实例是共享的（网站接口也要监听），这里只注册自己的路由
+  const { registerLocalRoute, ensureLocalServer } = await import('./localServer');
+  if (!syncRouteOff) {
+    syncRouteOff = registerLocalRoute(handleSyncRoute);
   }
 
-  const result = await startHttpServer(
-    preferPort || 0, // 0 = 系统自动分配端口
-    (event) => handleNativeRequest(event),
-    (err) => {
-      console.error('[syncService] 服务器错误:', err);
-    },
-  );
+  return await ensureLocalServer(preferPort, {
+    title: '记忆库接收服务运行中',
+    text: '正在等待其他设备发送数据',
+    channelId: 'yiyan-sync-service',
+    channelName: '记忆库数据互通',
+  });
+}
 
-  return result.port;
+/** 数据互通占用的路由（关闭服务时注销） */
+let syncRouteOff: (() => void) | null = null;
+
+/** 本机服务里属于「数据互通」的路径 */
+function isSyncRoute(event: { path?: string; method?: string }): boolean {
+  const path = String(event.path || '');
+  if (path === '/handshake') return true;
+  if (path === '/receive') return true;
+  if (path === '/attachment/list') return true;
+  if (/^\/attachment\/orig\//.test(path)) return true;
+  return false;
+}
+
+/**
+ * 路由分发适配层（v6.3.0）。
+ *
+ * 不再自己 start 服务：localServer 会把请求依次丢给已注册的路由，
+ * 这条只认领「数据互通」那几个路径，认领了才调原来的 handleNativeRequest
+ * （它内部照旧自己回复；末尾的 404 分支永远不会被走到）。
+ */
+async function handleSyncRoute(event: any): Promise<boolean> {
+  if (!isSyncRoute(event)) return false;
+  await handleNativeRequest(event);
+  return true;
 }
 
 /**
@@ -602,10 +625,11 @@ export async function stopLocalServer(): Promise<void> {
   const platform = Capacitor.getPlatform();
   if (platform === 'web') return;
 
-  // 原生平台：停止插件服务
-  const { stopHttpServer, isHttpServerSupported } = await import('./capacitorHttpServer');
-  if (!(await isHttpServerSupported())) return;
-  await stopHttpServer();
+  // v6.3.0：只注销自己的路由；没有别的消费者时才真的停服务
+  const { shutdownLocalServerIfIdle } = await import('./localServer');
+  syncRouteOff?.();
+  syncRouteOff = null;
+  await shutdownLocalServerIfIdle();
 }
 
 /** ============================================================

@@ -680,13 +680,13 @@ export function TodoEditPage() {
               {openSheet === 'note' && (
                 <>
                   <textarea
-                    className="te-textarea"
+                    className="te-textarea te-textarea-note"
                     value={note}
                     onChange={e => setNote(e.target.value)}
                     placeholder="这件事的来龙去脉…"
                     rows={5}
                   />
-                  <p className="te-sheet-note">备注会跟在标题下面，显示在清单里</p>
+                  <p className="te-sheet-note">备注会跟在标题下面，显示在清单里（写多长都完整显示，不再折成两行）</p>
                 </>
               )}
 

@@ -20,6 +20,15 @@ interface ImageViewerProps {
   startIndex?: number;
   /** 关闭回调 */
   onClose: () => void;
+  /**
+   * 保存前按需取「真·原图」（v6.3.0）。
+   *
+   * 打开大图时为了不等，先用缩略图顶上，原图在后台异步读。
+   * 以前点保存直接把 `images[index]` 写下去 —— 手快一点就会把 400px 的
+   * 缩略图存成「原图」，用户看到的是一张纯糊的图（654KB 进、12KB 出）。
+   * 有这条钩子后，保存动作会先确保拿到原图再落盘。
+   */
+  resolveSaveSource?: (index: number) => Promise<string | null>;
 }
 
 /**
@@ -41,7 +50,7 @@ const MAX_SCALE = 4;
 /** 松手后仍小于此值就自动还原（避免「缩了一点点」卡在中间态） */
 const SNAP_BACK_SCALE = 1.15;
 
-export function ImageViewer({ images, startIndex = 0, onClose }: ImageViewerProps) {
+export function ImageViewer({ images, startIndex = 0, onClose, resolveSaveSource }: ImageViewerProps) {
   const [index, setIndex] = useState(startIndex);
   const [scale, setScale] = useState(1);
   /** 未放大时：拖动产生的横向位移（用于切换图片） */
@@ -89,12 +98,22 @@ export function ImageViewer({ images, startIndex = 0, onClose }: ImageViewerProp
     const src = images[index];
     if (!src) return;
     setSaving(true);
-    setSaveHint('');
-    const result = await saveImageToDevice(src, 'yiyan');
+    setSaveHint('正在取原图…');
+    // v6.3.0：先确保拿到原图。拿不到才退回当前屏上这张（缩略图）。
+    let best = src;
+    if (resolveSaveSource) {
+      try {
+        const full = await resolveSaveSource(index);
+        if (full) best = full;
+      } catch {
+        /* 取原图失败就用现有的，至少不丢操作 */
+      }
+    }
+    const result = await saveImageToDevice(best, 'yiyan');
     setSaving(false);
     setSaveHint(result.ok ? `已保存 → ${result.where ?? ''}` : (result.error || '保存失败'));
     window.setTimeout(() => setSaveHint(''), 4000);
-  }, [images, index, saving]);
+  }, [images, index, saving, resolveSaveSource]);
 
   /**
    * 把平移量限制在「图片放大后超出容器的范围」内，

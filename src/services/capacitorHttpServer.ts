@@ -119,6 +119,8 @@ export async function startHttpServer(
   port?: number,
   onRequest?: (event: HttpRequestEvent) => void,
   onError?: (event: ServerErrorEvent) => void,
+  /** v6.3.0：前台服务通知文案（网站接口会把它改成「网站接口已开启」） */
+  androidNotify?: { title: string; text: string; channelId?: string; channelName?: string },
 ): Promise<StartResult> {
   const plugin = await getPlugin();
   if (!plugin) {
@@ -142,10 +144,10 @@ export async function startHttpServer(
     maxBodyBytes: 100 * 1024 * 1024, // 100 MB 上限
     fileBodyThresholdBytes: 2 * 1024 * 1024, // 2 MB 以上走文件
     android: {
-      notificationTitle: '记忆库接收服务运行中',
-      notificationText: '正在等待其他设备发送数据',
-      channelId: 'yiyan-sync-service',
-      channelName: '记忆库数据互通',
+      notificationTitle: androidNotify?.title ?? '记忆库接收服务运行中',
+      notificationText: androidNotify?.text ?? '正在等待其他设备发送数据',
+      channelId: androidNotify?.channelId ?? 'yiyan-sync-service',
+      channelName: androidNotify?.channelName ?? '记忆库数据互通',
     },
   });
 

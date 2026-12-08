@@ -31,14 +31,13 @@ const TABS = [
 ];
 
 /**
- * 落在这些元素上的横向手势，交还给它们自己处理。
+ * 横向手势的起点必须落在底栏上（v6.3.0）。
  *
- * 待办条目自己用 translateX 做「左滑完成 / 右滑删除」（阈值 10px），
- * 和这里切页的 8px 方向判定几乎同时触发 —— 不排除的话两边一起走，
- * 屏幕上是「条目滑一半、整页也滑一半」。排序模式下条目禁用了横滑，
- * 这时把切页手势还回来（拖拽把手是 touch-action:none，不会误触）。
+ * 以前整个 `.tab-shell` 都吃手势：设置页、待办页、作品墙，随便往左一划就换页。
+ * 结果是「页面永远滑不稳」——想滚列表时被切走，想选日期时被切走。
+ * 现在只保留底栏那一条的横滑（这是「底栏即导航」的语义），内容区彻底交还给内容。
  */
-const SWIPE_IGNORE = '.date-selector, .cards-stack, .todo-item:not(.sort-mode), .settings-nav, textarea, input, [data-no-swipe]';
+const SWIPE_START_SELECTOR = '.bottom-nav';
 
 export function TabShell() {
   const location = useLocation();
@@ -79,7 +78,8 @@ export function TabShell() {
   const onTouchStart = (e: React.TouchEvent) => {
     if (e.touches.length !== 1) return;
     const target = e.target as HTMLElement;
-    if (target.closest(SWIPE_IGNORE)) return;
+    // 只有从底栏开始的横滑才算「换页」；内容区的手势一律不接
+    if (!target.closest(SWIPE_START_SELECTOR)) return;
     startRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
   };
 

@@ -22,7 +22,7 @@ import { ImageViewer } from '@/components/ImageViewer';
 import { IconMessage, IconCheck, IconBrain, IconFile, IconChevronRight } from '@/components/icons';
 import { formatTime, splitChatFileBlocks, formatCharCount } from '../chatUtils';
 import { installChatSelectionGuard } from '../chatSelectionGuard';
-import type { ChatMessage, ChatImage } from '../chatTypes';
+import type { ChatMessage, ChatImage, ChatVideo } from '../chatTypes';
 
 interface ChatMessageListProps {
   messages: ChatMessage[];
@@ -252,9 +252,72 @@ function ChatImageGrid({ images }: { images: ChatImage[] }) {
           images={viewerImages}
           startIndex={viewerStart}
           onClose={() => setViewerStart(null)}
+          resolveSaveSource={async (i) => {
+            // v6.3.0：保存必须落「原图」。fulls 是后台异步补的，手快时还没到，
+            // 这里兜底现读一次，绝不让 400px 的缩略图冒充原图存出去。
+            const cached = fulls[i];
+            if (cached) return cached;
+            const img = images[i];
+            if (!img) return null;
+            const src = await readImageAsSrc(img.path);
+            return src || null;
+          }}
         />
       )}
     </>
+  );
+}
+
+/* === 消息内的视频卡片（v6.3.0）=== */
+/** 字节数转可读文案 */
+function fmtBytes(size: number): string {
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${(size / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/**
+ * 视频不内嵌播放器：聊天里塞 <video> 会让长对话变重，而且 Capacitor 的
+ * 私有目录路径不能直接给 <video src>。这里给「首帧 + 文件名 + 发送状态」，
+ * 想真看视频去文件与作品（视频副本就在 chat-files/ 里，可 copy_file）。
+ */
+function ChatVideoList({ videos }: { videos: ChatVideo[] }) {
+  const [posters, setPosters] = useState<Record<number, string>>({});
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const entries = await Promise.all(videos.map(async (v, i) => {
+        if (!v.posterPath) return [i, ''] as const;
+        const src = await readImageAsSrc(v.posterPath);
+        return [i, src] as const;
+      }));
+      if (cancelled) return;
+      const next: Record<number, string> = {};
+      for (const [i, src] of entries) if (src) next[i] = src;
+      setPosters(next);
+    })();
+    return () => { cancelled = true; };
+  }, [videos]);
+
+  return (
+    <div className="chat-msg-videos">
+      {videos.map((v, i) => (
+        <div className="chat-msg-video" key={`${v.path}-${i}`}>
+          <span className="chat-msg-video-thumb">
+            {posters[i]
+              ? <img src={posters[i]} alt={v.name} />
+              : <span className="chat-msg-video-glyph" aria-hidden="true">▶</span>}
+          </span>
+          <span className="chat-msg-video-main">
+            <span className="chat-msg-video-name">{v.name}</span>
+            <span className="chat-msg-video-sub">
+              {fmtBytes(v.size)} · {v.inlined ? '整段已发给模型' : '仅首帧发给模型'}
+            </span>
+          </span>
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -488,13 +551,18 @@ const ChatMessageItem = memo(function ChatMessageItem({
               <div key={`t${i}`} className="markdown-body" dangerouslySetInnerHTML={{ __html: renderMarkdown(seg.text) }} />
             ))}
           </div>
-        ) : (msg.content || !msg.images || msg.images.length === 0) ? (
+        ) : (msg.content || (!msg.images || msg.images.length === 0) && (!msg.videos || msg.videos.length === 0)) ? (
           <div className="message-content markdown-body" dangerouslySetInnerHTML={{ __html: html }} />
         ) : null}
 
         {/* 用户消息随附的图片（v3.5.3） */}
         {msg.role === 'user' && msg.images && msg.images.length > 0 && (
           <ChatImageGrid images={msg.images} />
+        )}
+
+        {/* 用户消息随附的视频（v6.3.0） */}
+        {msg.role === 'user' && msg.videos && msg.videos.length > 0 && (
+          <ChatVideoList videos={msg.videos} />
         )}
 
         {msg.isThinking && !msg.reasoningContent && (

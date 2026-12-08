@@ -130,6 +130,26 @@ function scheduleWheelWidgetSync(): void {
   })();
 }
 
+/**
+ * 网站接口（v6.3.0）：按设置恢复本机监听。
+ *
+ * 不依赖任何数据，所以不挂在 entriesReady 后面（那可能等好几秒，
+ * 期间网页打 127.0.0.1 是连不上的）。只让 1.2s 给首帧渲染让位。
+ * 开关没开时 startSiteApi 会立刻返回，代价约等于零。
+ */
+function scheduleSiteApiSync(): void {
+  setTimeout(() => {
+    void (async () => {
+      try {
+        const { syncSiteApiWithSettings } = await import('@/services/siteApiService');
+        await syncSiteApiWithSettings();
+      } catch (e) {
+        console.warn('网站接口启动失败:', e);
+      }
+    })();
+  }, 1_200);
+}
+
 /** 本地「今天」的日期键（YYYY-MM-DD，本地时区） */
 function todayKeyLocal(): string {
   const d = new Date();
@@ -296,6 +316,9 @@ export function App() {
         // 界面就绪 —— 立即放行
         setIsReady(true);
 
+        // v6.3.0：网站接口按设置恢复监听（不依赖数据，尽早开）
+        scheduleSiteApiSync();
+
         // 音乐渲染改为 AI 显式调用 render_music（见 chatBridge），不再监听 score.json 自动渲染
 
         // 重量数据与维护任务全部移出关键路径
@@ -355,6 +378,28 @@ export function App() {
     };
     document.addEventListener('visibilitychange', onVisible);
     return () => document.removeEventListener('visibilitychange', onVisible);
+  }, []);
+
+  // v6.3.0: 网站接口——设置一变就同步监听状态。
+  // 为什么不用面板自己管就够：云备份恢复、重置设置也会改这三个字段，
+  // 那两条路径不经过设置面板。这里做兜底，面板里的即时启停只是「快一步」。
+  // 只比对 enabled/port/token，避免任意 settings 写入都触发一次启停。
+  useEffect(() => {
+    let last = useSettingsStore.getState().settings.siteApi;
+    return useSettingsStore.subscribe(state => {
+      const next = state.settings.siteApi;
+      if (!next) return;
+      if (next.enabled === last.enabled && next.port === last.port && next.token === last.token) return;
+      last = next;
+      void (async () => {
+        try {
+          const { syncSiteApiWithSettings } = await import('@/services/siteApiService');
+          await syncSiteApiWithSettings();
+        } catch (e) {
+          console.warn('网站接口同步失败:', e);
+        }
+      })();
+    });
   }, []);
 
   // v2.12.0: 记忆来信——点击通知直达卡片浏览页。

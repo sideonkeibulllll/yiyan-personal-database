@@ -73,6 +73,9 @@ const AGENT_LITE_MODELS = new Set([
   'mimo-v2.6-pro',
   'minimax-m3',
   'qwen3.8-max',
+  // v6.3.0：Flash 与 Max 同族，配置表里通常在同一个 function 组。
+  // 万一不在，streamTraeChat 的 4001 自愈会退回 work_lite 再试一次。
+  'qwen3.8-flash',
 ])
 
 /** 按模型挑通道（未列出的模型保守走 work_lite） */
@@ -119,6 +122,11 @@ const TRAE_MODEL_IDS: Record<string, string> = {
   'MiMo-V2.6-Pro': 'mimo-v2.6-pro',
   'MiniMax-M3': 'minimax-m3',
   'Qwen3.8-Max': 'qwen3.8-max',
+  // v6.3.0：Flash 一直漏映射，UI 的大写名被原样透传 → 服务端大小写敏感 → 4001。
+  // 「其他如 GLM、Qwen3.8-Max 都正常」正在于它们在这张表里。
+  'Qwen3.8-Flash': 'qwen3.8-flash',
+  'Qwen3.7-Plus': 'qwen3.7-plus',
+  'Kimi-K2.8-Preview': 'kimi-k2.8-preview',
 }
 
 /** 把 UI 模型名转成 SOLO 服务端的真实 id（未命中则原样返回）。 */
@@ -724,39 +732,64 @@ export async function streamTraeChat(options: TraeChatOptions): Promise<{ finish
     rotated = true
   }
 
-  // 通道由 transformToSOLO 按模型决定（agent_lite 优先，见 channelForModel）
-  const payload = transformToSOLO({ ...body, model })
   const url = `${TRAE_AGENT_HOST}${TRAE_CHAT_PATH}`
 
-  const send = async (): Promise<Response> =>
-    fetchFn(url, {
-      method: 'POST',
-      headers: buildHeaders(credential, true),
-      body: JSON.stringify(payload),
-      signal,
-    })
+  /**
+   * v6.3.0：通道自愈。
+   *
+   * 服务端的模型分组是配置表，会随客户端版本变；我们维护的
+   * {@link AGENT_LITE_MODELS} 只是某一时刻的快照。模型不在该组时服务端
+   * 直接回 4001（「流内错误（4001）：param is invalid」），从字面上完全
+   * 看不出是通道问题 —— 以前只能靠改代码发版。
+   *
+   * 现在：主通道 4001 且一个字都还没吐出来 → 换另一条通道再试一次。
+   * 真的模型 id 写错（大小写）时两条都会 4001，错误照常抛给用户，
+   * 不会掩盖真问题。
+   */
+  const baseModel = model.includes('__') ? model.split('__')[0]! : model
+  const primaryChannel = channelForModel(toTraeModelId(baseModel))
+  const channelPlan = [
+    primaryChannel,
+    primaryChannel === TRAE_AGENT_FUNCTION ? TRAE_FUNCTION : TRAE_AGENT_FUNCTION,
+  ]
 
-  let response = await send()
+  /** 本次尝试是否已经向 UI 吐过任何东西（吐过就不能重试，否则会重复） */
+  let emittedInAttempt = false
 
-  if (!response.ok && (response.status === 401 || response.status === 403) && !rotated) {
-    const probe = await response.text().catch(() => '')
-    if (isAuthFailure(response.status, probe)) {
-      credential = await refreshCredential(credential, fetch)
-      options.onCredentialRotated?.(credential)
-      rotated = true
-      response = await send()
-    } else {
-      throw new Error(`TRAE 请求失败（${response.status}）：${probe.slice(0, 200)}`)
+  /** 跑一次完整请求（含 401 刷新重试 + SSE 解析） */
+  const runAttempt = async (channel: string): Promise<{ finishReason: string | null }> => {
+    emittedInAttempt = false
+    const payload = transformToSOLO({ ...body, model }, channel)
+
+    const send = async (): Promise<Response> =>
+      fetchFn(url, {
+        method: 'POST',
+        headers: buildHeaders(credential, true),
+        body: JSON.stringify(payload),
+        signal,
+      })
+
+    let response = await send()
+
+    if (!response.ok && (response.status === 401 || response.status === 403) && !rotated) {
+      const probe = await response.text().catch(() => '')
+      if (isAuthFailure(response.status, probe)) {
+        credential = await refreshCredential(credential, fetch)
+        options.onCredentialRotated?.(credential)
+        rotated = true
+        response = await send()
+      } else {
+        throw new Error(`TRAE 请求失败（${response.status}）：${probe.slice(0, 200)}`)
+      }
     }
-  }
 
-  if (!response.ok) {
-    const text = await response.text().catch(() => '')
-    throw new Error(`TRAE 请求失败（${response.status}）：${text.slice(0, 300)}`)
-  }
+    if (!response.ok) {
+      const text = await response.text().catch(() => '')
+      throw new Error(`TRAE 请求失败（${response.status}）：${text.slice(0, 300)}`)
+    }
 
-  const reader = response.body?.getReader()
-  if (!reader) throw new Error('无法读取 TRAE 响应流')
+    const reader = response.body?.getReader()
+    if (!reader) throw new Error('无法读取 TRAE 响应流')
 
   const decoder = new TextDecoder()
   let buffer = ''
@@ -775,16 +808,23 @@ export async function streamTraeChat(options: TraeChatOptions): Promise<{ finish
     if (parsed.event === 'error') {
       const code = parsed.errorCode ?? 0
       const message = parsed.errorMessage ?? '未知错误'
-      throw new Error(`TRAE 流内错误（${code}）：${message}`)
+      // 4001 对用户来说是「一句英文，看不懂」；补一句人话，别让人只能截图发群里
+      const hint = code === 4001
+        ? '（换模型 id / 通道都被拒了：先试别的模型；若只有这个模型报错，多半是它的名字大小写没在映射表里）'
+        : ''
+      throw new Error(`TRAE 流内错误（${code}）：${message}${hint}`)
     }
     if (parsed.reasoning !== undefined && parsed.reasoning.length > 0) {
+      emittedInAttempt = true
       callbacks.onReasoning(parsed.reasoning)
     }
     if (parsed.response !== undefined && parsed.response.length > 0) {
+      emittedInAttempt = true
       sawAnyContent = true
       callbacks.onContent(parsed.response)
     }
     if (parsed.toolCalls !== undefined && parsed.toolCalls.length > 0) {
+      emittedInAttempt = true
       callbacks.onToolCall?.(parsed.toolCalls)
     }
     if (parsed.usage !== undefined) {
@@ -831,7 +871,25 @@ export async function streamTraeChat(options: TraeChatOptions): Promise<{ finish
     throw new Error('TRAE 返回了空结果（可能是当日额度已用完）')
   }
 
-  return { finishReason }
+    return { finishReason }
+  }
+
+  let lastError: unknown = null
+  for (let i = 0; i < channelPlan.length; i++) {
+    try {
+      return await runAttempt(channelPlan[i]!)
+    } catch (err) {
+      lastError = err
+      const message = err instanceof Error ? err.message : String(err)
+      // 只有「4001 + 一个字都没吐」才值得换通道；否则会把已渲染的内容重复一遍
+      if (i === 0 && !emittedInAttempt && message.includes('4001')) {
+        console.warn('[trae] 4001，换通道重试：', baseModel, '→', channelPlan[1])
+        continue
+      }
+      throw err
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('TRAE 请求失败（未知原因）')
 }
 
 export interface TraeCallOptions {
