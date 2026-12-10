@@ -174,14 +174,18 @@ export function base64ToBlob(b64: string, mime = 'image/jpeg'): Blob {
 /* ============ 文件系统 ============ */
 
 /**
- * 递归列出目录下的文件（相对路径 + 字节数）。
+ * 递归列出目录下的文件（相对路径 + 字节数 + 修改时间）。
  * 用于把作品库整棵目录树纳入备份。
+ *
+ * v7.0.0：多带一个 `mtime` —— 备份靠 (path, size, mtime) 三件套判断
+ * 「这个文件没变过」，变了才读盘+算哈希。只拿 size 不够：同尺寸不同内容
+ * 会被误当没变。
  */
-export async function listDirRecursive(root: string): Promise<{ rel: string; size: number }[]> {
-  const out: { rel: string; size: number }[] = [];
+export async function listDirRecursive(root: string): Promise<{ rel: string; size: number; mtime: number }[]> {
+  const out: { rel: string; size: number; mtime: number }[] = [];
 
   const walk = async (dir: string, prefix: string): Promise<void> => {
-    let files: { name: string; type?: string; size?: number }[] = [];
+    let files: { name: string; type?: string; size?: number; mtime?: number }[] = [];
     try {
       const res = await Filesystem.readdir({ path: dir, directory: Directory.Data });
       files = res.files || [];
@@ -194,8 +198,8 @@ export async function listDirRecursive(root: string): Promise<{ rel: string; siz
         await walk(`${dir}/${f.name}`, rel);
         continue;
       }
-      // readdir 一般带 size；个别平台给 0，后续读文件时会用真实字节数再判一次
-      out.push({ rel, size: f.size || 0 });
+      // readdir 一般带 size/mtime；个别平台给 0，调用方会退到「读一次」的保守路径
+      out.push({ rel, size: f.size || 0, mtime: f.mtime || 0 });
     }
   };
 
@@ -245,32 +249,39 @@ function openMemoImageDb(): Promise<IDBDatabase | null> {
   });
 }
 
-/** 导出全部备忘录图片（id → base64） */
-export async function readAllMemoImages(): Promise<{ id: string; base64: string }[]> {
+/** 列出全部备忘录图片（原始 Blob + 创建时间，不转 base64） */
+export async function listMemoImages(): Promise<{ id: string; blob: Blob; createdAt: number }[]> {
   const db = await openMemoImageDb();
   if (!db) return [];
   try {
-    const rows = await new Promise<{ id: string; blob: Blob }[]>((resolve) => {
+    const rows = await new Promise<{ id: string; blob: Blob; createdAt?: number }[]>((resolve) => {
       const store = db.transaction(MEMO_IMAGE_STORE, 'readonly').objectStore(MEMO_IMAGE_STORE);
       const req = store.getAll();
       req.onerror = () => resolve([]);
-      req.onsuccess = () => resolve((req.result || []) as { id: string; blob: Blob }[]);
+      req.onsuccess = () => resolve((req.result || []) as { id: string; blob: Blob; createdAt?: number }[]);
     });
-    const out: { id: string; base64: string }[] = [];
-    for (const row of rows) {
-      if (!row?.blob) continue;
-      try {
-        out.push({ id: row.id, base64: await blobToBase64(row.blob) });
-      } catch {
-        /* 单张转换失败不影响其余 */
-      }
-    }
-    return out;
+    return rows
+      .filter(row => Boolean(row?.blob))
+      .map(row => ({ id: row.id, blob: row.blob, createdAt: row.createdAt ?? 0 }));
   } catch {
     return [];
   } finally {
     db.close();
   }
+}
+
+/** 导出全部备忘录图片（id → base64） */
+export async function readAllMemoImages(): Promise<{ id: string; base64: string }[]> {
+  const rows = await listMemoImages();
+  const out: { id: string; base64: string }[] = [];
+  for (const row of rows) {
+    try {
+      out.push({ id: row.id, base64: await blobToBase64(row.blob) });
+    } catch {
+      /* 单张转换失败不影响其余 */
+    }
+  }
+  return out;
 }
 
 /** 写回备忘录图片，返回成功张数 */

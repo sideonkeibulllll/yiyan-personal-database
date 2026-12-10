@@ -42,7 +42,7 @@ import { composePromptText, touchPromptUse } from '@/services/promptLibrary';
 import { visibleMcpGroups } from '@/services/mcpGroups';
 import { renderSoulPortrait } from '@/services/soulFacts';
 import { localDateKey } from '@/utils/localDate';
-import { supportsVision } from '@/utils/modelCapability';
+import { supportsVision, recordProbe, videoCapability, imageCapability } from '@/utils/modelCapability';
 import { getDatabase } from '@/services/database';
 import { getTodoDatabase } from '@/services/todoDatabase';
 import { EntryPickerPanel } from '@/components/EntryPickerPanel';
@@ -71,11 +71,12 @@ import {
   deleteChatImageDir,
   buildChatFileBlock,
   extractVideoPoster,
+  extractVideoFrames,
   saveChatVideoPoster,
 } from '@/services/attachmentService';
 import { saveChatUpload, saveChatVideo, copyIntoUploads, VIDEO_UPLOAD_MAX_BYTES } from '@/services/chatUploads';
 import { Capacitor } from '@capacitor/core';
-import { loadSessionsSync, createId, generateTitle, buildModelOptions, parseModelValue, truncateApiMessagesSafely, loadChatDrafts, saveChatDraft, deleteChatDraft, buildUserMessageContent } from './chatUtils';
+import { loadSessionsSync, createId, generateTitle, buildModelOptions, parseModelValue, truncateApiMessagesSafely, loadChatDrafts, saveChatDraft, deleteChatDraft, buildUserMessageContent, stripMediaParts, looksLikeParamRejection } from './chatUtils';
 import type { ApiMessage, ApiContentPart } from './chatUtils';
 import { bindWorkSession, clearCurrentWork, getCurrentWork, setCurrentWork } from '@/services/workContext';
 import type { ChatMessage, ChatSession, ChatImage, ChatVideo, PendingChatImage, PendingChatVideo, PendingChatFile, SearchSelectedResult, ThinkingEffort } from './chatTypes';
@@ -757,7 +758,10 @@ export function ChatPage() {
             skipped.push(`${file.name}（超过 ${Math.round(VIDEO_UPLOAD_MAX_BYTES / 1024 / 1024)}MB，聊天里放不下）`);
             continue;
           }
-          const poster = await extractVideoPoster(file);
+          // v7.0.0：抽 4 张关键帧。poster 仍是第一帧（列表胶囊用），
+          // 发送时 4 帧全部当 image_url 发过去 —— 视频本体走 video_url 是不可靠的。
+          const frames = await extractVideoFrames(file, 4);
+          const poster = frames[0] ?? (await extractVideoPoster(file));
           videos.push({
             id: createId(),
             name: file.name,
@@ -765,6 +769,7 @@ export function ChatPage() {
             mimeType: file.type || 'video/mp4',
             file,
             poster: poster ?? undefined,
+            frames: frames.length > 0 ? frames : undefined,
           });
           continue;
         }
@@ -1842,8 +1847,18 @@ export function ChatPage() {
         }
         const posterPath = v.poster ? (await saveChatVideoPoster(sessionId, v.poster)) ?? undefined : undefined;
 
+        /* v7.0.0：先把 4 张关键帧当图片发（各通道都认 image_url），
+         * video_url 只在体积够小的时候顺带带上 —— 它能不能被吃由模型自己决定，
+         * 但「模型看不见视频」这件事不该再靠它撑着。 */
+        const frames = v.frames && v.frames.length > 0 ? v.frames : (v.poster ? [v.poster] : []);
+        for (const frame of frames) {
+          videoParts.push({ type: 'image_url', image_url: { url: frame } });
+        }
+
         let inlined = false;
-        if (file.size <= VIDEO_INLINE_MAX_BYTES) {
+        // 实测过「这条通道会丢视频」就不再白塞十几 MB 的 base64 进去了
+        const videoAllowed = videoCapability(effectiveProviderId, effectiveModel) !== 'no';
+        if (videoAllowed && file.size <= VIDEO_INLINE_MAX_BYTES) {
           try {
             const encoded = await fileToBase64(file);
             if (encoded.base64) {
@@ -1857,13 +1872,15 @@ export function ChatPage() {
             console.warn('[ChatPage] 视频编码失败:', err);
           }
         }
-        if (!inlined && v.poster) {
-          videoParts.push({ type: 'image_url', image_url: { url: v.poster } });
-        }
         const mb = (file.size / 1024 / 1024).toFixed(1);
+        const frameHint = frames.length >= 4
+          ? '已按 4 张关键帧发送（约 8% / 34% / 60% / 86% 处）'
+          : (frames.length > 0
+            ? `已按 ${frames.length} 张关键帧发送`
+            : '没能抽出关键帧（视频编码可能不受支持）');
         videoNotes.push(inlined
-          ? `〔视频 ${v.name}（${mb}MB）已随本条消息发送；完整副本 ${ref.path}，要放进作品就用 copy_file 原样复制〕`
-          : `〔视频 ${v.name}（${mb}MB）超过 ${Math.round(VIDEO_INLINE_MAX_BYTES / 1024 / 1024)}MB 内联上限，模型只收到首帧；完整副本 ${ref.path}，要看真实视频请让用户确认后再 copy_file 进作品〕`);
+          ? `〔视频 ${v.name}（${mb}MB）${frameHint}，并附带完整视频块；完整副本 ${ref.path}，要放进作品就用 copy_file 原样复制〕`
+          : `〔视频 ${v.name}（${mb}MB）${frameHint}；完整副本 ${ref.path}，要看真实视频请让用户确认后再 copy_file 进作品〕`);
         sentVideos.push({
           path: ref.path,
           name: v.name,
@@ -2317,6 +2334,141 @@ export function ChatPage() {
         });
       };
 
+      /* === 媒体降级（v7.0.0）===
+       * 主人的诉求：别再「看常数」替模型判罪。
+       *
+       * 现在的方式是**先实测再降级**：
+       *  1. 原样发（图 + 视频）
+       *  2. 报「参数类错误」且一个字都没吐 → 去掉 video_url 重发（image_url 是标准字段，
+       *     video_url 不是；TRAE 的 SOLO 通道实测会静默丢弃它）
+       *  3. 还不行 → 去掉图片，纯文字重发，并把结论记进探测表
+       * 走通的那一级会记住，下一轮/下一条消息直接从那一级开始，不再白试。
+       */
+      let mediaRungRank = 0;
+      let mediaSkipNoticeShown = false;
+
+      const sendWithMediaFallback = async (
+        toolCallAcc: Map<number, ResolvedToolCall>,
+      ): Promise<{ finishReason: string | null }> => {
+        const hasVideoPart = mediaParts.some(part => part.type === 'video_url');
+        const hasImagePart = mediaParts.some(part => part.type === 'image_url');
+
+        const rungs: Array<{ stripVideo: boolean; stripImage: boolean }> = [
+          { stripVideo: false, stripImage: false },
+        ];
+        if (hasVideoPart) rungs.push({ stripVideo: true, stripImage: false });
+        if (hasImagePart) rungs.push({ stripVideo: true, stripImage: true });
+
+        /* 已有实测结论就直接从那一级开始 —— 这才叫「记住了」，
+         * 不然每条消息都要先错一次再降级。 */
+        let startRank = mediaRungRank;
+        if (startRank === 0 && (hasVideoPart || hasImagePart)) {
+          const imageBad = hasImagePart && imageCapability(effectiveProviderId, effectiveModel, settings.ai.visionModels) === 'no';
+          const videoBad = hasVideoPart && videoCapability(effectiveProviderId, effectiveModel) === 'no';
+          if (imageBad) startRank = rungs.length - 1;
+          else if (videoBad) startRank = 1;
+        }
+        if (startRank > 0 && !mediaSkipNoticeShown) {
+          mediaSkipNoticeShown = true;
+          const notice: ChatMessage = {
+            id: createId(),
+            role: 'assistant',
+            content: `⚠️ 按上次实测，这条通道不吃${startRank >= rungs.length - 1 && hasImagePart ? '图片' : '视频'}，这条直接按${startRank >= rungs.length - 1 && hasImagePart ? '纯文字' : '图片和文字'}发。要它真的看图，换个支持视觉的模型重发。`,
+            timestamp: Date.now(),
+          };
+          const at = loopDisplayMsgs.findIndex(m => m.id === streamTargetId);
+          loopDisplayMsgs = at >= 0
+            ? [...loopDisplayMsgs.slice(0, at), notice, ...loopDisplayMsgs.slice(at)]
+            : [...loopDisplayMsgs, notice];
+          updateSessionMessages(sessionId, loopDisplayMsgs, 'immediate');
+        }
+
+        let lastError: unknown = null;
+        for (let i = startRank; i < rungs.length; i++) {
+          const rung = rungs[i]!;
+          const messages = rung.stripVideo || rung.stripImage
+            ? stripMediaParts(loopMessages, { image: rung.stripImage, video: rung.stripVideo })
+            : loopMessages;
+          let emittedThisAttempt = false;
+
+          try {
+            const result = await streamChatCompletion(
+              effectiveBaseURL,
+              effectiveAPIKey,
+              effectiveModel,
+              messages,
+              thinkingEnabled,
+              thinkingEnabled ? thinkingEffort : null,
+              toolsPayload,
+              {
+                onReasoning: (chunk) => {
+                  emittedThisAttempt = true;
+                  fullReasoning += chunk;
+                  scheduleStreamUi();
+                },
+                onContent: (chunk) => {
+                  emittedThisAttempt = true;
+                  fullContent += chunk;
+                  scheduleStreamUi();
+                },
+                onToolCall: (deltas) => {
+                  emittedThisAttempt = true;
+                  accumulateToolCallDeltas(toolCallAcc, deltas);
+                },
+                // v5.6.0：额度面板 —— 服务端给的用量最准，拿到就记到本会话
+                onUsage: (usage) => {
+                  const recorded = recordSessionUsage(sessionId, usage);
+                  if (recorded) setUsageInfo(recorded);
+                },
+              },
+              abortCtrl.signal,
+              // TRAE 多账号时用设置页手动指定的账号，其它提供商忽略
+              effectiveProvider?.activeCredentialUid,
+            );
+
+            // 实测通过 → 记结论（记住哪一级能跑，下次直接从这一级开始）
+            if (!rung.stripImage && hasImagePart) {
+              recordProbe(effectiveProviderId, effectiveModel, { image: true });
+            }
+            if (!rung.stripVideo && hasVideoPart) {
+              recordProbe(effectiveProviderId, effectiveModel, { video: true });
+            }
+            if (i > 0) {
+              const lost: string[] = [];
+              if (rung.stripVideo && hasVideoPart) { recordProbe(effectiveProviderId, effectiveModel, { video: false }); lost.push('视频'); }
+              if (rung.stripImage && hasImagePart) { recordProbe(effectiveProviderId, effectiveModel, { image: false }); lost.push('图片'); }
+              mediaRungRank = i;
+              // 诚实说明这次降级：不编原因，就说什么被丢了、怎么重发的
+              const keptLabel = rung.stripImage ? '纯文字' : '图片和文字';
+              const notice: ChatMessage = {
+                id: createId(),
+                role: 'assistant',
+                content: `⚠️ 这条通道没接收${lost.join('和')}，已改为「${keptLabel}」重发一次。结论已记住，之后直接按这种方式发。`,
+                timestamp: Date.now(),
+              };
+              const at = loopDisplayMsgs.findIndex(m => m.id === streamTargetId);
+              loopDisplayMsgs = at >= 0
+                ? [...loopDisplayMsgs.slice(0, at), notice, ...loopDisplayMsgs.slice(at)]
+                : [...loopDisplayMsgs, notice];
+              updateSessionMessages(sessionId, loopDisplayMsgs, 'immediate');
+            }
+            return result;
+          } catch (err) {
+            if ((err as Error)?.name === 'AbortError') throw err;
+            lastError = err;
+            const message = err instanceof Error ? err.message : String(err);
+            // 只有「参数类错误 + 一个字都没吐 + 还有下一级」才降级；
+            // 吐过再重试会把内容重复一遍（与 trae 的通道自愈同一条纪律）
+            const canDegrade = i < rungs.length - 1
+              && !emittedThisAttempt
+              && looksLikeParamRejection(message);
+            if (!canDegrade) throw err;
+            console.warn('[ChatPage] 媒体被拒，降级重发：', message, '→', rungs[i + 1]);
+          }
+        }
+        throw lastError instanceof Error ? lastError : new Error('请求失败（未知原因）');
+      };
+
       while (iteration < MAX_ITERATIONS) {
         iteration++;
 
@@ -2325,36 +2477,7 @@ export function ChatPage() {
         streamTargetId = currentAiMsgId;
         const toolCallAcc = new Map<number, ResolvedToolCall>();
 
-        const { finishReason } = await streamChatCompletion(
-          effectiveBaseURL,
-          effectiveAPIKey,
-          effectiveModel,
-          loopMessages,
-          thinkingEnabled,
-          thinkingEnabled ? thinkingEffort : null,
-          toolsPayload,
-          {
-            onReasoning: (chunk) => {
-              fullReasoning += chunk;
-              scheduleStreamUi();
-            },
-            onContent: (chunk) => {
-              fullContent += chunk;
-              scheduleStreamUi();
-            },
-            onToolCall: (deltas) => {
-              accumulateToolCallDeltas(toolCallAcc, deltas);
-            },
-            // v5.6.0：额度面板 —— 服务端给的用量最准，拿到就记到本会话
-            onUsage: (usage) => {
-              const recorded = recordSessionUsage(sessionId, usage);
-              if (recorded) setUsageInfo(recorded);
-            },
-          },
-          abortCtrl.signal,
-          // TRAE 多账号时用设置页手动指定的账号，其它提供商忽略
-          effectiveProvider?.activeCredentialUid,
-        );
+        const { finishReason } = await sendWithMediaFallback(toolCallAcc);
 
         // 本轮流式内容定稿（把合帧中未落地的增量先写进消息，再处理工具/结束）
         flushStreamUi();
@@ -2606,15 +2729,16 @@ export function ChatPage() {
         );
         updateSessionMessages(sessionId, loopDisplayMsgs, 'immediate');
       } else {
-        // v3.6.4：带图请求收到 400，几乎都是「模型不吃图片」——直说，别丢一串原始报错
+        // v7.0.0：不再替上游编原因。
+        // 旧代码拿 `/400/` 判断「模型不吃图」，可 TRAE 的 4001（param is invalid，
+        // 真因可能是模型 id / 通道 / 思考档位）也含「400」——于是任何 4001 都被
+        // 贴成「这个模型不接受图片输入」，纯属诬告。媒体是否被收，现在由
+        // sendWithMediaFallback 真的试出来；这里只如实转达最后的报错。
         const rawError = (error as Error).message;
-        const errorText = (hasImages || hasVideos) && /400/.test(rawError)
-          ? (hasVideos && !hasImages ? '这个模型（或这条通道）不接受视频输入' : '这个模型不接受图片输入')
-          : rawError;
         const errMsg: ChatMessage = {
           id: streamTargetId,
           role: 'assistant',
-          content: `⚠️ ${errorText}`,
+          content: `⚠️ ${rawError}`,
           timestamp: Date.now(),
         };
         loopDisplayMsgs = loopDisplayMsgs.map(m => m.id === streamTargetId ? errMsg : m);

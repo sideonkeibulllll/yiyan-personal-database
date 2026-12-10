@@ -58,10 +58,15 @@ export function BackupPanel({
       </div>
 
       {backupMessage && (
-        <div className="form-hint">{backupMessage}</div>
+        <div className="form-hint" style={{ whiteSpace: 'pre-line' }}>{backupMessage}</div>
       )}
 
       <div className="settings-subsection-title">备份历史</div>
+      {/* v7.0.0：说清体积口径 —— 主人以为是「每份各占 66MB」，其实所有备份共用同一份块 */}
+      <div className="form-hint">
+        索引式备份共用一个内容块池：下面每条后面的体积是「它引用到的资产总量」，
+        不是各自占了多少盘；同一张图不会存两遍。
+      </div>
       {backups.length === 0 ? (
         <div className="form-hint">暂无备份</div>
       ) : (

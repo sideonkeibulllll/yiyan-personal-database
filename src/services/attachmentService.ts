@@ -42,6 +42,78 @@ interface CompressOptions {
 
 const ATTACHMENT_DIR = 'attachments';
 
+/**
+ * 系统文件选择器（v7.0.0：常驻 input + 只认 change/cancel）
+ *
+ * ## 旧实现为什么会「第一次选了等于没选」
+ *
+ * 旧代码每次 new 一个 input，然后用 `window.focus + 300ms` 猜「用户取消了」。
+ * 在 Android WebView 里，回到前台触发的 focus 往往**早于** change 事件：
+ * focus 回调看到 `input.files.length === 0` → 判成取消 → resolve([]) 并把
+ * input 从 DOM 里摘掉 → 随后到达的 change 没有宿主，选好的文件凭空消失。
+ * 第二次之所以「又能选上」，只是因为这一套竞态的时序变了 —— 判断方式本身就是错的。
+ *
+ * 现在的口径：
+ *  - input **常驻 DOM**（create 一次，反复用），不再一选完就扔
+ *  - 只认 `change`（真的选了）和 `cancel`（浏览器明确说取消了，Chrome 113+）
+ *  - 彻底不用 focus 猜取消；万一某个 WebView 不发 cancel，promise 也不会卡死：
+ *    下一次选择会先把上一次以「空」收尾
+ */
+let pickInput: HTMLInputElement | null = null;
+let pickResolver: ((files: File[]) => void) | null = null;
+
+/** 结束上一次未完成的选择（避免 promise 永远悬着） */
+function settlePick(files: File[]): void {
+  const resolver = pickResolver;
+  pickResolver = null;
+  if (resolver) resolver(files);
+}
+
+/** 取（或建）那个常驻 input */
+function ensurePickInput(): HTMLInputElement {
+  if (pickInput && pickInput.isConnected) return pickInput;
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.style.position = 'fixed';
+  input.style.left = '-9999px';
+  input.style.opacity = '0';
+  input.style.pointerEvents = 'none';
+
+  input.addEventListener('change', () => {
+    const files = input.files ? Array.from(input.files) : [];
+    // 同一文件再选一次也要能触发 change
+    input.value = '';
+    settlePick(files);
+  });
+  // Chrome 113+ / Android WebView 新版：选择器被取消时发 cancel
+  input.addEventListener('cancel', () => settlePick([]));
+
+  document.body.appendChild(input);
+  pickInput = input;
+  return input;
+}
+
+/**
+ * 弹一次系统文件选择器。
+ *
+ * @param accept   限定类型（如 `image/*`），不传表示不限
+ * @param multiple 是否多选
+ */
+export function pickFilesFromDevice(options: { accept?: string; multiple?: boolean } = {}): Promise<File[]> {
+  if (typeof document === 'undefined') return Promise.resolve([]);
+  // 上一次还没收尾（用户中途退出了选择器）→ 先按空收尾，避免两个 promise 抢同一个 input
+  settlePick([]);
+
+  const input = ensurePickInput();
+  input.accept = options.accept ?? '';
+  input.multiple = options.multiple !== false;
+
+  return new Promise<File[]>(resolve => {
+    pickResolver = resolve;
+    input.click();
+  });
+}
+
 // ==================== 选图 ====================
 
 /**
@@ -110,55 +182,15 @@ export async function takePhoto(): Promise<SelectedImage | null> {
   }
 }
 
-/** 用 <input type="file"> 选图 */
-function pickImagesViaInput(multiple: boolean): Promise<SelectedImage[]> {
-  return new Promise(resolve => {
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = 'image/*';
-    if (multiple) input.multiple = true;
-    input.style.display = 'none';
-    document.body.appendChild(input);
-
-    let resolved = false;
-    const cleanup = () => {
-      if (resolved) return;
-      resolved = true;
-      try { document.body.removeChild(input); } catch {}
-    };
-
-    input.onchange = async () => {
-      const files = input.files ? Array.from(input.files) : [];
-      const result: SelectedImage[] = [];
-      for (const file of files) {
-        const base64 = await fileToBase64(file);
-        result.push(base64);
-      }
-      cleanup();
-      resolve(result);
-    };
-
-    // 用户取消：window focus 后检查，如果没选文件则清理
-    // 加超时保底，避免永远不 resolve
-    const cancelTimeout = setTimeout(() => {
-      if (!resolved && (!input.files || input.files.length === 0)) {
-        cleanup();
-        resolve([]);
-      }
-    }, 10000);
-
-    window.addEventListener('focus', () => {
-      setTimeout(() => {
-        if (!resolved && (!input.files || input.files.length === 0)) {
-          clearTimeout(cancelTimeout);
-          cleanup();
-          resolve([]);
-        }
-      }, 300);
-    }, { once: true });
-
-    input.click();
-  });
+/** 用 <input type="file"> 选图（Web / 非 Android 回退） */
+async function pickImagesViaInput(multiple: boolean): Promise<SelectedImage[]> {
+  const files = await pickFilesFromDevice({ accept: 'image/*', multiple });
+  const result: SelectedImage[] = [];
+  for (const file of files) {
+    const base64 = await fileToBase64(file);
+    result.push(base64);
+  }
+  return result;
 }
 
 // ==================== 选择文件（v3.6.3）====================
@@ -260,48 +292,12 @@ export function isTextLikeFile(file: File): boolean {
  *
  * 只负责拿 File 对象 —— 图片/文本分流由调用方做（ChatPage），
  * 这样这里不用关心 UI 语义。
+ *
+ * v7.0.0：改用常驻 input + 只认 change/cancel（见 {@link pickFilesFromDevice}），
+ * 修掉「第一次选了文件但没传进来」的竞态。
  */
 export function pickChatFiles(): Promise<File[]> {
-  return new Promise(resolve => {
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.multiple = true;
-    input.style.display = 'none';
-    document.body.appendChild(input);
-
-    let resolved = false;
-    const cleanup = () => {
-      if (resolved) return;
-      resolved = true;
-      try { document.body.removeChild(input); } catch { /* ignore */ }
-    };
-
-    input.onchange = () => {
-      const files = input.files ? Array.from(input.files) : [];
-      cleanup();
-      resolve(files);
-    };
-
-    // 取消兜底（同 pickImagesViaInput：桌面端取消不一定触发 change）
-    const cancelTimeout = setTimeout(() => {
-      if (!resolved && (!input.files || input.files.length === 0)) {
-        cleanup();
-        resolve([]);
-      }
-    }, 10000);
-
-    window.addEventListener('focus', () => {
-      setTimeout(() => {
-        if (!resolved && (!input.files || input.files.length === 0)) {
-          clearTimeout(cancelTimeout);
-          cleanup();
-          resolve([]);
-        }
-      }, 300);
-    }, { once: true });
-
-    input.click();
-  });
+  return pickFilesFromDevice({ multiple: true });
 }
 
 /** 解码：先按 UTF-8 严格解，失败退 GBK（国内 txt 很常见），都不行返回 null */
@@ -932,6 +928,86 @@ export async function extractVideoPoster(file: Blob, maxEdge = 1280, quality = 0
     try { video.load(); } catch { /* ignore */ }
     URL.revokeObjectURL(url);
   }
+}
+
+/**
+ * 抽视频的 N 张关键帧（v7.0.0）。
+ *
+ * 为什么需要：`video_url` 是 OpenAI 的非标准字段，TRAE 的 SOLO 通道会**静默丢弃**
+ * 它（实测：模型自述「只有字段，没有视频本身」），而 vision 模型对 image_url
+ * 是能吃下的。所以视频不再赌「通道认不认 video_url」，一律补关键帧，
+ * 让模型至少真的看见画面内容；完整 mp4 仍然原样落到 chat-files 供 copy_file。
+ *
+ * 抽帧点数取 8% / 34% / 60% / 86%，避开首尾黑帧；单帧 960px 长边。
+ * 任何一步失败都只跳过那一帧，不整体失败。
+ */
+export async function extractVideoFrames(
+  file: Blob,
+  count = 4,
+  maxEdge = 960,
+  quality = 0.8,
+): Promise<string[]> {
+  if (typeof document === 'undefined') return [];
+  const url = URL.createObjectURL(file);
+  const video = document.createElement('video');
+  video.preload = 'metadata';
+  video.muted = true;
+  video.playsInline = true;
+  video.crossOrigin = 'anonymous';
+  video.src = url;
+
+  const frames: string[] = [];
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(() => reject(new Error('视频元数据超时')), 8000);
+      video.onloadedmetadata = () => { window.clearTimeout(timer); resolve(); };
+      video.onerror = () => { window.clearTimeout(timer); reject(new Error('视频无法解码')); };
+    });
+
+    const duration = Number.isFinite(video.duration) ? video.duration : 0;
+    if (!Number.isFinite(duration) || duration <= 0) return [];
+    const ratios = count <= 1
+      ? [0.1]
+      : Array.from({ length: count }, (_, i) => 0.08 + (0.78 * i) / (count - 1));
+
+    for (const ratio of ratios) {
+      const at = Math.min(duration - 0.05, Math.max(0, duration * ratio));
+      await new Promise<void>(resolve => {
+        const timer = window.setTimeout(resolve, 2000); // 部分容器不触发 seeked
+        video.onseeked = () => { window.clearTimeout(timer); resolve(); };
+        video.onerror = () => { window.clearTimeout(timer); resolve(); };
+        try {
+          video.currentTime = at;
+        } catch {
+          window.clearTimeout(timer);
+          resolve();
+        }
+      });
+      const w0 = video.videoWidth;
+      const h0 = video.videoHeight;
+      if (!w0 || !h0) continue;
+      const scale = Math.min(1, maxEdge / Math.max(w0, h0));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(w0 * scale));
+      canvas.height = Math.max(1, Math.round(h0 * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) continue;
+      try {
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        if (dataUrl.length > 32) frames.push(dataUrl);
+      } catch {
+        /* 单帧失败跳过 */
+      }
+    }
+  } catch (err) {
+    console.warn('[attachment] 抽视频关键帧失败:', err);
+  } finally {
+    video.removeAttribute('src');
+    try { video.load(); } catch { /* ignore */ }
+    URL.revokeObjectURL(url);
+  }
+  return frames;
 }
 
 /** 把视频海报存进 chat-images（路径进消息，base64 不进） */

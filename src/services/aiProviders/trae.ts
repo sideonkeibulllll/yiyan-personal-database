@@ -27,6 +27,7 @@
 // ── 端点与客户端常量 ──
 
 import { Capacitor } from '@capacitor/core'
+import { getProbe, recordProbe } from '@/utils/modelCapability'
 
 const TRAE_AGENT_HOST = 'https://trae-api-cn.mchost.guru'
 const TRAE_OAUTH_HOST = 'https://api.trae.com.cn'
@@ -741,31 +742,57 @@ export async function streamTraeChat(options: TraeChatOptions): Promise<{ finish
   const url = `${TRAE_AGENT_HOST}${TRAE_CHAT_PATH}`
 
   /**
-   * v6.3.0：通道自愈。
+   * v7.0.0：4001 自愈阶梯（把「常数表」换成「实测 + 记住」）。
    *
-   * 服务端的模型分组是配置表，会随客户端版本变；我们维护的
-   * {@link AGENT_LITE_MODELS} 只是某一时刻的快照。模型不在该组时服务端
-   * 直接回 4001（「流内错误（4001）：param is invalid」），从字面上完全
-   * 看不出是通道问题 —— 以前只能靠改代码发版。
+   * 4001（`param is invalid`）的字面完全不说是谁的错，实测下来至少三种：
+   *  1. 模型不在该 function 组里（服务端分组是会变的配置表，我们的快照必然过期）
+   *  2. 模型 id 大小写/连字符不对（走 {@link TRAE_MODEL_IDS}）
+   *  3. **模型不吃 reasoning_effort**（Flash 一类不带思考档位，发了就 4001）
    *
-   * 现在：主通道 4001 且一个字都还没吐出来 → 换另一条通道再试一次。
-   * 真的模型 id 写错（大小写）时两条都会 4001，错误照常抛给用户，
-   * 不会掩盖真问题。
+   * 旧实现只按 (1) 换一次通道，不试 (3)、也不记结果 —— 于是同一个模型每次都要
+   * 先错一遍，主人看到的就是「3.8-Flash 又用不了了」。现在：
+   *  - 通道顺序：**上次实测走通的** → 主通道 → 备用通道
+   *  - 每个通道再试「带思考档 / 去掉思考档」两种
+   *  - 只有「一个字都没吐出来 + 报 4001」才往下试（吐过再试会重复内容）
+   *  - 走通的那组 (channel, noThink) 写进本地探测表，下次直接命中，不再白试
    */
   const baseModel = model.includes('__') ? model.split('__')[0]! : model
   const primaryChannel = channelForModel(toTraeModelId(baseModel))
-  const channelPlan = [
-    primaryChannel,
-    primaryChannel === TRAE_AGENT_FUNCTION ? TRAE_FUNCTION : TRAE_AGENT_FUNCTION,
-  ]
+  const otherChannel = primaryChannel === TRAE_AGENT_FUNCTION ? TRAE_FUNCTION : TRAE_AGENT_FUNCTION
+
+  /** 上次实测走通的路（通道 + 是否要带思考档） */
+  const knownRoute = getProbe('trae', baseModel)
+
+  const channelPlan = Array.from(new Set(
+    [knownRoute?.channel, primaryChannel, otherChannel].filter((c): c is string => typeof c === 'string' && c.length > 0),
+  ))
+
+  const hasEffort = typeof body.reasoning_effort === 'string'
+  /**
+   * 思考档顺序：记住「不吃」就先不带，但仍保留「带」作为下一级 ——
+   * 万一哪天 Flash 也支持思考档了，试一次就能把 noThink 改回来，不用发版。
+   */
+  const effortPlan = knownRoute?.noThink === true ? [false, true] : [true, false]
+
+  const attempts: Array<{ channel: string; keepEffort: boolean }> = []
+  for (const channel of channelPlan) {
+    for (const keepEffort of effortPlan) {
+      // 本来就没带思考档 → 不必再来一遍「去掉」
+      if (!hasEffort && !keepEffort) continue
+      attempts.push({ channel, keepEffort: hasEffort ? keepEffort : false })
+    }
+  }
 
   /** 本次尝试是否已经向 UI 吐过任何东西（吐过就不能重试，否则会重复） */
   let emittedInAttempt = false
 
   /** 跑一次完整请求（含 401 刷新重试 + SSE 解析） */
-  const runAttempt = async (channel: string): Promise<{ finishReason: string | null }> => {
+  const runAttempt = async (channel: string, keepEffort: boolean): Promise<{ finishReason: string | null }> => {
     emittedInAttempt = false
-    const payload = transformToSOLO({ ...body, model }, channel)
+    const outline: Record<string, unknown> = { ...body, model }
+    // 去掉思考档：有些模型（Flash 一类）压根没有 thinking 档位，带上去就 4001
+    if (!keepEffort) delete outline.reasoning_effort
+    const payload = transformToSOLO(outline, channel)
 
     const send = async (): Promise<Response> =>
       fetchFn(url, {
@@ -881,18 +908,29 @@ export async function streamTraeChat(options: TraeChatOptions): Promise<{ finish
   }
 
   let lastError: unknown = null
-  for (let i = 0; i < channelPlan.length; i++) {
+  for (let i = 0; i < attempts.length; i++) {
+    const attempt = attempts[i]!
     try {
-      return await runAttempt(channelPlan[i]!)
+      const result = await runAttempt(attempt.channel, attempt.keepEffort)
+      // 实测通过 → 记住这条路（通道 + 要不要带思考档），下次直接命中
+      recordProbe('trae', baseModel, {
+        channel: attempt.channel,
+        noThink: hasEffort ? !attempt.keepEffort : knownRoute?.noThink,
+      })
+      if (i > 0) {
+        console.log('[trae] 4001 阶梯命中：', baseModel, attempt.channel, attempt.keepEffort ? '带思考档' : '去思考档')
+      }
+      return result
     } catch (err) {
       lastError = err
       const message = err instanceof Error ? err.message : String(err)
-      // 只有「4001 + 一个字都没吐」才值得换通道；否则会把已渲染的内容重复一遍
-      if (i === 0 && !emittedInAttempt && message.includes('4001')) {
-        console.warn('[trae] 4001，换通道重试：', baseModel, '→', channelPlan[1])
-        continue
+      const isAbort = (err as Error)?.name === 'AbortError'
+      // 只有「4001 + 一个字都没吐 + 还有下一级」才继续试；
+      // 吐过再试会把已渲染的内容重复一遍（同 ChatPage 的媒体降级纪律）
+      if (isAbort || emittedInAttempt || !message.includes('4001') || i === attempts.length - 1) {
+        throw err
       }
-      throw err
+      console.warn('[trae] 4001，换下一级：', baseModel, '→', attempts[i + 1])
     }
   }
   throw lastError instanceof Error ? lastError : new Error('TRAE 请求失败（未知原因）')

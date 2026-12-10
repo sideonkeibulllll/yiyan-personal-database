@@ -43,6 +43,12 @@ export interface BackupManifest {
   skippedFileCount?: number;
   /** 随备份携带的 localStorage 键数（v2.1 新增） */
   localDataKeys?: number;
+  /** v7.0.0：本次真正读盘+哈希的文件块数（新增/变化过的） */
+  newFileCount?: number;
+  /** v7.0.0：命中文件指纹索引、直接复用的文件块数 */
+  reusedFileCount?: number;
+  /** v7.0.0：本次备份耗时（毫秒） */
+  durationMs?: number;
 }
 
 /** 备份条目（用于列表显示） */

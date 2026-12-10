@@ -338,36 +338,14 @@ export function TodoPage() {
   // 卸载时清理监听
   useEffect(() => () => detachDragListeners(), [detachDragListeners]);
 
-  // 下拉添加新待办
-  const [isPulling, setIsPulling] = useState(false);
-  const [pullDistance, setPullDistance] = useState(0);
-  const touchStartY = useRef(0);
-
-  const handleTouchStart = useCallback((e: React.TouchEvent) => {
-    // 排序模式下禁用下拉新建（避免与拖拽手势冲突）
-    if (sortMode) return;
-    if (window.scrollY === 0) {
-      touchStartY.current = e.touches[0].clientY;
-      setIsPulling(true);
-    }
-  }, [sortMode]);
-
-  const handleTouchMove = useCallback((e: React.TouchEvent) => {
-    if (sortMode || !isPulling) return;
-    const diff = e.touches[0].clientY - touchStartY.current;
-    if (diff > 0) {
-      setPullDistance(Math.min(diff, 80));
-    }
-  }, [sortMode, isPulling]);
-
-  const handleTouchEnd = useCallback(() => {
-    // 始终重置下拉状态，排序模式下只是不执行跳转
-    if (!sortMode && pullDistance >= 80) {
-      navigate('/todo/new');
-    }
-    setIsPulling(false);
-    setPullDistance(0);
-  }, [sortMode, pullDistance, navigate]);
+  /* v7.0.0：删掉「下拉新建」手势。
+   *
+   * 原来的判据是 `window.scrollY === 0`，可这一页是 height:100dvh + overflow:hidden，
+   * 真正滚动的是 .todo-list —— window.scrollY 恒等于 0，等于「任何一次往下摸都武装了」，
+   * 松手位移 ≥80 就跳去新建页。主人说得很准：这不是灵敏度，是判据本身错了。
+   *
+   * 而底栏右侧本来就有一个常驻的「＋」新建按钮（拇指区），下拉纯属重复入口。
+   * 所以直接删掉，不留半套。 */
 
   // 从模板导入
   const handleImportTemplate = useCallback(() => {
@@ -423,12 +401,7 @@ export function TodoPage() {
   const donePct = totalCount > 0 ? (doneCount / totalCount) * 100 : 0;
 
   return (
-    <div
-      className="todo-page"
-      onTouchStart={handleTouchStart}
-      onTouchMove={handleTouchMove}
-      onTouchEnd={handleTouchEnd}
-    >
+    <div className="todo-page">
       <main className="page-content">
         {/* ══ 页头：今天是一张脸，不是一排选择器 ══ */}
         <header className="todo-mast">
@@ -529,7 +502,6 @@ export function TodoPage() {
         {/* 待办列表 */}
         <div
           className={`todo-list ${sortMode ? 'sort-mode' : ''}`}
-          style={{ transform: `translateY(${pullDistance}px)` }}
         >
           {isLoading ? (
             <div className="todo-loading">加载中...</div>
@@ -551,7 +523,7 @@ export function TodoPage() {
           ) : (
             <div className="todo-empty">
               <p>今天还没有待办</p>
-              <p className="todo-empty-hint">下拉添加新待办</p>
+              <p className="todo-empty-hint">点右下角的 ＋ 新建一条</p>
             </div>
           )}
         </div>

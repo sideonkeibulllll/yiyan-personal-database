@@ -58,7 +58,7 @@ import type {
   CloudFileArea,
 } from './cloudBackupTypes';
 
-const APP_VERSION = '6.5.0';
+const APP_VERSION = '7.0.0';
 const SYNC_STATE_KEY = 'last_backup_ts';
 
 /** 并发批处理（限制并发数，避免一次性发起过多 I/O） */

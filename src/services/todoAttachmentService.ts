@@ -8,6 +8,7 @@
  */
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from './filesystemAdapter';
+import { pickFilesFromDevice } from './attachmentService';
 import type { TodoAttachment, Attachment } from '@/types';
 
 /** 选中的图片（未压缩的原始 base64，不含 data: 前缀） */
@@ -54,50 +55,14 @@ export async function pickImages(limit = 9): Promise<SelectedImage[]> {
 }
 
 function pickImagesViaInput(multiple: boolean): Promise<SelectedImage[]> {
-  return new Promise(resolve => {
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = 'image/*';
-    if (multiple) input.multiple = true;
-    input.style.display = 'none';
-    document.body.appendChild(input);
-
-    let resolved = false;
-    const cleanup = () => {
-      if (resolved) return;
-      resolved = true;
-      try { document.body.removeChild(input); } catch {}
-    };
-
-    input.onchange = async () => {
-      const files = input.files ? Array.from(input.files) : [];
-      const result: SelectedImage[] = [];
-      for (const file of files) {
-        const base64 = await fileToBase64(file);
-        result.push(base64);
-      }
-      cleanup();
-      resolve(result);
-    };
-
-    const cancelTimeout = setTimeout(() => {
-      if (!resolved && (!input.files || input.files.length === 0)) {
-        cleanup();
-        resolve([]);
-      }
-    }, 10000);
-
-    window.addEventListener('focus', () => {
-      setTimeout(() => {
-        if (!resolved && (!input.files || input.files.length === 0)) {
-          clearTimeout(cancelTimeout);
-          cleanup();
-          resolve([]);
-        }
-      }, 300);
-    }, { once: true });
-
-    input.click();
+  // v7.0.0：跟聊天那边共用同一个常驻 input（只认 change/cancel），
+  // 不再用 window.focus 猜「用户取消了」—— 那个竞态会吞掉第一次选的文件。
+  return pickFilesFromDevice({ accept: 'image/*', multiple }).then(async files => {
+    const result: SelectedImage[] = [];
+    for (const file of files) {
+      result.push(await fileToBase64(file));
+    }
+    return result;
   });
 }
 

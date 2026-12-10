@@ -456,9 +456,17 @@ export function SettingsPage() {
       if ((manifest.fileCount ?? 0) > 0) extras.push(`${manifest.fileCount} 个文件`);
       if ((manifest.blobBytes ?? 0) > 0) extras.push(`${((manifest.blobBytes ?? 0) / 1024 / 1024).toFixed(1)}MB 资产`);
       if ((manifest.skippedFileCount ?? 0) > 0) extras.push(`跳过 ${manifest.skippedFileCount} 个 >5MB 文件`);
+      // v7.0.0：把「这次到底动了多少」摊开 —— 只读变了的那几个文件，所以应该很快
+      const changed = manifest.newFileCount ?? 0;
+      const reused = manifest.reusedFileCount ?? 0;
+      const secs = manifest.durationMs ? (manifest.durationMs / 1000).toFixed(1) : '';
+      const effort = (changed + reused) > 0
+        ? `新增 ${changed} 个文件块、复用 ${reused} 个（没变的不重读）${secs ? `，耗时 ${secs}s` : ''}`
+        : '';
       setBackupMessage(
         `备份成功: ${manifest.entryCount} 条记录, ${manifest.todoCount} 条待办` +
-        (extras.length > 0 ? `, ${extras.join(', ')}` : '')
+        (extras.length > 0 ? `, ${extras.join(', ')}` : '') +
+        (effort ? `\n${effort}` : '')
       );
       await refreshBackups();
     } catch (err) {

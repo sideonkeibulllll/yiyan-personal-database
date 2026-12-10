@@ -28,8 +28,9 @@ import {
   WORK_MEDIA_MAX_BYTES,
   base64ByteLength,
   base64ToUtf8,
+  blobToBase64,
   listDirRecursive,
-  readAllMemoImages,
+  listMemoImages,
   sha256Hex,
   sha256OfBase64,
   utf8ToBase64,
@@ -214,6 +215,10 @@ interface IndexedManifest {
     memoImages?: number;
     blobBytes?: number;
     localDataKeys?: number;
+    /** v7.0.0：新增/复用的文件块数 + 耗时 */
+    newFileCount?: number;
+    reusedFileCount?: number;
+    durationMs?: number;
   };
   refs: {
     entries: string[];
@@ -285,6 +290,9 @@ function indexedToCompatManifest(m: IndexedManifest): BackupManifest {
     blobBytes: m.counts.blobBytes ?? 0,
     skippedFileCount: (m.refs.skipped ?? []).length,
     localDataKeys: m.counts.localDataKeys ?? 0,
+    newFileCount: m.counts.newFileCount ?? 0,
+    reusedFileCount: m.counts.reusedFileCount ?? 0,
+    durationMs: m.counts.durationMs ?? 0,
   };
 }
 
@@ -300,6 +308,75 @@ async function listStoredChunks(): Promise<{ data: Set<string>; att: Set<string>
     att: new Set(attFiles.map(f => f.name.replace(/\.jpg$/, ''))),
     blob: new Set(blobFiles.map(f => f.name)),
   };
+}
+
+/* ============ 文件指纹索引（v7.0.0） ============
+ *
+ * 为什么要它：
+ * 备份本来就「只存一份块」（内容寻址），空间不会翻倍；慢的是一份备份都要
+ * 把 works / chat-images / 附件原图 / 备忘录图 **全部从磁盘读出来再算一遍 sha256**
+ * —— 903 个文件、66MB，一次 15 秒，而这 15 秒里真正变过的往往只有几条。
+ *
+ * 做法：`(path, size, mtime)` 三件套当指纹，指纹一致就直接沿用上次算出的 sha，
+ * 连读盘都省掉；只有真变过的文件才读 + 算 + 写块。索引本身是一个小 JSON，
+ * 放在 backup-store/ 下（不进清单、不进备份）。
+ *
+ * 失效策略：
+ * - 任何字段对不上 → 重读重算（宁可多算一次，不可漏备份）
+ * - 文件消失后，下一次备份会把它的条目从索引里剪掉（避免索引无限长）
+ */
+const FILE_INDEX_PATH = 'backup-store/file-index.json';
+
+interface FileFingerprint {
+  size: number;
+  mtime: number;
+  sha: string;
+}
+
+interface FileIndex {
+  version: 1;
+  files: Record<string, FileFingerprint>;
+  memo: Record<string, { key: string; sha: string }>;
+}
+
+async function loadFileIndex(): Promise<FileIndex> {
+  try {
+    const res = await Filesystem.readFile({ path: FILE_INDEX_PATH, directory: Directory.Documents });
+    const parsed = JSON.parse(base64ToUtf8(res.data as string)) as Partial<FileIndex>;
+    return {
+      version: 1,
+      files: parsed.files && typeof parsed.files === 'object' ? parsed.files : {},
+      memo: parsed.memo && typeof parsed.memo === 'object' ? parsed.memo : {},
+    };
+  } catch {
+    return { version: 1, files: {}, memo: {} };
+  }
+}
+
+async function saveFileIndex(index: FileIndex): Promise<void> {
+  try {
+    await Filesystem.writeFile({
+      path: FILE_INDEX_PATH,
+      data: utf8ToBase64(JSON.stringify(index)),
+      directory: Directory.Documents,
+      recursive: true,
+    });
+  } catch {
+    /* 索引写不进去只是下次慢一点，不影响备份正确性 */
+  }
+}
+
+/** 取文件 stat（拿不到 size/mtime 就返回 null → 走保守的全读路径） */
+async function statDataFile(path: string): Promise<{ size: number; mtime: number } | null> {
+  try {
+    const st = await Filesystem.stat({ path, directory: Directory.Data });
+    const size = typeof st.size === 'number' ? st.size : 0;
+    const mtime = typeof st.mtime === 'number' ? st.mtime : 0;
+    if (size <= 0 || mtime <= 0) return null;
+    return { size, mtime };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -354,12 +431,21 @@ async function collectBackupData(): Promise<{
  * 数据写入共享块池（去重），再生成轻量清单
  */
 export async function createBackup(type: BackupType = 'manual'): Promise<BackupManifest> {
-  const ts = Date.now();
+  const startedAt = Date.now();
+  const ts = startedAt;
   const { entries, tags, groups, links, settings, allTodos, allTodoTags, templatesWithItems, allAttachments, chatSessions } = await collectBackupData();
 
   // 现有块集合（一次 readdir，避免重复写已有块）
   const stored = await listStoredChunks();
   const newChunks: string[] = [];
+
+  /* v7.0.0：文件指纹索引 —— 没变过的文件不读盘、不算哈希 */
+  const fileIndex = await loadFileIndex();
+  const seenFileKeys = new Set<string>();
+  const seenMemoIds = new Set<string>();
+  let indexDirty = false;
+  let newFileCount = 0;
+  let reusedFileCount = 0;
 
   /** 写入一个数据块（已存在则跳过），返回块哈希 */
   const writeDataChunk = async (obj: unknown): Promise<string> => {
@@ -400,18 +486,50 @@ export async function createBackup(type: BackupType = 'manual'): Promise<BackupM
   const skipped: { path: string; size: number }[] = [];
   let blobBytes = 0;
 
-  const addBlobFile = async (area: BlobArea, dataPath: string, maxBytes?: number): Promise<void> => {
+  /**
+   * 纳入一个数据文件。
+   *
+   * `hint` 来自 readdir / stat 的 (size, mtime)：和索引里的指纹一致就直接沿用
+   * 上次的 sha —— 不读盘、不哈希。对不上才走「读 → 算 → 写块」的完整路径。
+   */
+  const addBlobFile = async (
+    area: BlobArea,
+    dataPath: string,
+    maxBytes?: number,
+    hint?: { size: number; mtime: number } | null,
+  ): Promise<void> => {
+    const key = `${area}|${dataPath}`;
+    seenFileKeys.add(key);
+
+    if (hint && hint.size > 0 && hint.mtime > 0) {
+      const cached = fileIndex.files[key];
+      if (cached && cached.size === hint.size && cached.mtime === hint.mtime && cached.sha) {
+        blobRefs.push({ area, path: dataPath, sha: cached.sha, size: hint.size });
+        blobBytes += hint.size;
+        reusedFileCount += 1;
+        return;
+      }
+    }
+
     try {
       const res = await Filesystem.readFile({ path: dataPath, directory: Directory.Data });
       const base64 = res.data as string;
+      const realBytes = base64ByteLength(base64);
       // readdir 拿不到大小（部分平台给 0）时，这里用真实字节数兜底判断上限
-      if (maxBytes !== undefined && base64ByteLength(base64) > maxBytes) {
-        skipped.push({ path: dataPath, size: base64ByteLength(base64) });
+      if (maxBytes !== undefined && realBytes > maxBytes) {
+        skipped.push({ path: dataPath, size: realBytes });
         return;
       }
       const { sha, size } = await writeBlobChunk(base64);
       blobRefs.push({ area, path: dataPath, sha, size });
       blobBytes += size;
+      newFileCount += 1;
+      fileIndex.files[key] = {
+        size: hint?.size && hint.size > 0 ? hint.size : size,
+        mtime: hint?.mtime ?? 0,
+        sha,
+      };
+      indexDirty = true;
     } catch {
       // 文件读不出来（已被删 / 权限）→ 跳过，不阻断整个备份
     }
@@ -427,26 +545,48 @@ export async function createBackup(type: BackupType = 'manual'): Promise<BackupM
       skipped.push({ path: rel, size: wf.size });
       return;
     }
-    await addBlobFile('works', rel, WORK_MEDIA_MAX_BYTES);
+    await addBlobFile('works', rel, WORK_MEDIA_MAX_BYTES, { size: wf.size, mtime: wf.mtime });
   });
 
-  // 附件原图（数据资产，不设大小限制）
+  // 附件原图（数据资产，不设大小限制）：先用 stat 拿指纹，能命中就不读
   await runBatch(allAttachments, 4, async (att) => {
-    if (att?.filePath) await addBlobFile('attachments', att.filePath);
+    if (!att?.filePath) return;
+    const hint = await statDataFile(att.filePath);
+    await addBlobFile('attachments', att.filePath, undefined, hint);
   });
 
   // 聊天图片（整目录：覆盖历史残留文件，避免只认会话里引用的）
   const chatImgFiles = await listDirRecursive('chat-images');
   await runBatch(chatImgFiles, 4, async (cf) => {
-    await addBlobFile('chat-images', `chat-images/${cf.rel}`);
+    await addBlobFile('chat-images', `chat-images/${cf.rel}`, undefined, { size: cf.size, mtime: cf.mtime });
   });
 
   // 备忘录图片（IndexedDB → 文件块）
-  const memoImages = await readAllMemoImages();
-  for (const mi of memoImages) {
-    const { sha, size } = await writeBlobChunk(mi.base64);
-    blobRefs.push({ area: 'memo-images', path: mi.id, sha, size });
-    blobBytes += size;
+  // v7.0.0：按 id + createdAt 记指纹，没改过的图连 base64 都不转（转换是纯 CPU 活）
+  const memoRows = await listMemoImages();
+  for (const row of memoRows) {
+    seenMemoIds.add(row.id);
+    const key = String(row.createdAt ?? 0);
+    const cached = fileIndex.memo[row.id];
+    if (cached && cached.key === key && cached.sha) {
+      const size = fileIndex.files[`memo-images|${row.id}`]?.size ?? 0;
+      blobRefs.push({ area: 'memo-images', path: row.id, sha: cached.sha, size });
+      blobBytes += size;
+      reusedFileCount += 1;
+      continue;
+    }
+    try {
+      const base64 = await blobToBase64(row.blob);
+      const { sha, size } = await writeBlobChunk(base64);
+      blobRefs.push({ area: 'memo-images', path: row.id, sha, size });
+      blobBytes += size;
+      newFileCount += 1;
+      fileIndex.memo[row.id] = { key, sha };
+      fileIndex.files[`memo-images|${row.id}`] = { size, mtime: row.createdAt ?? 0, sha };
+      indexDirty = true;
+    } catch {
+      /* 单张转换失败不影响其余 */
+    }
   }
 
   // localStorage 业务数据（备忘录 / 转盘 / 怕了么 / AI 记忆）
@@ -464,24 +604,22 @@ export async function createBackup(type: BackupType = 'manual'): Promise<BackupM
     : null;
 
   // === 附件元数据块（含缩略图哈希）+ 缩略图内容块 ===
-  // 先并发读源缩略图（I/O 大头），再写块
-  const thumbContents = await runBatch(allAttachments, 4, async (att) => {
+  // v7.0.0：缩略图也走指纹索引 —— stat 一致就直接用上次的 hash，不读盘不算哈希
+  const thumbHashes = await runBatch(allAttachments, 4, async (att) => {
+    const key = `thumbs|${att.thumbPath}`;
+    seenFileKeys.add(key);
+    const hint = await statDataFile(att.thumbPath);
+    if (hint) {
+      const cached = fileIndex.files[key];
+      if (cached && cached.size === hint.size && cached.mtime === hint.mtime && cached.sha) {
+        reusedFileCount += 1;
+        return cached.sha;
+      }
+    }
     try {
       const res = await Filesystem.readFile({ path: att.thumbPath, directory: Directory.Data });
-      return res.data as string;
-    } catch {
-      return null; // 缩略图缺失（可能已被删除），跳过
-    }
-  });
-
-  const attachmentChunks: string[] = [];
-  const thumbChunks: string[] = [];
-  for (let i = 0; i < allAttachments.length; i++) {
-    const att = allAttachments[i];
-    const thumbBase64 = thumbContents[i];
-    let thumbHash: string | undefined;
-    if (thumbBase64) {
-      thumbHash = sha256Hex(thumbBase64);
+      const thumbBase64 = res.data as string;
+      const thumbHash = await sha256OfBase64(thumbBase64);
       if (!stored.att.has(thumbHash)) {
         await Filesystem.writeFile({
           path: `${STORE_ATT_DIR}/${thumbHash}.jpg`,
@@ -492,8 +630,21 @@ export async function createBackup(type: BackupType = 'manual'): Promise<BackupM
         stored.att.add(thumbHash);
         newChunks.push(thumbHash);
       }
-      thumbChunks.push(thumbHash);
+      fileIndex.files[key] = { size: hint?.size ?? base64ByteLength(thumbBase64), mtime: hint?.mtime ?? 0, sha: thumbHash };
+      indexDirty = true;
+      newFileCount += 1;
+      return thumbHash;
+    } catch {
+      return null; // 缩略图缺失（可能已被删除），跳过
     }
+  });
+
+  const attachmentChunks: string[] = [];
+  const thumbChunks: string[] = [];
+  for (let i = 0; i < allAttachments.length; i++) {
+    const att = allAttachments[i];
+    const thumbHash = thumbHashes[i] ?? undefined;
+    if (thumbHash) thumbChunks.push(thumbHash);
     // 元数据块（附 thumbHash，恢复时据此找回缩略图）
     const meta: Record<string, unknown> = {
       id: att.id, entryId: att.entryId, filePath: att.filePath, thumbPath: att.thumbPath,
@@ -547,6 +698,9 @@ export async function createBackup(type: BackupType = 'manual'): Promise<BackupM
       memoImages: blobRefs.filter(b => b.area === 'memo-images').length,
       blobBytes,
       localDataKeys: Object.keys(localSnapshot).length,
+      newFileCount,
+      reusedFileCount,
+      durationMs: Date.now() - startedAt,
     },
     refs: {
       entries: entryChunks, tags: tagChunks, groups: groupChunks, links: linkChunks,
@@ -569,6 +723,29 @@ export async function createBackup(type: BackupType = 'manual'): Promise<BackupM
 
   // 清理超限清单 + 回收孤儿块
   await pruneIndexedBackups(type);
+
+  /* v7.0.0：剪掉已经不存在的文件的指纹，索引才不会越滚越长。
+   * 只留本次真正扫到过的键（works / chat-images / attachments / thumbs / memo）。 */
+  let prunedIndex = false;
+  for (const key of Object.keys(fileIndex.files)) {
+    if (!seenFileKeys.has(key) && !key.startsWith('memo-images|')) {
+      delete fileIndex.files[key];
+      prunedIndex = true;
+    }
+  }
+  for (const key of Object.keys(fileIndex.files)) {
+    if (key.startsWith('memo-images|') && !seenMemoIds.has(key.slice('memo-images|'.length))) {
+      delete fileIndex.files[key];
+      prunedIndex = true;
+    }
+  }
+  for (const id of Object.keys(fileIndex.memo)) {
+    if (!seenMemoIds.has(id)) {
+      delete fileIndex.memo[id];
+      prunedIndex = true;
+    }
+  }
+  if (indexDirty || prunedIndex) await saveFileIndex(fileIndex);
 
   return indexedToCompatManifest(manifest);
 }

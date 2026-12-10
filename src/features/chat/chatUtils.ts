@@ -456,3 +456,72 @@ export function deleteChatDraft(sessionId: string): void {
     /* 静默 */
   }
 }
+
+/* ===== 媒体降级（v7.0.0）===== */
+
+/**
+ * 判断一条报错像不像「参数/媒体被拒」——不是判决，只是「值得换一种发法再试一次」。
+ *
+ * 旧代码用 `/400/.test(message)` 一把梭，结果把 TRAE 的 **4001**
+ * （param is invalid，真因可能是模型 id / 通道 / 思考档位）也算成
+ * 「模型不接受图片」，等于替上游编了个原因。这里只认真正的 400/422，
+ * 并且必须带上参数类特征词。
+ */
+export function looksLikeParamRejection(message: string): boolean {
+  const text = message || '';
+  // 这些是「请求本身太大/太快/没额度」，换发法没用，别拿它当媒体问题
+  if (/context length|maximum context|too many tokens|token limit|rate limit|quota|余额|额度/i.test(text)) {
+    return false;
+  }
+  if (/流内错误（4001）/.test(text)) return true;
+  // \b400\b 不会命中 4001（4001 是一个整词），这正是旧代码的病根
+  const statusHit = /\b(400|422)\b/.test(text);
+  if (!statusHit) return false;
+  return /param|invalid|unsupported|not support|content|image|video|media|type/i.test(text) || text.length < 400;
+}
+
+/**
+ * 从请求里去掉媒体块（图片/视频），保留文字。
+ *
+ * 只作用于「块数组」形态的消息；字符串消息原样返回。
+ * 去掉后如果只剩一个 text 块，退回字符串（部分网关对单块数组也会挑刺）。
+ */
+export function stripMediaParts(
+  messages: ApiMessage[],
+  opts: { image?: boolean; video?: boolean },
+): ApiMessage[] {
+  const stripImage = opts.image === true;
+  const stripVideo = opts.video === true;
+  if (!stripImage && !stripVideo) return messages;
+
+  return messages.map(msg => {
+    if (!Array.isArray(msg.content)) return msg;
+    const kept = msg.content.filter(part => {
+      if (stripImage && part.type === 'image_url') return false;
+      if (stripVideo && part.type === 'video_url') return false;
+      return true;
+    });
+    if (kept.length === msg.content.length) return msg;
+    if (kept.length === 0) {
+      return { ...msg, content: '（媒体块已移除）' };
+    }
+    if (kept.length === 1 && kept[0]!.type === 'text') {
+      return { ...msg, content: (kept[0] as { type: 'text'; text: string }).text };
+    }
+    return { ...msg, content: kept };
+  });
+}
+
+/** 请求里还剩哪些媒体（降级前判断该先丢谁） */
+export function countMediaParts(messages: ApiMessage[]): { images: number; videos: number } {
+  let images = 0;
+  let videos = 0;
+  for (const msg of messages) {
+    if (!Array.isArray(msg.content)) continue;
+    for (const part of msg.content) {
+      if (part.type === 'image_url') images += 1;
+      if (part.type === 'video_url') videos += 1;
+    }
+  }
+  return { images, videos };
+}

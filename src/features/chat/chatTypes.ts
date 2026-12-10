@@ -65,6 +65,13 @@ export interface PendingChatVideo {
   file?: File;
   /** 首帧海报 dataURL（选择时抽，只在内存里） */
   poster?: string;
+  /**
+   * 关键帧 dataURL 列表（v7.0.0，通常 4 张，8%/34%/60%/86%）。
+   *
+   * 发送时这些帧会以 image_url 块真正发给模型 —— `video_url` 是非标准字段，
+   * SOLO 通道会静默丢弃，只有帧是各通道都认的。poster 仍然取第一帧。
+   */
+  frames?: string[];
   /** 视频时长（毫秒），拿不到就不显示 */
   durationMs?: number;
 }
