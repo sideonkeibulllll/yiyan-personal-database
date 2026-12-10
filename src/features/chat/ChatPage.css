@@ -254,6 +254,23 @@
   color: var(--color-text-disabled) !important;
 }
 
+/* v7.0.1：会话很多时折叠在后面的批次，「展开」按钮放在列表末尾 */
+.history-more-btn {
+  width: 100%;
+  margin: var(--space-3) 0 var(--space-2);
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--color-border-subtle);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.history-more-btn:active {
+  background: var(--color-surface-sunken);
+}
+
 /* === 侧栏关闭按钮 === */
 .sidebar-close {
   position: absolute;

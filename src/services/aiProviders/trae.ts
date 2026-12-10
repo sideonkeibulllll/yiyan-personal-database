@@ -841,10 +841,19 @@ export async function streamTraeChat(options: TraeChatOptions): Promise<{ finish
     if (parsed.event === 'error') {
       const code = parsed.errorCode ?? 0
       const message = parsed.errorMessage ?? '未知错误'
-      // 4001 对用户来说是「一句英文，看不懂」；补一句人话，别让人只能截图发群里
-      const hint = code === 4001
-        ? '（换模型 id / 通道都被拒了：先试别的模型；若只有这个模型报错，多半是它的名字大小写没在映射表里）'
-        : ''
+      /* 每种码给一句人话（v7.0.1）。
+       * 4011 是 v7.0.1 实测出来的：**HTTP 仍是 200**，先在流里吐一条
+       * `{"code":4011,"message":"your requests have exceeded the rate limit"}`，
+       * 再补一个 finish_reason=stop。也就是说它压根不是「模型/通道/参数」问题，
+       * 而是这个账号当前被限流 —— 换模型、换通道、改思考档全都救不了。 */
+      let hint = ''
+      if (code === 4001) {
+        hint = '（换模型 id / 通道都被拒了：先试别的模型；若只有这个模型报错，多半是它的名字大小写没在映射表里）'
+      } else if (code === 4011) {
+        hint = '（TRAE 账号被限流，不是模型不支持也不是配置错：等几分钟再发，或换一个账号/提供商）'
+      } else if (code === 401 || code === 403) {
+        hint = '（登录态失效：去「设置 → AI 配置」重新登录 TRAE）'
+      }
       throw new Error(`TRAE 流内错误（${code}）：${message}${hint}`)
     }
     if (parsed.reasoning !== undefined && parsed.reasoning.length > 0) {
@@ -925,11 +934,15 @@ export async function streamTraeChat(options: TraeChatOptions): Promise<{ finish
       lastError = err
       const message = err instanceof Error ? err.message : String(err)
       const isAbort = (err as Error)?.name === 'AbortError'
-      // 只有「4001 + 一个字都没吐 + 还有下一级」才继续试；
-      // 吐过再试会把已渲染的内容重复一遍（同 ChatPage 的媒体降级纪律）
-      if (isAbort || emittedInAttempt || !message.includes('4001') || i === attempts.length - 1) {
-        throw err
-      }
+      if (isAbort || emittedInAttempt) throw err
+
+      /* 4011 是账号限流，实测窗口以「分钟级」计（2026-12-10 连续 20 分钟都是 4011，
+       * 单条干净请求也一样）。所以**不做重试** —— 2 秒后再打只是白烧一次配额、
+       * 让惩罚窗口更长。直接如实抛给用户：限流，等会儿/换账号。 */
+      if (message.includes('4011')) throw err
+
+      // 只有「4001 + 一个字都没吐 + 还有下一级」才继续换通道/去思考档
+      if (!message.includes('4001') || i === attempts.length - 1) throw err
       console.warn('[trae] 4001，换下一级：', baseModel, '→', attempts[i + 1])
     }
   }

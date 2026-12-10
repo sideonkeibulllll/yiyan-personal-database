@@ -19,6 +19,11 @@ interface ChatSidebarProps {
   sessions: ChatSession[];
   currentSessionId: string | null;
   sidebarOpen: boolean;
+  /**
+   * v7.0.1：新建对话 / 新会话发出第一条时父组件 +1。
+   * 变化时把历史列表滚回顶部 —— 新会话永远在第一行，不用用户自己翻。
+   */
+  historyTopSignal?: number;
   isMobile: boolean;
   /** 可选模型列表（v2.5.0：由父组件按当前提供商动态生成） */
   modelOptions: Array<{ value: string; label: string }>;
@@ -42,6 +47,7 @@ export const ChatSidebar = memo(function ChatSidebar({
   sessions,
   currentSessionId,
   sidebarOpen,
+  historyTopSignal = 0,
   isMobile,
   modelOptions,
   renamingId,
@@ -110,6 +116,21 @@ export const ChatSidebar = memo(function ChatSidebar({
 
   const menuSession = menuOpenId ? sessions.find(s => s.id === menuOpenId) ?? null : null;
 
+  /* v7.0.1：新建对话后把列表滚回顶部 */
+  const historyRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!historyRef.current) return;
+    historyRef.current.scrollTop = 0;
+  }, [historyTopSignal]);
+
+  /* v7.0.1：会话多了（实测 89 条）一次性渲染整排行会让打开抽屉明显卡一下。
+   * 先渲染前 VISIBLE_BATCH 条，底部给「展开全部」；顺序本身已是 updatedAt 倒序，
+   * 所以被折叠的永远是更老的对话。 */
+  const VISIBLE_BATCH = 50;
+  const [showAll, setShowAll] = useState(false);
+  const visibleSessions = showAll ? sessions : sessions.slice(0, VISIBLE_BATCH);
+  const hiddenCount = sessions.length - visibleSessions.length;
+
   return (
     <aside className={`chat-sidebar glass ${sidebarOpen ? 'open' : ''}`}>
       <div className="chat-new-row">
@@ -119,10 +140,10 @@ export const ChatSidebar = memo(function ChatSidebar({
         </button>
       </div>
 
-      <div className="chat-history">
+      <div className="chat-history" ref={historyRef}>
         <div className="history-label">历史对话</div>
         {sessions.length > 0 ? (
-          sessions.map(session => (
+          visibleSessions.map(session => (
             <div
               key={session.id}
               className={`history-item ${currentSessionId === session.id ? 'active' : ''}`}
@@ -172,6 +193,15 @@ export const ChatSidebar = memo(function ChatSidebar({
             <p>暂无历史对话</p>
             <p className="history-empty-hint">点击「新建对话」开始</p>
           </div>
+        )}
+        {hiddenCount > 0 && (
+          <button
+            type="button"
+            className="history-more-btn"
+            onClick={() => setShowAll(true)}
+          >
+            展开更早的 {hiddenCount} 条对话
+          </button>
         )}
       </div>
 

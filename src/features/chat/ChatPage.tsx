@@ -116,6 +116,43 @@ function summaryToChatSession(summary: ChatSessionSummary): ChatSession {
 }
 
 /**
+ * 把「数据库摘要快照」合并进「内存里那份列表」（v7.0.1）
+ *
+ * 为什么不能直接用快照替换：
+ *  - 新建的对话是**先有内存、后有落库**的（saveSessionDb 是异步的，Android 走
+ *    原生 SQLite 桥更慢）。如果期间来一次摘要刷新（进页面 / 别处流结束），
+ *    旧快照里没有这条会话 → 整表替换就把它从侧栏抹掉，看着像「新建没生效」，
+ *    退出页面重进（那时已落库）才又出现。主人报的就是这个。
+ *  - 所以规则是：**快照为主，但内存里已有、快照里没有的一律保留**；
+ *    已经加载过正文的会话，正文不能被摘要（messages 为空）顶掉。
+ *  - 最后按 updatedAt 倒序 —— 刚动过的对话一定在最上面，不用翻。
+ */
+function mergeSummarySnapshot(
+  summaries: ChatSessionSummary[],
+  local: ChatSession[],
+): ChatSession[] {
+  const merged = new Map<string, ChatSession>();
+  for (const summary of summaries) merged.set(summary.id, summaryToChatSession(summary));
+  for (const session of local) {
+    const fromDb = merged.get(session.id);
+    if (!fromDb) {
+      // 内存里有、库里还没有（刚新建 / 刚发完还没写进去）→ 保留
+      merged.set(session.id, session);
+      continue;
+    }
+    if (session.messages.length > 0) {
+      merged.set(session.id, {
+        ...fromDb,
+        messages: session.messages,
+        messageCount: session.messages.length,
+        updatedAt: Math.max(fromDb.updatedAt, session.updatedAt),
+      });
+    }
+  }
+  return [...merged.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+/**
  * 上一次启用过的工具（v5.2.1）
  *
  * v3.6.0 定的是「新对话的工具永远从零开始」，理由是分组只该由人显式开启。
@@ -308,6 +345,8 @@ export function ChatPage() {
   /** v6.3.1: 正在跑 agent loop 的会话集合（不再只允许一条） */
   const [runningIds, setRunningIds] = useState<Set<string>>(() => new Set());
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  /** v7.0.1：每次「新建对话 / 新会话发出第一条」+1，侧栏据此把列表滚回顶部（新行一定看得见） */
+  const [historyTopSignal, setHistoryTopSignal] = useState(0);
   const [isMobile, setIsMobile] = useState(() => window.innerWidth < 768);
   /** v4.3.0: 删除轮次后的 5 秒撤销快照（含删除前的完整 messages） */
   const [turnUndo, setTurnUndo] = useState<{ sessionId: string; prev: ChatMessage[]; count: number } | null>(null);
@@ -510,7 +549,13 @@ export function ChatPage() {
     if (!detail) return null;
     const ui = detail as unknown as ChatSession;
     const next = sessionsRef.current.map(s => s.id === id
-      ? { ...s, ...ui, messageCount: ui.messages.length }
+      ? {
+          ...s,
+          ...ui,
+          // v7.0.1：正文读出来是空的但库里有 message_count 时，**不能**把 messageCount 洗成 0。
+          // 否则这条正常对话会被判成「空会话」，之后点「新建对话」就被它顶替（列表看着没变化）。
+          messageCount: ui.messages.length > 0 ? ui.messages.length : (s.messageCount ?? 0),
+        }
       : s
     );
     sessionsRef.current = next;
@@ -876,8 +921,9 @@ export function ChatPage() {
         // 先读摘要（不含 messages），再只加载当前会话的正文
         const summaries = await loadChatSessionSummaries();
         if (!mounted) return;
+        // v7.0.1：合并而不是替换 —— 进页面瞬间如果有「刚建还没落库」的会话，不能被抹掉
         const base = summaries.length > 0
-          ? summaries.map(summaryToChatSession)
+          ? mergeSummarySnapshot(summaries, sessionsRef.current)
           : sessionsRef.current;
         sessionsRef.current = base;
         setSessions(base);
@@ -1321,11 +1367,18 @@ export function ChatPage() {
     const inheritTools = readLastMcpTools();
     const emptySession = sessions.find(s => (s.messageCount ?? s.messages.length) === 0);
     if (emptySession) {
-      // 复用已有空会话时，把当前思考模式同步过去（v2.11.0：新对话继承当前开关，避免"刚开了又关"）
-      // v5.2.1：工具也一起带上 —— 空会话里没有对话内容，工具没有"属于那一轮"的语义
-      persistSessions(sessions.map(s => s.id === emptySession.id
-        ? { ...s, thinkingEnabled, thinkingEffort, mcpEnabledTools: inheritTools }
-        : s));
+      /* v7.0.1：复用空会话时**必须把它顶到最前面并刷新 updatedAt**。
+       * 旧代码只改了思考开关/工具，没有动 updatedAt —— 于是这条会话还躺在列表原来的位置
+       * （89 条对话时可能在第 40 行），用户点完「新建对话」什么都没变，
+       * 观感就是「新建没生效，退出重进才看到」。 */
+      const revived = {
+        ...emptySession,
+        thinkingEnabled,
+        thinkingEffort,
+        mcpEnabledTools: inheritTools,
+        updatedAt: Date.now(),
+      };
+      persistSessions([revived, ...sessions.filter(s => s.id !== emptySession.id)]);
       // v3.5.0: 复用空会话 = 从空白开始，清掉它可能残留的旧草稿（否则切换 effect 会把它恢复回来）
       deleteChatDraft(emptySession.id);
       setCurrentSessionId(emptySession.id);
@@ -1346,6 +1399,8 @@ export function ChatPage() {
       persistSessions([newSession, ...sessions]);
       setCurrentSessionId(newSession.id);
     }
+    // v7.0.1：把侧栏列表滚回顶部 —— 新会话就在第一行，不用用户自己去翻
+    setHistoryTopSignal(v => v + 1);
     setInput('');
     setAttachedPromptIds([]);
     setMcpSelectedIds(new Set());
@@ -1641,16 +1696,8 @@ export function ChatPage() {
         // summaryToChatSession 会把 messages 清空（摘要态，切过去才按需拉），整表替换
         // 就等于让当前会话瞬间变成 `messages: []` → 容器先渲染成欢迎页（矮矮一屏）→
         // scrollTop 被浏览器夹到 0 → 真实消息回来时人已经被送到最顶端了。
-        const prevById = new Map(sessionsRef.current.map(s => [s.id, s]));
-        const next = summaries.map(summary => {
-          const fresh = summaryToChatSession(summary);
-          const prev = prevById.get(summary.id);
-          // 只保留「确实已经加载过」的正文；没加载过的仍走按需加载
-          if (prev && prev.messages.length > 0) {
-            return { ...fresh, messages: prev.messages, messageCount: prev.messages.length };
-          }
-          return fresh;
-        });
+        // v7.0.1：并进 mergeSummarySnapshot，顺带保证「内存里有但库里还没有」的会话不被抹掉。
+        const next = mergeSummarySnapshot(summaries, sessionsRef.current);
         sessionsRef.current = next;
         setSessions(next);
         const current = next.find(s => s.id === currentSessionIdRef.current);
@@ -1764,6 +1811,8 @@ export function ChatPage() {
       baseSessions = [session, ...sessions];
       persistSessions(baseSessions);
       setCurrentSessionId(sessionId);
+      // v7.0.1：空态直接发消息也会新建会话 → 同样把侧栏列表滚回顶部
+      setHistoryTopSignal(v => v + 1);
     }
 
     /* === v3.5.3: 图片落盘 + 读取给模型的 base64 ===
@@ -2991,6 +3040,7 @@ export function ChatPage() {
         sessions={sessions}
         currentSessionId={currentSessionId}
         sidebarOpen={sidebarOpen}
+        historyTopSignal={historyTopSignal}
         isMobile={isMobile}
         modelOptions={modelOptions}
         renamingId={renamingId}
