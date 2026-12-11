@@ -45,6 +45,13 @@ export interface DrawResult {
   bytes: Uint8Array;
   /** 生成对象 key（缓存用） */
   uri: string;
+  /**
+   * 签名下载链（临时，手机/桌面端可直接裸 GET）。
+   *
+   * ⚠️ 由 TRAE 对象存储签发，**会过期**——当天用没问题，别写进需要长期引用的地方。
+   * 本地 OpenAI 端点默认不把它交给客户端，而是走自己的 /v1/images/content/<id>。
+   */
+  url: string;
   /** 本次是否命中缓存（没扣积分） */
   cached: boolean;
   /** 实际用的账号 uid */
@@ -220,6 +227,13 @@ export interface DrawOptions {
   prompt: string;
   /** 默认 1920x1920（总像素下限 3686400） */
   imageSize?: string;
+  /**
+   * 跳过 uri 缓存（只读不写）。
+   *
+   * 「一次要 N 张」时必须对第 2 张起打开：同 prompt+size 会直接命中上一张的 uri，
+   * 结果是 N 张一模一样的图（虽然 0 积分，但等于白要）。
+   */
+  skipCache?: boolean;
 }
 
 export async function drawTraeImage(options: DrawOptions): Promise<DrawResult> {
@@ -234,14 +248,15 @@ export async function drawTraeImage(options: DrawOptions): Promise<DrawResult> {
   let credential = await ensureFreshCredential(pickDrawCredential(creds));
 
   // 缓存命中：同一 prompt+size 只生成一次，重取零计费
-  const cachedUri = cacheGet(prompt, size);
+  const cachedUri = options.skipCache ? null : cacheGet(prompt, size);
   if (cachedUri) {
     try {
       const url = await resolveSignedUrl(credential, cachedUri);
       const bytes = await downloadSigned(url);
-      return { bytes, uri: cachedUri, cached: true, uid: credential.uid };
+      return { bytes, uri: cachedUri, url, cached: true, uid: credential.uid };
     } catch {
-      cacheSet(prompt, size, ''); // 清掉坏缓存走重新生成
+      // 清掉坏缓存走重新生成（skipCache 时不动缓存，那是别人要用的）
+      if (!options.skipCache) cacheSet(prompt, size, '');
     }
   }
 
@@ -255,14 +270,14 @@ export async function drawTraeImage(options: DrawOptions): Promise<DrawResult> {
     const msg = typeof gen.message === 'string' ? gen.message : JSON.stringify(gen).slice(0, 160);
     throw new Error(`生成失败（没拿到对象 key）：${msg}`);
   }
-  cacheSet(prompt, size, uri);
+  if (!options.skipCache) cacheSet(prompt, size, uri);
 
   // 2. 换签名 URL（零计费）
   const url = await resolveSignedUrl(credential, uri);
 
   // 3. 裸 GET 下载（签名在 query，不带任何 Trae 头）
   const bytes = await downloadSigned(url);
-  return { bytes, uri, cached: false, uid: credential.uid };
+  return { bytes, uri, url, cached: false, uid: credential.uid };
 }
 
 async function resolveSignedUrl(credential: TraeCredential, uri: string): Promise<string> {

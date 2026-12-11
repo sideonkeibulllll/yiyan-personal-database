@@ -23,6 +23,7 @@ import com.getcapacitor.annotation.CapacitorPlugin
  * - `stop()`
  * - 事件 `localRequest`：`{ requestId, method, path, query, headers, body }`
  * - `respond({ requestId, status, headers, body })`   一次性
+ * - `respondBase64({ requestId, status, headers, bodyBase64 })` 一次性二进制（图片）
  * - `streamStart({ requestId, status, headers })`      开始 chunked
  * - `streamChunk({ requestId, text })`                 写一块
  * - `streamEnd({ requestId })`                         结束
@@ -79,6 +80,19 @@ class LocalHttpServerPlugin : Plugin(), LocalHttpServerCore.Listener {
         }
         val status = call.getInt("status", 200) ?: 200
         val ok = LocalHttpServerCore.respond(requestId, status, readHeaders(call), call.getString("body") ?: "")
+        call.resolve(JSObject().put("ok", ok))
+    }
+
+    @PluginMethod
+    fun respondBase64(call: PluginCall) {
+        val requestId = call.getString("requestId")
+        if (requestId.isNullOrBlank()) {
+            call.reject("requestId is required")
+            return
+        }
+        val status = call.getInt("status", 200) ?: 200
+        val payload = call.getString("bodyBase64") ?: ""
+        val ok = LocalHttpServerCore.respondBase64(requestId, status, readHeaders(call), payload)
         call.resolve(JSObject().put("ok", ok))
     }
 

@@ -606,7 +606,12 @@ export interface LocalApiConfig {
 /** 本地端点的默认端口（避开 8080 一类常被占用的） */
 export const LOCAL_API_DEFAULT_PORT = 4127;
 
-/** 生成一个本地端点访问密钥（`sk-yiyan-` + 48 位 hex） */
+/**
+ * 生成一个本地端点访问密钥（`sk_yiyan_` + 48 位 hex）。
+ *
+ * ⚠️ 分隔符必须是**下划线**不能是横杠：DSH 这类客户端要求「凭据名只能包含字母、
+ * 数字和下划线」，用 `sk-yiyan-…` 会让同一串既当不了值也填不进凭据名。
+ */
 export function generateLocalApiKey(): string {
   const bytes = new Uint8Array(24);
   if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
@@ -615,7 +620,7 @@ export function generateLocalApiKey(): string {
     for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
   }
   const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
-  return `sk-yiyan-${hex}`;
+  return `sk_yiyan_${hex}`;
 }
 
 /** 联网搜索可用的引擎 ID（v3.6.7 只留两家，都用 Key 换质量）。 */

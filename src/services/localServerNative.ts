@@ -16,6 +16,7 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { handleLocalApiRequest, type LocalApiDeps, type LocalApiResult } from '@/services/localApiServer'
 import { notifyTraeCredentialRotated } from '@/services/ai'
+import { drawTraeImage } from '@/services/traeImage'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { PROVIDER_PRESETS, LOCAL_API_DEFAULT_PORT } from '@/types'
 
@@ -39,6 +40,18 @@ interface LocalApiServerPlugin {
     headers?: Record<string, string>
     body?: string
   }): Promise<{ ok: boolean }>
+  /**
+   * 二进制一次性响应（v7.0.5）：`bodyBase64` 由原生解码成字节再写。
+   *
+   * 不能拿 `respond` 传图片：那边会把字符串按 UTF-8 编码，图片里 0x80 以上的字节
+   * 会被替换成 U+FFFD，最后拿到一张废图。
+   */
+  respondBase64(options: {
+    requestId: string
+    status: number
+    headers?: Record<string, string>
+    bodyBase64: string
+  }): Promise<{ ok: boolean }>
   streamStart(options: {
     requestId: string
     status: number
@@ -58,6 +71,9 @@ export const DEFAULT_LOCAL_API_PORT = LOCAL_API_DEFAULT_PORT
 /** 事件监听只注册一次（多次 start 不该叠加监听器） */
 let listenerHandle: { remove: () => Promise<void> } | null = null
 
+/** 实际监听端口（0 = 没跑）。生成图片时要拿它拼本地图片链 */
+let activePort = 0
+
 export function hasNativeLocalApi(): boolean {
   return Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('LocalApiServer')
 }
@@ -75,12 +91,27 @@ function currentDeps(): LocalApiDeps {
       const models = useSettingsStore.getState().settings.ai?.providers?.trae?.models
       return models !== undefined && models.length > 0 ? models : [...PROVIDER_PRESETS.trae.models]
     },
+    // 生图：直接把 draw_image 的后端接上去（凭据、账号倾向、uri 缓存全由它自己管）
+    drawImage: (options) => drawTraeImage(options),
+    // 本地图片链的前缀；端口还没拿到就返回 undefined，协议层会回落 TRAE 签名链
+    getBaseUrl: () => (activePort > 0 ? `http://127.0.0.1:${activePort}/v1` : undefined),
   }
 }
 
-/** 把一次处理结果写回 socket（一次性 or chunked） */
+/** 把一次处理结果写回 socket（二进制 / 一次性 / chunked） */
 async function writeBack(requestId: string, result: LocalApiResult): Promise<void> {
   const headers = { ...result.headers }
+
+  if (result.stream === undefined && result.bodyBase64 !== undefined) {
+    // 图片走这条：原生解 base64 后按字节写，Content-Length 由原生算
+    await LocalApiServer.respondBase64({
+      requestId,
+      status: result.status,
+      headers,
+      bodyBase64: result.bodyBase64,
+    })
+    return
+  }
 
   if (result.stream === undefined) {
     await LocalApiServer.respond({
@@ -173,6 +204,8 @@ export async function startLocalApiServer(port = DEFAULT_LOCAL_API_PORT): Promis
   }
   await ensureListener()
   const result = await LocalApiServer.start({ port })
+  // 记住真实端口：生成图片时要用它拼 `http://127.0.0.1:<port>/v1/images/content/...`
+  activePort = result.port
   return result
 }
 
@@ -180,6 +213,7 @@ export async function startLocalApiServer(port = DEFAULT_LOCAL_API_PORT): Promis
 export async function stopLocalApiServer(): Promise<void> {
   if (!hasNativeLocalApi()) return
   await LocalApiServer.stop().catch(() => undefined)
+  activePort = 0
   if (listenerHandle !== null) {
     await listenerHandle.remove().catch(() => undefined)
     listenerHandle = null
@@ -190,7 +224,10 @@ export async function stopLocalApiServer(): Promise<void> {
 export async function getLocalApiStatus(): Promise<{ running: boolean; port: number }> {
   if (!hasNativeLocalApi()) return { running: false, port: 0 }
   try {
-    return await LocalApiServer.status()
+    const next = await LocalApiServer.status()
+    // 服务是进程级 object，App 重启后 socket 可能还在 —— 顺手把端口捞回来
+    activePort = next.running ? next.port : 0
+    return { running: next.running, port: next.port }
   } catch {
     return { running: false, port: 0 }
   }

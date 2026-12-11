@@ -175,8 +175,41 @@ export function LocalApiPanel({ markDirty }: LocalApiPanelProps) {
       <div className="settings-subsection-title">怎么接</div>
       <div className="form-group">
         <span className="form-hint">
-          Base URL 填 {address}，API Key 填上面那串。模型 ID 必须用本应用列表里的名字（比如 GLM-5.3），
+          Base URL 必须写 `http://`（明文），**千万不能填 `https://`** —— 这个端点是裸 HTTP/1.1，
+          没有 TLS；客户端拿 https 去连会卡在握手，表现是「一直转圈然后超时」。
+        </span>
+        <span className="form-hint">
+          地址填 {address}，API Key 填上面那串。模型 ID 必须用本应用列表里的名字（比如 GLM-5.3），
           手填别的 id 会报 4001。能收图的模型有限（glm-5.3 收图会 3003），拿不准就把「输入类型」设成纯文本。
+        </span>
+      </div>
+
+      <div className="settings-subsection-title">画图也能接</div>
+      <div className="form-group">
+        <span className="form-hint">
+          同一个 Base URL 兼做 OpenAI 图片接口（`POST /v1/images/generations`），后端是 TRAE 文生图。
+          客户端里模型名随便填（`gpt-image-1`、`GPT Image 2` 都行，会被忽略），只有 prompt 有用。
+        </span>
+        <span className="form-hint">
+          尺寸会自动抬到 TRAE 认的范围（最小 1920 边、总像素 3686400~16777216）：
+          客户端传 `1024x1024` 实际按 `1920x1920` 出图，约 8.8 积分/张；同一 prompt 重画命中缓存不扣费。
+          `n&gt;1` 会逐张生成、逐张扣费。
+        </span>
+        <span className="form-hint">
+          回给客户端的图片链是 `127.0.0.1` 本地地址（应用活着就一直有效），不是 TRAE 的临时签名链；
+          应用重启后旧链失效，需要重新生成。浏览器类客户端拉不了本机图，这时改用 `response_format: b64_json`。
+        </span>
+      </div>
+
+      <div className="settings-subsection-title">给插件 / 网页用</div>
+      <div className="form-group">
+        <span className="form-hint">
+          端点带完整跨域支持（`OPTIONS` 预检 + `Access-Control-Allow-Origin` 回显 + 私有网络放行），
+          WebView 或浏览器里的插件可以直接 `fetch` 过来，不会卡在预检上。
+        </span>
+        <span className="form-hint">
+          探活用 `GET /v1`，返回里 `capabilities` 会告诉你这台机器现在能不能画图。
+          插件里请用 `response_format: b64_json` 拿图 —— 本机 http 图片在 https 页面里会被混合内容拦掉。
         </span>
       </div>
     </div>

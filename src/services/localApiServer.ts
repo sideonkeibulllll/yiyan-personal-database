@@ -9,6 +9,15 @@
  *
  * 链路：客户端 ──OpenAI /v1──> 本文件 ──SOLO──> TRAE
  *
+ * ## 支持的路由（v7.0.5）
+ *
+ *  - `GET  /v1`                        健康检查（免鉴权）
+ *  - `GET  /v1/models`                 模型列表
+ *  - `POST /v1/chat/completions`       对话（流式 + 非流式）
+ *  - `POST /v1/images/generations`     文生图 → TRAE seedream
+ *  - `GET  /v1/images/content/<id>`    本地图片正文（免鉴权，见下方注释）
+ *  - `OPTIONS *`                       跨域预检（免鉴权，给 WebView 插件用）
+ *
  * ## 本文件刻意不 import 任何 Capacitor / React 的东西
  *
  * 一切外部依赖都从 {@link LocalApiDeps} 注入，因此这个模块可以原样打包到
@@ -40,10 +49,26 @@ export interface LocalApiRequest {
 export interface LocalApiResult {
   status: number
   headers: Record<string, string>
-  /** 一次性 body；与 `stream` 二选一 */
+  /** 一次性 body；与 `bodyBase64` / `stream` 三选一 */
   body?: string
+  /**
+   * 二进制 body（base64）。
+   *
+   * 宿主必须**先解码成字节**再写 socket，不能当 UTF-8 字符串写出去 ——
+   * 否则图片里 0x80 以上的字节会被替换成 U+FFFD，客户端拿到的是废图。
+   */
+  bodyBase64?: string
   /** 流式 body（SSE）；有值时忽略 `body` */
   stream?: ReadableStream<Uint8Array>
+}
+
+/** 宿主「画一张图」的最小能力（协议层不碰 store / Capacitor） */
+export interface LocalDrawImageResult {
+  bytes: Uint8Array
+  /** TRAE 签发的临时下载链（会过期，只在没注入 baseUrl 时兜底给客户端） */
+  url: string
+  cached: boolean
+  uid: string
 }
 
 /** 宿主（App / 测试脚本）必须提供的外部能力 */
@@ -58,9 +83,159 @@ export interface LocalApiDeps {
   getModels: () => string[]
   /** 访问密钥；返回空串表示没配置 → 一律拒绝（不开放无鉴权端点） */
   getApiKey: () => string
+  /**
+   * 文生图（`/v1/images/generations` 的后端）。
+   *
+   * 不注入时该路由回 501 —— 协议层绝不自己去 import `traeImage.ts`，
+   * 那边顶层挂着 zustand / Capacitor，一引进来这个模块就没法脱离安卓单测了。
+   */
+  drawImage?: (options: { prompt: string; imageSize: string; skipCache?: boolean }) => Promise<LocalDrawImageResult>
+  /** 本机对外的 Base URL（如 `http://127.0.0.1:4127/v1`），拼接本地图片链用；拿不到就返回 undefined */
+  getBaseUrl?: () => string | undefined
 }
 
 const JSON_HEADERS = { 'Content-Type': 'application/json; charset=utf-8' }
+
+// ===== 本地图片暂存（/v1/images/content/<id>） =====
+
+/**
+ * 生成出来的图暂存在内存，客户端拿 `http://127.0.0.1:<port>/v1/images/content/<id>`。
+ *
+ * 为什么不直接把 TRAE 的签名链交给客户端：
+ *  - 签名链是**临时**的（过期即 404），客户端很可能把它写进自己的聊天历史，隔天就裂
+ *  - 本地 id 只要进程活着就一直能读，还顺便省掉一次公网下载
+ *
+ * 只放内存、不落盘：这些图没有任何持久化语义（要长期留的走作品夹）。
+ */
+interface StoredImage {
+  bytes: Uint8Array
+  contentType: string
+  at: number
+}
+
+const STORED_IMAGES = new Map<string, StoredImage>()
+/** 最多留几张（LRU 挤掉最旧的）；每张 1920 方图约几百 KB，24MB 是宽松上限 */
+const IMAGE_STORE_MAX_COUNT = 8
+const IMAGE_STORE_MAX_BYTES = 24 * 1024 * 1024
+
+/** 按魔数猜类型（TRAE 目前回 jpg，但别赌它永远不变） */
+function sniffImageType(bytes: Uint8Array): string {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg'
+  if (bytes.length >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png'
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+  ) return 'image/webp'
+  return 'image/jpeg'
+}
+
+/** 随机 id（32 hex）：不可猜即可，这里不是密码学用途 */
+function randomImageId(): string {
+  const cryptoObj = (globalThis as { crypto?: Crypto }).crypto
+  if (cryptoObj !== undefined && typeof cryptoObj.randomUUID === 'function') {
+    return cryptoObj.randomUUID().replace(/-/g, '')
+  }
+  return Math.random().toString(16).slice(2) + Math.random().toString(16).slice(2)
+}
+
+/** 存一张图，返回它的 id（超限时按写入时间挤掉最旧的） */
+function storeImage(bytes: Uint8Array): string {
+  const id = randomImageId()
+  STORED_IMAGES.set(id, { bytes, contentType: sniffImageType(bytes), at: Date.now() })
+  const keys = [...STORED_IMAGES.keys()]
+  let total = 0
+  for (const key of keys) total += STORED_IMAGES.get(key)?.bytes.length ?? 0
+  while (keys.length > 0 && (STORED_IMAGES.size > IMAGE_STORE_MAX_COUNT || total > IMAGE_STORE_MAX_BYTES)) {
+    const oldest = keys.shift()
+    if (oldest === undefined) break
+    total -= STORED_IMAGES.get(oldest)?.bytes.length ?? 0
+    STORED_IMAGES.delete(oldest)
+  }
+  return id
+}
+
+function getStoredImage(id: string): StoredImage | undefined {
+  const hit = STORED_IMAGES.get(id)
+  if (hit !== undefined) hit.at = Date.now()
+  return hit
+}
+
+/** 字节 → base64（分段拼接，避免超大字符串的 O(n²) 复制） */
+function bytesToBase64(bytes: Uint8Array): string {
+  const chunks: string[] = []
+  const chunk = 0x8000
+  for (let i = 0; i < bytes.length; i += chunk) {
+    chunks.push(String.fromCharCode(...bytes.subarray(i, i + chunk)))
+  }
+  return btoa(chunks.join(''))
+}
+
+// ===== 生图尺寸归一化 =====
+
+/** TRAE 文生图的硬边界（实测：总像素 3686400~16777216） */
+const DRAW_MIN_PIXELS = 3_686_400
+const DRAW_MAX_PIXELS = 16_777_216
+/** 档位下限：TRAE 最小就是 1920 起的方图，比它窄会 400 */
+const DRAW_MIN_EDGE = 1920
+const DRAW_MAX_EDGE = 4096
+
+function roundTo8(value: number): number {
+  return Math.max(8, Math.round(value / 8) * 8)
+}
+
+/**
+ * 把客户端给的各种尺寸收敛成 TRAE 认的尺寸。
+ *
+ * 这一步不能省：GPT Image / DALL·E 的标准尺寸是 `1024x1024`，总像素只有下限的
+ * 28% —— 原样透传必然 400。这里等比放大到刚好过线，宽高比保持。
+ */
+export function normalizeImageSize(raw: unknown): string {
+  if (typeof raw !== 'string') return '1920x1920'
+  const text = raw.trim().toLowerCase()
+  if (text.length === 0 || text === 'auto') return '1920x1920'
+  // TRAE 原生档位（2k / 3k / 4k）：原样透传，别硬换算成像素
+  if (/^[234]k$/.test(text)) return text
+
+  const matched = /^(\d{2,5})x(\d{2,5})$/.exec(text)
+  if (matched === null) return '1920x1920'
+
+  let width = Math.min(DRAW_MAX_EDGE, Math.max(64, Number(matched[1])))
+  let height = Math.min(DRAW_MAX_EDGE, Math.max(64, Number(matched[2])))
+
+  // 1) 总像素不足 → 等比放大
+  if (width * height < DRAW_MIN_PIXELS) {
+    const factor = Math.sqrt(DRAW_MIN_PIXELS / (width * height))
+    width = roundTo8(width * factor)
+    height = roundTo8(height * factor)
+  }
+  // 2) 窄边不够 1920 → 以窄边为 1920 再放大
+  const minEdge = Math.min(width, height)
+  if (minEdge < DRAW_MIN_EDGE) {
+    const factor = DRAW_MIN_EDGE / minEdge
+    width = roundTo8(width * factor)
+    height = roundTo8(height * factor)
+  }
+  // 3) 超上限 → 等比缩回（先不越界，最后再夹一次单边）
+  if (width * height > DRAW_MAX_PIXELS) {
+    const factor = Math.sqrt(DRAW_MAX_PIXELS / (width * height))
+    width = roundTo8(width * factor)
+    height = roundTo8(height * factor)
+  }
+  // 4) 四舍五入可能又掉回下限以下 → 补最后一档
+  if (width * height < DRAW_MIN_PIXELS) {
+    const factor = Math.sqrt(DRAW_MIN_PIXELS / (width * height))
+    width = roundTo8(width * factor)
+    height = roundTo8(height * factor)
+  }
+  // 5) 夹单边后重新校验：极端长宽比（100x4000 这种）夹到 4096 会把总像素压回下限以下，
+  //    这种尺寸 TRAE 本来也不收，直接回落方图
+  const finalWidth = Math.min(DRAW_MAX_EDGE, width)
+  const finalHeight = Math.min(DRAW_MAX_EDGE, height)
+  const finalPixels = finalWidth * finalHeight
+  if (finalPixels < DRAW_MIN_PIXELS || finalPixels > DRAW_MAX_PIXELS) return '1920x1920'
+  return `${finalWidth}x${finalHeight}`
+}
 
 /** 出错时按 OpenAI 的错误形状返回，客户端能直接显示 message */
 function errorResult(status: number, message: string, type = 'invalid_request_error'): LocalApiResult {
@@ -90,7 +265,7 @@ function checkApiKey(headers: Record<string, string>, expected: string): LocalAp
   const alt = (headers['x-api-key'] ?? '').trim()
   const provided = bearer.length > 0 ? bearer : alt
   if (provided === expected) return null
-  return errorResult(401, '访问密钥无效：请填记忆库里显示的那串 sk-yiyan-…', 'authentication_error')
+  return errorResult(401, '访问密钥无效：请填记忆库里显示的那串 sk_yiyan_…（旧版的 sk-yiyan-… 也仍然有效）', 'authentication_error')
 }
 
 /** 允许从请求体透传给 SOLO 的字段（白名单：多一个字段就可能 4001） */
@@ -169,14 +344,58 @@ function modelsResult(models: string[]): LocalApiResult {
 }
 
 /**
+ * 跨域头。
+ *
+ * DSH 这类客户端的「插件」多半是 WebView / 浏览器里跑的 JS：它从自己的 origin 去
+ * fetch `http://127.0.0.1:<port>`，属于跨域 + 私有网络访问，会先发一次 OPTIONS 预检。
+ * 之前这里一个 CORS 头都没发，插件那边只会看到 `Failed to fetch`，看起来像服务端死了。
+ *
+ * 回显 Origin 而不是 `*`：带 `Authorization` 的请求在部分 WebView 里对通配符更挑，
+ * 回显最稳；`Vary: Origin` 防止中间层把响应缓存串味。
+ */
+function corsHeaders(headers: Record<string, string>): Record<string, string> {
+  const origin = (headers['origin'] ?? headers['Origin'] ?? '').trim()
+  return {
+    'Access-Control-Allow-Origin': origin.length > 0 ? origin : '*',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Api-Key, Accept',
+    // Chrome 的私有网络访问（PNA）：非 loopback 的 origin 打 127.0.0.1 要显式放行
+    'Access-Control-Allow-Private-Network': 'true',
+    Vary: 'Origin',
+  }
+}
+
+/**
  * 处理一次请求。
  *
- * 只做路由与协议翻译，不碰任何持久化 —— 凭据读写全交给 deps。
+ * 外层只做两件事：应答跨域预检、给所有响应补 CORS 头。
+ * 真正的路由与协议翻译在 {@link routeRequest}。
  */
 export async function handleLocalApiRequest(
   req: LocalApiRequest,
   deps: LocalApiDeps,
 ): Promise<LocalApiResult> {
+  const isPreflight = req.method.toUpperCase() === 'OPTIONS'
+  if (isPreflight) {
+    /* 预检**不能鉴权**：浏览器发 OPTIONS 时不带 Authorization，校验只会让所有
+     * 跨域请求死在预检上。它本身也不泄露任何数据，真正的鉴权在后面那道。 */
+    return {
+      status: 200,
+      headers: {
+        ...corsHeaders(req.headers),
+        'Access-Control-Max-Age': '600',
+        'Content-Type': 'application/json; charset=utf-8',
+      },
+      body: '{}',
+    }
+  }
+
+  const result = await routeRequest(req, deps)
+  return { ...result, headers: { ...result.headers, ...corsHeaders(req.headers) } }
+}
+
+/** 真正的路由 */
+async function routeRequest(req: LocalApiRequest, deps: LocalApiDeps): Promise<LocalApiResult> {
   const method = req.method.toUpperCase()
   const path = req.path.replace(/\/+$/, '') || '/'
 
@@ -186,7 +405,30 @@ export async function handleLocalApiRequest(
     return {
       status: 200,
       headers: JSON_HEADERS,
-      body: JSON.stringify({ status: 'ok', service: 'yiyan-local-trae', models: deps.getModels().length }),
+      body: JSON.stringify({
+        status: 'ok',
+        service: 'yiyan-local-trae',
+        models: deps.getModels().length,
+        // 能力探测：插件靠这个判断有没有生图，别让它用试错法
+        capabilities: deps.drawImage === undefined ? ['chat'] : ['chat', 'image'],
+      }),
+    }
+  }
+
+  // 本地图片正文：**免鉴权**。
+  // <img src> / 客户端的图片下载器不会带 Authorization，再校验一轮只会得到 401 破图。
+  // 安全性靠「32 位随机 id + 只监听 127.0.0.1」：同机的其他应用猜不到 id。
+  if (path.startsWith('/v1/images/content/')) {
+    if (method !== 'GET') return errorResult(405, '只接受 GET')
+    const id = path.slice('/v1/images/content/'.length)
+    const hit = id.length > 0 ? getStoredImage(id) : undefined
+    if (hit === undefined) {
+      return errorResult(404, '图片不在了（应用重启或缓存被挤出内存，重新生成一次即可）')
+    }
+    return {
+      status: 200,
+      headers: { 'Content-Type': hit.contentType, 'Cache-Control': 'public, max-age=86400' },
+      bodyBase64: bytesToBase64(hit.bytes),
     }
   }
 
@@ -202,6 +444,11 @@ export async function handleLocalApiRequest(
   if (path === '/v1/chat/completions') {
     if (method !== 'POST') return errorResult(405, '只接受 POST')
     return chatCompletions(req, deps)
+  }
+
+  if (path === '/v1/images/generations') {
+    if (method !== 'POST') return errorResult(405, '只接受 POST')
+    return imageGenerations(req, deps)
   }
 
   return errorResult(404, `未知路径：${path}`)
@@ -249,6 +496,98 @@ async function chatCompletions(req: LocalApiRequest, deps: LocalApiDeps): Promis
 interface ChatContext {
   credential: NonNullable<ReturnType<typeof pickCredential>>
   onCredentialRotated: (next: NonNullable<ReturnType<typeof pickCredential>>) => void
+}
+
+/** 客户端想要哪种图片回法（对外 URL / base64 / 都行） */
+type ImageFormat = 'url' | 'b64' | 'both'
+
+/**
+ * `/v1/images/generations` 主流程（OpenAI 语义 → TRAE 文生图）。
+ *
+ * 与 chat 的区别：**不产生对话上下文、不参与前缀缓存**，每次都是独立的三步取图
+ * （生成扣积分 → 换签名链 → 下载）。同 prompt+size 有 uri 缓存，所以「重画同一句」
+ * 是 0 积分，但 `n > 1` 时必须对第 2 张起关掉缓存，否则拿到 N 张同一张图。
+ */
+async function imageGenerations(req: LocalApiRequest, deps: LocalApiDeps): Promise<LocalApiResult> {
+  const draw = deps.drawImage
+  if (draw === undefined) {
+    return errorResult(501, '这个版本的本地端点还没接生图能力', 'unsupported_error')
+  }
+
+  let payload: Record<string, unknown>
+  try {
+    payload = JSON.parse(req.body || '{}') as Record<string, unknown>
+  } catch {
+    return errorResult(400, '请求体不是合法 JSON')
+  }
+
+  const prompt = typeof payload.prompt === 'string' ? payload.prompt.trim() : ''
+  if (prompt.length === 0) return errorResult(400, 'prompt 不能为空')
+
+  /* 模型名只用来回显：TRAE 的 tool_text_to_image 不吃 model 参数，
+   * 客户端填 `gpt-image-1` / `GPT Image 2.5 flare` 随便怎样都行，不参与任何路由 */
+  const model = typeof payload.model === 'string' ? payload.model.trim() : ''
+
+  const requestedSize = typeof payload.size === 'string' ? payload.size.trim() : ''
+  const size = normalizeImageSize(requestedSize)
+
+  const rawCount = Number(payload.n)
+  const count = Number.isFinite(rawCount) ? Math.min(4, Math.max(1, Math.floor(rawCount))) : 1
+
+  const format: ImageFormat =
+    payload.response_format === 'url'
+      ? 'url'
+      : payload.response_format === 'b64_json'
+        ? 'b64'
+        : 'both' // 没传就两样都给：gpt-image 系只读 b64_json，老客户端只认 url
+
+  const baseUrl = deps.getBaseUrl?.()
+  const data: Array<{ url?: string; b64_json?: string; revised_prompt?: string }> = []
+  let cachedHits = 0
+  let partial: string | undefined
+
+  for (let index = 0; index < count; index += 1) {
+    let drawn: LocalDrawImageResult
+    try {
+      drawn = await draw({ prompt, imageSize: size, skipCache: index > 0 })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      // 第一张就失败 → 整单失败；后面的失败 → 把已经拿到的先还回去，别让前面的积分白烧
+      if (index === 0) return errorResult(502, message, 'upstream_error')
+      partial = message
+      break
+    }
+    if (drawn.cached) cachedHits += 1
+
+    const id = storeImage(drawn.bytes)
+    const entry: { url?: string; b64_json?: string; revised_prompt?: string } = { revised_prompt: prompt }
+    if (format !== 'b64') {
+      // 有 baseUrl 就给本地长链（进程活着期间一直可读）；没有才回落 TRAE 签名链
+      entry.url = baseUrl !== undefined && baseUrl.length > 0 ? `${baseUrl}/images/content/${id}` : drawn.url
+    }
+    if (format !== 'url') entry.b64_json = bytesToBase64(drawn.bytes)
+    data.push(entry)
+  }
+
+  return {
+    status: 200,
+    headers: JSON_HEADERS,
+    body: JSON.stringify({
+      created: Math.floor(Date.now() / 1000),
+      data,
+      // 非标准字段：标准客户端只读 data[].url / b64_json，多这几个键不会被当成错误，
+      // 但能让人一眼看出「这次有没有扣积分、尺寸被抬到了多少」
+      yiyan: {
+        model,
+        modelIgnored: model.length > 0,
+        size,
+        requestedSize: requestedSize.length > 0 ? requestedSize : undefined,
+        count: data.length,
+        cached: cachedHits,
+        partial,
+      },
+    }),
+  }
 }
 
 /** 流式：把 SOLO 回调直接翻译成 OpenAI SSE */

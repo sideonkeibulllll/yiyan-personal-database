@@ -1,5 +1,6 @@
 package com.yiyan.memorydb.trae
 
+import android.util.Base64
 import android.util.Log
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -118,6 +119,28 @@ object LocalHttpServerCore {
     fun respond(requestId: String, status: Int, headers: Map<String, String>, body: String): Boolean {
         val target = pending.remove(requestId) ?: return false
         return target.writeOnce(status, headers, body)
+    }
+
+    /**
+     * 一次性响应（二进制，v7.0.5）。
+     *
+     * JS 侧只能把图片以 base64 传过桥，这里解码成字节再按字节写。
+     * **不能走 `respond`**：那条路会把字符串按 UTF-8 编码，图片里 0x80 以上的字节
+     * 会被替换成 U+FFFD，客户端最终拿到的是废图。
+     */
+    fun respondBase64(requestId: String, status: Int, headers: Map<String, String>, base64: String): Boolean {
+        val target = pending.remove(requestId) ?: return false
+        val bytes = try {
+            Base64.decode(base64, Base64.DEFAULT)
+        } catch (e: IllegalArgumentException) {
+            Log.w(TAG, "base64 解码失败: ${e.message}")
+            return target.writeOnce(
+                400,
+                mapOf("Content-Type" to "text/plain; charset=utf-8"),
+                "图片响应解码失败",
+            )
+        }
+        return target.writeOnceBytes(status, headers, bytes)
     }
 
     /** 开始流式响应（写头 + 进入 chunked 模式） */
@@ -339,10 +362,14 @@ object LocalHttpServerCore {
         private var streaming = false
 
         @Synchronized
-        fun writeOnce(status: Int, headers: Map<String, String>, body: String): Boolean {
+        fun writeOnce(status: Int, headers: Map<String, String>, body: String): Boolean =
+            writeOnceBytes(status, headers, body.toByteArray(Charsets.UTF_8))
+
+        /** 按字节写（图片走这条；monitor 可重入，被 writeOnce 调用没问题） */
+        @Synchronized
+        fun writeOnceBytes(status: Int, headers: Map<String, String>, bytes: ByteArray): Boolean {
             if (closed) return false
             return try {
-                val bytes = body.toByteArray(Charsets.UTF_8)
                 writeHeader(status, headers, "Content-Length: ${bytes.size}\r\n")
                 out.write(bytes)
                 out.flush()
