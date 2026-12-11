@@ -680,10 +680,14 @@ export const PROVIDER_PRESETS: Record<AIProviderId, ProviderPreset> = {
     baseURL: 'https://trae-api-cn.mchost.guru',
     defaultModel: 'DeepSeek-V4.1-Flash',
     // v3.6.4：对齐 TRAE 官方「内置模型」文档（docs.trae.cn/ide_trae-built-in-models）
+    //
+    // v7.0.3 大清理：文档里有 ≠ SOLO 通道服务得了。下面这些当初是照文档抄的，
+    // 实测（三条通道全试）一律 4001「param is invalid」，等于点了就报错，已移除：
+    //   DeepSeek-V4-Flash / DeepSeek-V4-Pro / Seed-2.1-Pro-0915 / Seed-2.1-Turbo /
+    //   Seed-Code / Seed-Evolving
+    // 留下的每一个都单独发过请求验证（event:output 才算通过）。
     models: [
       'DeepSeek-V4.1-Flash',
-      'DeepSeek-V4-Flash',
-      'DeepSeek-V4-Pro',
       'GLM-5.3',
       'GLM-5.3-Flash',
       'GLM-5.3-FlashX',
@@ -696,10 +700,6 @@ export const PROVIDER_PRESETS: Record<AIProviderId, ProviderPreset> = {
       'Qwen3.8-Flash',
       'Qwen3.8-Max',
       'Qwen3.7-Plus',
-      'Seed-2.1-Pro-0915',
-      'Seed-2.1-Turbo',
-      'Seed-Code',
-      'Seed-Evolving',
       'Step-5-Preview',
     ],
     keyPlaceholder: '粘贴 TRAE 凭据 JSON（含 access_token / refresh_token / machine_id / device_id）',

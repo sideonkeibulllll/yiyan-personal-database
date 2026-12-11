@@ -188,7 +188,7 @@ async function requestTrae(endpoint: LiteEndpoint, opts: LiteRequestOpts): Promi
     return traeChat({ credential, model: endpoint.model, body, signal: opts.signal, onCredentialRotated });
   }
 
-  const webFetch = (window as any).CapacitorWebFetch as typeof fetch | undefined;
+  // 不传 fetchFn：TRAE 一律走原生流式插件（WebView fetch 发不出 UA / X-Device-Id）
   let full = '';
   let reasoningLen = 0;
   await streamTraeChat({
@@ -196,7 +196,6 @@ async function requestTrae(endpoint: LiteEndpoint, opts: LiteRequestOpts): Promi
     model: endpoint.model,
     body,
     signal: opts.signal,
-    fetchFn: webFetch ?? fetch,
     onCredentialRotated,
     callbacks: {
       onReasoning: (chunk) => {

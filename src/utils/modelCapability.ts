@@ -53,10 +53,6 @@ export interface ModelProbe {
   image?: boolean;
   /** 视频：true = 实测被接收，false = 实测被丢（SOLO 的 video_url 就是这种） */
   video?: boolean;
-  /** TRAE 走通的那条通道（solo_agent_lite / solo_work_lite…），下次直接用 */
-  channel?: string;
-  /** TRAE 该模型不吃 reasoning_effort（发过去就 4001），下次别再带 */
-  noThink?: boolean;
   /** 最近一次更新时间（毫秒） */
   at: number;
 }

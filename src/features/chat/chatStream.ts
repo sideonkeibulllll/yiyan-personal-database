@@ -203,8 +203,10 @@ export async function streamChatCompletion(
  * - 请求体要转成 SOLO 格式（由 trae.ts 内部完成）
  * - 响应是自定义 SSE 事件（output / done / error）
  *
- * 流式必须走 CapacitorWebFetch（原生 HTTP 不支持 response.body.getReader），
- * 而 TRAE 端点开放了 CORS，所以这条路是通的。
+ * 流式走**原生插件**（`aiProviders/traeStream.ts`）：TRAE 服务端要求
+ * `User-Agent` + `X-Device-Id` 同时存在，而这两个头在 WebView 的 fetch 里
+ * 一个设不了（禁止请求头）、一个会被 CORS 预检挡下 → 只能让原生读流再推回来。
+ * 详见 trae.ts 的 buildHeaders 注释。
  */
 export async function streamTraeCompletion(
   apiKey: string,
@@ -240,15 +242,14 @@ export async function streamTraeCompletion(
     body.max_tokens = 32000;
   }
 
-  const webFetch = (window as any).CapacitorWebFetch as typeof fetch | undefined;
-  const fetchFn = webFetch ?? fetch;
-
+  // 不传 fetchFn：streamTraeChat 默认走原生流式插件（traeStream.ts）。
+  // ⚠️ 别改回 CapacitorWebFetch —— TRAE 必需的 User-Agent / X-Device-Id 在 WebView
+  // fetch 里发不出去，加一个头就换一个 Failed to fetch。
   return streamTraeChat({
     credential,
     model,
     body,
     signal,
-    fetchFn,
     callbacks: {
       onReasoning: callbacks.onReasoning,
       onContent: callbacks.onContent,

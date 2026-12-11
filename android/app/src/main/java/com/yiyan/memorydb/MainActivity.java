@@ -13,6 +13,7 @@ import android.widget.Toast;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebViewClient;
+import com.yiyan.memorydb.trae.TraeStreamPlugin;
 import com.yiyan.memorydb.widget.WidgetBridgePlugin;
 import com.yiyan.memorydb.status.StatusReporterPlugin;
 
@@ -47,6 +48,10 @@ public class MainActivity extends BridgeActivity {
 
         // 在线状态桥接（v6.1.0）：同样在 super.onCreate 之前注册
         registerPlugin(StatusReporterPlugin.class);
+
+        // TRAE 流式通道（v7.0.3）：绕开 WebView CORS 发官方请求头，并保持真流式。
+        // 详见 trae/TraeStreamPlugin.kt 的类注释 —— 缺了它 TRAE 只会回 Failed to fetch。
+        registerPlugin(TraeStreamPlugin.class);
 
         super.onCreate(savedInstanceState);
 

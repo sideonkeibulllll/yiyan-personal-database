@@ -26,8 +26,7 @@
 
 // ── 端点与客户端常量 ──
 
-import { Capacitor } from '@capacitor/core'
-import { getProbe, recordProbe } from '@/utils/modelCapability'
+import { nativeStreamFetch } from '@/services/aiProviders/traeStream'
 
 const TRAE_AGENT_HOST = 'https://trae-api-cn.mchost.guru'
 const TRAE_OAUTH_HOST = 'https://api.trae.com.cn'
@@ -55,37 +54,44 @@ const TRAE_DEVICE_BRAND = 'Apple'
  * | `solo_work_lite`（旧默认） | 200K | 168K | 32K | `support_thinking: false` |
  * | `solo_agent_lite`（新默认） | 1M | 936K | 64K | light / high / extra_high |
  *
- * 2026-12-05 实测：work_lite / agent_lite / agent 三条通道对同一凭据都返回 200，
- * 所以默认走 agent_lite —— 1M 窗口 + 真思考档位 + 更大的输出上限。
- * 配置表里 agent_lite 组不包含的模型仍退回 work_lite（否则 4001）。
+ * v7.0.3 实测（穷举过 UI 列表里每个模型 × 三条通道，见 AGENT_LITE_MODELS 注释）：
+ * `solo_agent_lite` 能服务绝大多数模型；`solo_agent` 是「更宽松」的兜底通道，
+ * 少数模型（qwen3.8-flash / kimi-k2.8-preview）**只**认它。
  */
 const TRAE_FUNCTION = 'solo_work_lite'
 const TRAE_AGENT_FUNCTION = 'solo_agent_lite'
-/** v7.0.2 实测：solo_agent（不带 lite）是第三组，qwen3.8-flash 只在这里认得 */
+/** 兜底通道：qwen3.8-flash / kimi-k2.8-preview 只在这里认得 */
 const TRAE_SOLO_AGENT_FUNCTION = 'solo_agent'
 
 /**
- * 已确认在 `solo_agent_lite` 组里存在的模型 id（其余保持 work_lite）。
+ * 已确认在 `solo_agent_lite` 组里存在的模型 id。
  *
- * ⚠️ v7.0.2 实测纠正：`qwen3.8-flash` **不在 agent_lite / work_lite**，
- * 两条都 4001；它只在 `solo_agent` 组里能跑（带 X-Device-Id 头后实测通过）。
+ * v7.0.3 实测真值表（每个都单独打过请求，`event:output` 才算通过）：
+ * deepseek-v4.1-flash / glm-5.2 / glm-5.3 / glm-5.3-flash / glm-5.3-flashx /
+ * kimi-k3 / kimi-k3.1-pro / kimi-k3.1-pro-highspeed / mimo-v2.6-flash /
+ * mimo-v2.6-pro / minimax-m3 / qwen3.8-max / qwen-3.7-plus / step-5-preview → 全部 ✔
  */
 const AGENT_LITE_MODELS = new Set([
   'deepseek-v4.1-flash',
   'glm-5.3',
   'glm-5.3-flash',
   'glm-5.3-flashx',
+  'glm-5.2',
   'kimi-k3',
   'kimi-k3.1-pro',
+  'kimi-k3.1-pro-highspeed',
   'mimo-v2.6-flash',
   'mimo-v2.6-pro',
   'minimax-m3',
   'qwen3.8-max',
+  'qwen-3.7-plus',
+  'step-5-preview',
 ])
 
-/** 显式指定通道的模型（实测得来，优先于上面的默认分组） */
+/** 只认 `solo_agent` 的模型（在 agent_lite / work_lite 上一律 4001，已实测） */
 const MODEL_CHANNEL_OVERRIDES: Record<string, string> = {
   'qwen3.8-flash': TRAE_SOLO_AGENT_FUNCTION,
+  'kimi-k2.8-preview': TRAE_SOLO_AGENT_FUNCTION,
 }
 
 /** 按模型挑通道（未列出的模型保守走 work_lite） */
@@ -142,6 +148,8 @@ const TRAE_MODEL_IDS: Record<string, string> = {
   'Qwen3.7-Plus': 'qwen-3.7-plus',
   'Kimi-K3.1-Pro': 'kimi-k3.1-pro',
   'Kimi-K3.1-Pro-Highspeed': 'kimi-k3.1-pro-highspeed',
+  // v7.0.3 实测：step-5-preview 在 agent_lite 组里能跑，之前漏映射，大写名被原样透传 → 4001。
+  'Step-5-Preview': 'step-5-preview',
   // 下面这条是旧版列表里的名字，Trae 当前配置已没有它；留着只是为了
   // 老会话里存过这个 label 时不至于把大写名直接当 id 传过去。
   'Kimi-K2.8-Preview': 'kimi-k2.8-preview',
@@ -430,55 +438,45 @@ export async function refreshCredential(
 // ── 请求头 ──
 
 /**
- * 构造对话请求头。
+ * 构造 TRAE 请求头。
  *
- * ## v7.0.2 实测（重要，推翻了之前「只有三个头」的结论）
+ * ## v7.0.3 实测（推翻了 v7.0.2「只差 X-Device-Id」的结论）
  *
- * 2026-12-11 用真凭据直连实测：
- * - 只带 `Content-Type / Authorization / X-App-Id` → 服务端回 **4011**
- *   「your requests have exceeded the rate limit」——**但那是伪装**。
- *   换个模型、换个通道、等二十分钟，全是 4011。
- * - 加上 **`X-Device-Id`** 一个头 → 立刻变成正常流（首个事件是
- *   `session_id` + 计时信息，随后就是 `response` 正文）。
- * - 这也解释了「7.0.0 之后全模型报错」：TRAE 服务端在这段时间开始要求设备指纹，
- *   和 7.0.0 的改动其实是**撞车**不是因果。同款坑以前在「签到限流」上踩过一次。
+ * 2026-12-12 用真凭据穷举了 30+ 种组合，结论是**两个头同时必需**：
  *
- * 注意 `X-Device-Id` **不在 CORS 白名单里**（白名单只有 Content-Type /
- * Authorization / X-Tt-Logid / X-Tt-Env / X-Jwt-Token / X-Use-Ppe / Pragma /
- * Cache-Control / Expires / X-App-Id），所以浏览器里加了会 `Failed to fetch`。
- * 但 Android 上 `CapacitorHttp.enabled=true` 会把 fetch 改走原生（不受 CORS 约束），
- * 因此按平台分流：原生补全官方头，web 保持精简头（web 只是开发预览，不指望能跑通）。
+ * | 组合 | 结果 |
+ * | --- | --- |
+ * | 只有 `Content-Type / Authorization / X-App-Id` | 4011 |
+ * | 加 `X-Jwt-Token`（在白名单里） | 4011 |
+ * | 加 `X-Device-Id`（无 UA，curl 默认 UA） | 4011 |
+ * | 加 `X-Device-Id` + 任意 UA | **正常流** |
+ * | 全套官方头但**漏了 UA** | 4011 |
+ * | `X-Device-Id` 的值写成 `1` | **正常流**（值不校验，只需存在） |
+ * | device_id 改放 query / body | 4011（只认头） |
+ *
+ * 也就是说 4011 **不是限流**，是「请求不像官方客户端」的伪装错误码。
+ * `X-Machine-Id` / `X-Cloudide-Token` / `X-Uid` / 版本头全是可选，带上只是更接近官方。
+ *
+ * ## 为什么不能再按平台分流（v7.0.2 的病根）
+ *
+ * 这两个头在 WebView 的 fetch 里都发不出去：`User-Agent` 是浏览器禁止请求头，
+ * `X-Device-Id` 不在 CORS 白名单（预检直接拒 → `Failed to fetch`）。
+ * v7.0.2 却「安卓加全套头 + 流式走 WebView fetch」，于是从 4011 变成了 Failed to fetch。
+ * 现在流式一律走原生插件 {@link nativeStreamFetch}，头就可以如实下发。
  */
 export function buildHeaders(credential: TraeCredential, stream: boolean): Record<string, string> {
-  const base: Record<string, string> = {
+  const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Accept: stream ? 'text/event-stream' : 'application/json',
+    'User-Agent': TRAE_USER_AGENT,
     Authorization: `Cloud-IDE-JWT ${credential.access_token}`,
     'X-App-Id': TRAE_APP_ID,
-  }
-
-  // Web：受 CORS 预检限制，多一个头就 Failed to fetch
-  if (Capacitor.getPlatform() === 'web') return base
-
-  const extra: Record<string, string> = {
-    // ↓ 真正让请求被受理的那个头（v7.0.2 实测）
+    // 必需（值不校验，但用凭据里的真值更接近官方客户端）
     'X-Device-Id': credential.device_id,
-    'X-Machine-Id': credential.machine_id,
-    'X-Cloudide-Token': credential.access_token,
-    'X-Ide-Token': credential.access_token,
-    'X-Jwt-Token': credential.access_token,
-    'X-Device-Type': 'macos',
-    'X-Os-Version': TRAE_OS_VERSION,
-    'X-Ide-Version': TRAE_IDE_VERSION,
-    'X-Ide-Version-Code': TRAE_IDE_VERSION_CODE,
-    'X-User-Region': 'CN',
   }
-  if (credential.uid) extra['X-Uid'] = credential.uid
-  // 空值头不如不带（空 X-Device-Id 只会换来又一次「伪装限流」）
-  for (const key of Object.keys(extra)) {
-    if (!extra[key]) delete extra[key]
-  }
-  return { ...base, ...extra }
+  if (credential.machine_id) headers['X-Machine-Id'] = credential.machine_id
+  if (credential.uid) headers['X-Uid'] = credential.uid
+  return headers
 }
 
 // ── 请求体转换 ──
@@ -745,7 +743,11 @@ export interface TraeChatOptions {
   body: Record<string, unknown>
   callbacks: TraeStreamCallbacks
   signal?: AbortSignal
-  /** 流式请传 `window.CapacitorWebFetch`，非流式用默认 fetch 即可。 */
+  /**
+   * 自定义 fetch。**默认就是原生流式**（{@link nativeStreamFetch}），
+   * 只有测试或特殊场景才需要传 —— 千万别传 `window.CapacitorWebFetch`，
+   * 那是 WebView 的原始 fetch，受 CORS 约束且发不出 UA / X-Device-Id。
+   */
   fetchFn?: typeof fetch
   /** 凭据被刷新时的回写回调（refresh_token 会轮换，不回写就废）。 */
   onCredentialRotated?: (credential: TraeCredential) => void
@@ -762,83 +764,43 @@ function isAuthFailure(status: number, message: string): boolean {
  *
  * 内部会自动处理 token 过期：命中 401/403 时刷新一次并重试，
  * 刷新结果通过 `onCredentialRotated` 交给调用方持久化。
+ *
+ * ## v7.0.3：拆掉 4001 盲试阶梯
+ *
+ * 旧实现（v7.0.0~v7.0.2）在 4001 时按「记住的通道 → 主通道 → solo_agent →
+ * work_lite」× 「带/不带思考档」最多打 4 次请求。实测下来是三个误判叠出来的：
+ *  1. 通道是**固定的配置表**，不是需要运行时猜的 —— 现在由真值表直接决定
+ *  2. `reasoning_effort` 三条通道**全都接受**（glm-5.3 / qwen3.8-flash 都实测过），
+ *     「去掉思考档再试」从来不是解药
+ *  3. 每次盲试都白烧一次配额，还会撞上真限流
+ *
+ * 现在只保留**一次** `solo_agent` 兜底 —— 应对「服务端配置表漂移」这一种情况，
+ * 而且它只在 4001（且一个字都没吐）时触发。
  */
 export async function streamTraeChat(options: TraeChatOptions): Promise<{ finishReason: string | null }> {
   const { model, body, callbacks, signal } = options
-  const fetchFn = options.fetchFn ?? fetch
+  // 默认走原生流式：WebView fetch 发不出 UA / X-Device-Id（见 buildHeaders 注释）
+  const fetchFn = options.fetchFn ?? nativeStreamFetch
 
   let credential = options.credential
   let rotated = false
+  /** 本轮是否已经向 UI 吐过内容（吐过就不能换通道重试，否则会重复） */
+  let emitted = false
 
   // 过期就先刷，省一次失败的往返
   if (isCredentialExpiring(credential)) {
-    credential = await refreshCredential(credential, fetch)
+    credential = await refreshCredential(credential)
     options.onCredentialRotated?.(credential)
     rotated = true
   }
 
   const url = `${TRAE_AGENT_HOST}${TRAE_CHAT_PATH}`
-
-  /**
-   * v7.0.0：4001 自愈阶梯（把「常数表」换成「实测 + 记住」）。
-   *
-   * 4001（`param is invalid`）的字面完全不说是谁的错，实测下来至少三种：
-   *  1. 模型不在该 function 组里（服务端分组是会变的配置表，我们的快照必然过期）
-   *  2. 模型 id 大小写/连字符不对（走 {@link TRAE_MODEL_IDS}）
-   *  3. **模型不吃 reasoning_effort**（Flash 一类不带思考档位，发了就 4001）
-   *
-   * 旧实现只按 (1) 换一次通道，不试 (3)、也不记结果 —— 于是同一个模型每次都要
-   * 先错一遍，主人看到的就是「3.8-Flash 又用不了了」。现在：
-   *  - 通道顺序：**上次实测走通的** → 主通道 → 备用通道
-   *  - 每个通道再试「带思考档 / 去掉思考档」两种
-   *  - 只有「一个字都没吐出来 + 报 4001」才往下试（吐过再试会重复内容）
-   *  - 走通的那组 (channel, noThink) 写进本地探测表，下次直接命中，不再白试
-   */
   const baseModel = model.includes('__') ? model.split('__')[0]! : model
   const primaryChannel = channelForModel(toTraeModelId(baseModel))
 
-  /** 上次实测走通的路（通道 + 是否要带思考档） */
-  const knownRoute = getProbe('trae', baseModel)
-
-  /* v7.0.2：候选通道多了 `solo_agent` —— 实测 qwen3.8-flash 只认这一条。
-   * 顺序：记住的 → 主通道 → solo_agent → work_lite，最多取 3 条，
-   * 免得 4001 时一口气打出七八个请求。 */
-  const channelPlan = Array.from(new Set([
-    knownRoute?.channel,
-    primaryChannel,
-    TRAE_SOLO_AGENT_FUNCTION,
-    TRAE_FUNCTION,
-    TRAE_AGENT_FUNCTION,
-  ].filter((c): c is string => typeof c === 'string' && c.length > 0))).slice(0, 3)
-
-  const hasEffort = typeof body.reasoning_effort === 'string'
-  /**
-   * 思考档顺序：记住「不吃」就先不带，但仍保留「带」作为下一级 ——
-   * 万一哪天 Flash 也支持思考档了，试一次就能把 noThink 改回来，不用发版。
-   */
-  const effortPlan = knownRoute?.noThink === true ? [false, true] : [true, false]
-
-  const attempts: Array<{ channel: string; keepEffort: boolean }> = []
-  for (const channel of channelPlan) {
-    for (const keepEffort of effortPlan) {
-      // 本来就没带思考档 → 不必再来一遍「去掉」
-      if (!hasEffort && !keepEffort) continue
-      attempts.push({ channel, keepEffort: hasEffort ? keepEffort : false })
-    }
-  }
-  // 最多 4 次：再多就变成拿用户的等待时间试错
-  if (attempts.length > 4) attempts.length = 4
-
-  /** 本次尝试是否已经向 UI 吐过任何东西（吐过就不能重试，否则会重复） */
-  let emittedInAttempt = false
-
-  /** 跑一次完整请求（含 401 刷新重试 + SSE 解析） */
-  const runAttempt = async (channel: string, keepEffort: boolean): Promise<{ finishReason: string | null }> => {
-    emittedInAttempt = false
-    const outline: Record<string, unknown> = { ...body, model }
-    // 去掉思考档：有些模型（Flash 一类）压根没有 thinking 档位，带上去就 4001
-    if (!keepEffort) delete outline.reasoning_effort
-    const payload = transformToSOLO(outline, channel)
+  /** 用指定通道跑一次完整请求（含 401 刷新重试 + SSE 解析） */
+  const runWithChannel = async (channel: string): Promise<{ finishReason: string | null }> => {
+    const payload = transformToSOLO({ ...body, model }, channel)
 
     const send = async (): Promise<Response> =>
       fetchFn(url, {
@@ -853,7 +815,7 @@ export async function streamTraeChat(options: TraeChatOptions): Promise<{ finish
     if (!response.ok && (response.status === 401 || response.status === 403) && !rotated) {
       const probe = await response.text().catch(() => '')
       if (isAuthFailure(response.status, probe)) {
-        credential = await refreshCredential(credential, fetch)
+        credential = await refreshCredential(credential)
         options.onCredentialRotated?.(credential)
         rotated = true
         response = await send()
@@ -870,129 +832,119 @@ export async function streamTraeChat(options: TraeChatOptions): Promise<{ finish
     const reader = response.body?.getReader()
     if (!reader) throw new Error('无法读取 TRAE 响应流')
 
-  const decoder = new TextDecoder()
-  let buffer = ''
-  let eventName = ''
-  let dataLine = ''
-  let finishReason: string | null = null
-  let sawAnyContent = false
+    const decoder = new TextDecoder()
+    let buffer = ''
+    let eventName = ''
+    let dataLine = ''
+    let finishReason: string | null = null
+    let sawAnyContent = false
 
-  const flush = (): void => {
-    if (eventName.length === 0 && dataLine.length === 0) return
-    const parsed = parseEvent(eventName, dataLine)
-    eventName = ''
-    dataLine = ''
-    if (parsed === undefined) return
+    const flush = (): void => {
+      if (eventName.length === 0 && dataLine.length === 0) return
+      const parsed = parseEvent(eventName, dataLine)
+      eventName = ''
+      dataLine = ''
+      if (parsed === undefined) return
 
-    if (parsed.event === 'error') {
-      const code = parsed.errorCode ?? 0
-      const message = parsed.errorMessage ?? '未知错误'
-      /* 每种码给一句人话（v7.0.1）。
-       * 4011 是 v7.0.1 实测出来的：**HTTP 仍是 200**，先在流里吐一条
-       * `{"code":4011,"message":"your requests have exceeded the rate limit"}`，
-       * 再补一个 finish_reason=stop。也就是说它压根不是「模型/通道/参数」问题，
-       * 而是这个账号当前被限流 —— 换模型、换通道、改思考档全都救不了。 */
-      let hint = ''
-      if (code === 4001) {
-        hint = '（换模型 id / 通道都被拒了：先试别的模型；若只有这个模型报错，多半是它的名字大小写没在映射表里）'
-      } else if (code === 4011) {
-        hint = '（服务端把「请求不像官方客户端」也伪装成限流。v7.0.2 已补 X-Device-Id 设备头；若仍报，多半是真限流：等几分钟，或换账号/提供商）'
-      } else if (code === 401 || code === 403) {
-        hint = '（登录态失效：去「设置 → AI 配置」重新登录 TRAE）'
-      }
-      throw new Error(`TRAE 流内错误（${code}）：${message}${hint}`)
-    }
-    if (parsed.reasoning !== undefined && parsed.reasoning.length > 0) {
-      emittedInAttempt = true
-      callbacks.onReasoning(parsed.reasoning)
-    }
-    if (parsed.response !== undefined && parsed.response.length > 0) {
-      emittedInAttempt = true
-      sawAnyContent = true
-      callbacks.onContent(parsed.response)
-    }
-    if (parsed.toolCalls !== undefined && parsed.toolCalls.length > 0) {
-      emittedInAttempt = true
-      callbacks.onToolCall?.(parsed.toolCalls)
-    }
-    if (parsed.usage !== undefined) {
-      callbacks.onUsage?.(parsed.usage)
-    }
-    if (parsed.finishReason !== undefined) {
-      finishReason = parsed.finishReason
-    }
-  }
-
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-
-    buffer += decoder.decode(value, { stream: true })
-    const lines = buffer.split('\n')
-    buffer = lines.pop() ?? ''
-
-    for (const rawLine of lines) {
-      const line = rawLine.replace(/\r$/, '')
-      if (line.length === 0) {
-        flush()
-        continue
-      }
-      if (line.startsWith('event:')) {
-        const next = line.slice(6).trim()
-        if (next.length > 0) {
-          if (eventName.length > 0) flush()
-          eventName = next
+      if (parsed.event === 'error') {
+        const code = parsed.errorCode ?? 0
+        const message = parsed.errorMessage ?? '未知错误'
+        /* 每种码给一句人话（v7.0.3 按实测重写，别再写「等几分钟」）：
+         * - 4011 是「请求不像官方客户端」，缺 UA 或设备指纹，**不是限流**
+         * - 4001 是参数/配置表被拒，基本等于「这个模型 id 服务不了」
+         * - 3003 是上游模型服务不可用（内层 message 才是真因，常见是不支持图片）
+         */
+        let hint = ''
+        if (code === 4001) {
+          hint = '（这个模型 id 被服务端拒了：多半是它已下线，或不在当前通道的配置表里）'
+        } else if (code === 4011) {
+          hint = '（请求没被认成官方客户端：缺 User-Agent 或设备指纹。这是程序 bug，不是账号被限流）'
+        } else if (code === 401 || code === 403) {
+          hint = '（登录态失效：去「设置 → AI 配置」重新登录 TRAE）'
+        } else if (code === 3003) {
+          hint = '（上游模型服务不可用。若本轮带了图片，多半是这个模型不支持图片输入）'
         }
-        continue
+        throw new Error(`TRAE 流内错误（${code}）：${message}${hint}`)
       }
-      if (line.startsWith('data:')) {
-        dataLine += line.slice(5).trim()
-        continue
+      if (parsed.reasoning !== undefined && parsed.reasoning.length > 0) {
+        emitted = true
+        callbacks.onReasoning(parsed.reasoning)
       }
-      // 其余字段（id: / retry: 等）忽略
+      if (parsed.response !== undefined && parsed.response.length > 0) {
+        emitted = true
+        sawAnyContent = true
+        callbacks.onContent(parsed.response)
+      }
+      if (parsed.toolCalls !== undefined && parsed.toolCalls.length > 0) {
+        emitted = true
+        callbacks.onToolCall?.(parsed.toolCalls)
+      }
+      if (parsed.usage !== undefined) {
+        callbacks.onUsage?.(parsed.usage)
+      }
+      if (parsed.finishReason !== undefined) {
+        finishReason = parsed.finishReason
+      }
     }
-  }
-  flush()
 
-  if (finishReason === null && sawAnyContent) finishReason = 'stop'
-  if (finishReason === null && !sawAnyContent) {
-    throw new Error('TRAE 返回了空结果（可能是当日额度已用完）')
-  }
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
 
+        buffer += decoder.decode(value, { stream: true })
+        const lines = buffer.split('\n')
+        buffer = lines.pop() ?? ''
+
+        for (const rawLine of lines) {
+          const line = rawLine.replace(/\r$/, '')
+          if (line.length === 0) {
+            flush()
+            continue
+          }
+          if (line.startsWith('event:')) {
+            const next = line.slice(6).trim()
+            if (next.length > 0) {
+              if (eventName.length > 0) flush()
+              eventName = next
+            }
+            continue
+          }
+          if (line.startsWith('data:')) {
+            dataLine += line.slice(5).trim()
+            continue
+          }
+          // 其余字段（id: / retry: 等）忽略
+        }
+      }
+      flush()
+    } finally {
+      /* 正常读完 / 中途抛错 / 被 abort，都必须放手：
+       * 抛错时 cancel 会让原生立刻断连，不然服务端还在生成，白白烧额度。 */
+      void reader.cancel().catch(() => undefined)
+    }
+
+    if (finishReason === null && sawAnyContent) finishReason = 'stop'
+    if (finishReason === null && !sawAnyContent) {
+      throw new Error('TRAE 返回了空结果（可能是当日额度已用完）')
+    }
     return { finishReason }
   }
 
-  let lastError: unknown = null
-  for (let i = 0; i < attempts.length; i++) {
-    const attempt = attempts[i]!
-    try {
-      const result = await runAttempt(attempt.channel, attempt.keepEffort)
-      // 实测通过 → 记住这条路（通道 + 要不要带思考档），下次直接命中
-      recordProbe('trae', baseModel, {
-        channel: attempt.channel,
-        noThink: hasEffort ? !attempt.keepEffort : knownRoute?.noThink,
-      })
-      if (i > 0) {
-        console.log('[trae] 4001 阶梯命中：', baseModel, attempt.channel, attempt.keepEffort ? '带思考档' : '去思考档')
-      }
-      return result
-    } catch (err) {
-      lastError = err
-      const message = err instanceof Error ? err.message : String(err)
-      const isAbort = (err as Error)?.name === 'AbortError'
-      if (isAbort || emittedInAttempt) throw err
-
-      /* 4011 是账号限流，实测窗口以「分钟级」计（2026-12-10 连续 20 分钟都是 4011，
-       * 单条干净请求也一样）。所以**不做重试** —— 2 秒后再打只是白烧一次配额、
-       * 让惩罚窗口更长。直接如实抛给用户：限流，等会儿/换账号。 */
-      if (message.includes('4011')) throw err
-
-      // 只有「4001 + 一个字都没吐 + 还有下一级」才继续换通道/去思考档
-      if (!message.includes('4001') || i === attempts.length - 1) throw err
-      console.warn('[trae] 4001，换下一级：', baseModel, '→', attempts[i + 1])
+  try {
+    return await runWithChannel(primaryChannel)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    const isAbort = (error as Error)?.name === 'AbortError'
+    /* 唯一的兜底：4001 + 一个字都没吐 + 主通道不是 solo_agent。
+     * solo_agent 是实测最宽松的一组（qwen3.8-flash / kimi-k2.8-preview 只在这跑得动），
+     * 所以服务端配置表哪天把某个模型挪过去，这一次重试能救回来。 */
+    if (isAbort || emitted || !message.includes('4001') || primaryChannel === TRAE_SOLO_AGENT_FUNCTION) {
+      throw error
     }
+    console.warn('[trae] 4001，改用兜底通道 solo_agent 重试一次：', baseModel)
+    return await runWithChannel(TRAE_SOLO_AGENT_FUNCTION)
   }
-  throw lastError instanceof Error ? lastError : new Error('TRAE 请求失败（未知原因）')
 }
 
 export interface TraeCallOptions {
@@ -1045,22 +997,21 @@ export interface TraeCreditsInfo {
   checkinEnabled: boolean
 }
 
-/** 用简化头访问 Ug（签到/积分）端点——实测这三个接口都接受。 */
+/**
+ * Ug（签到/积分）端点的请求头。
+ *
+ * 签到走默认 `fetch`，在安卓上已被 CapacitorHttp 接管（原生请求、无预检），
+ * 所以这里可以直接给全套头 —— claim 比 status 校验更严（绑定设备指纹），
+ * 缺头正是「积分能查、签到没反应」的常见原因。
+ */
 function ugHeaders(credential: TraeCredential): Record<string, string> {
-  const minimal: Record<string, string> = {
+  return {
     'Content-Type': 'application/json',
     Accept: 'application/json',
     'User-Agent': TRAE_USER_AGENT,
     Authorization: `Cloud-IDE-JWT ${credential.access_token}`,
     'X-User-Region': 'CN',
     'X-Device-Id': credential.device_id,
-  }
-  // Web：受 CORS 白名单限制，只能带精简头（多了会 Failed to fetch）。
-  // 原生端走 CapacitorHttp（无预检），补上官方客户端同款头 —— claim 比 status 校验更严
-  // （设备指纹 / machine_id 绑定），缺头正是「积分能查、签到没反应」的常见原因。
-  if (Capacitor.getPlatform() === 'web') return minimal
-  return {
-    ...minimal,
     'X-Cloudide-Token': credential.access_token,
     'X-Uid': credential.uid,
     'X-App-Id': TRAE_APP_ID,
