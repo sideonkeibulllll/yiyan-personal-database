@@ -13,6 +13,7 @@ import android.widget.Toast;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebViewClient;
+import com.yiyan.memorydb.trae.LocalHttpServerPlugin;
 import com.yiyan.memorydb.trae.TraeStreamPlugin;
 import com.yiyan.memorydb.widget.WidgetBridgePlugin;
 import com.yiyan.memorydb.status.StatusReporterPlugin;
@@ -52,6 +53,10 @@ public class MainActivity extends BridgeActivity {
         // TRAE 流式通道（v7.0.3）：绕开 WebView CORS 发官方请求头，并保持真流式。
         // 详见 trae/TraeStreamPlugin.kt 的类注释 —— 缺了它 TRAE 只会回 Failed to fetch。
         registerPlugin(TraeStreamPlugin.class);
+
+        // 本地 OpenAI 兼容端点（v7.0.3）：让 DSH Go 之类的标准客户端走本机端口用我们的 TRAE。
+        // 传输层在 trae/LocalHttpServerCore.kt，业务在 src/services/localApiServer.ts。
+        registerPlugin(LocalHttpServerPlugin.class);
 
         super.onCreate(savedInstanceState);
 

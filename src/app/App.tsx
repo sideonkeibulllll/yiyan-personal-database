@@ -13,6 +13,7 @@ import { useTodoStore } from '@/stores/todoStore';
 import { matchesAutoWeekdays } from '@/utils/todoWeekdays';
 import { cleanupChatUploads } from '@/services/chatUploads';
 import { initStatusReporter } from '@/services/statusReporter';
+import { hasNativeLocalApi, startLocalApiServer } from '@/services/localServerNative';
 
 /** Triangle alert icon */
 const TriangleAlertSvg = () => (
@@ -23,6 +24,23 @@ const TriangleAlertSvg = () => (
 
 /** 后台任务防重入（React StrictMode 下 useEffect 会执行两次） */
 let backgroundTasksStarted = false;
+
+/**
+ * 设置里开了「本地 AI 端点」就随应用拉起来（v7.0.3）。
+ *
+ * 放模块级而不是组件里：这段只该跑一次，和渲染无关。
+ * 失败只打日志 —— 真实状态与错误由设置页展示，那儿才是该提示用户的地方。
+ */
+async function autoStartLocalApi(): Promise<void> {
+  if (!hasNativeLocalApi()) return;
+  const config = useSettingsStore.getState().settings.ai?.localApi;
+  if (!config?.enabled) return;
+  try {
+    await startLocalApiServer(config.port);
+  } catch (e) {
+    console.warn('[localApi] 随应用启动失败:', e);
+  }
+}
 
 /**
  * 启动后延迟执行：自动备份 + 待办日期缓存校验
@@ -297,6 +315,9 @@ export function App() {
         setIsReady(true);
 
         // 音乐渲染改为 AI 显式调用 render_music（见 chatBridge），不再监听 score.json 自动渲染
+
+        // v7.0.3：设置里开了「本地 AI 端点」就顺手拉起来（失败只打日志，不挡界面）
+        void autoStartLocalApi();
 
         // 重量数据与维护任务全部移出关键路径
         // v2.4.3：entries 走「渐进式加载」——先拿最近 50 条让页面立刻有内容，

@@ -425,9 +425,15 @@ export interface ThemeSettings {
 
 /** 工具调用上限配置（chat agent loop） */
 export interface ToolOptions {
-  /** agent loop 最多循环轮数（每轮 = 一次模型请求 + 一批工具执行；默认 12，范围 1~60） */
+  /**
+   * agent loop 最多循环轮数（每轮 = 一次模型请求 + 一批工具执行；默认 12，范围 0~60）。
+   * **0 = 不限制**（v7.0.3），跑到模型不再调工具或用户手动停止为止。
+   */
   maxIterations?: number;
-  /** 单次对话累计工具调用次数预算（默认 20，范围 1~200） */
+  /**
+   * 单次对话累计工具调用次数预算（默认 20，范围 0~200）。
+   * **0 = 不设预算**（v7.0.3）。
+   */
   maxToolCalls?: number;
 }
 
@@ -569,7 +575,28 @@ export interface AIConfig {
    * 缺省用秘塔；只认这一个引擎，不做自动降级。
    */
   webSearch?: WebSearchConfig;
+  /**
+   * 本地 OpenAI 兼容端点（v7.0.3）：打开后本机 `127.0.0.1:<port>/v1`
+   * 会变成一个有 TRAE 额度的标准 OpenAI 服务，供 DSH Go 等客户端使用。
+   */
+  localApi?: LocalApiConfig;
 }
+
+/**
+ * 本地 OpenAI 兼容端点配置（v7.0.3）。
+ *
+ * ⚠️ 只监听 127.0.0.1 —— 同一 WiFi 下的其他设备访问不到（这是有意的：
+ * 端口一旦对外，等于把主人的 TRAE 免费额度开给整个局域网）。
+ */
+export interface LocalApiConfig {
+  /** 是否随应用启动 */
+  enabled: boolean;
+  /** 期望监听端口；被占用时系统会另分配，实际端口以运行状态为准 */
+  port: number;
+}
+
+/** 本地端点的默认端口（避开 8080 一类常被占用的） */
+export const LOCAL_API_DEFAULT_PORT = 4127;
 
 /** 联网搜索可用的引擎 ID（v3.6.7 只留两家，都用 Key 换质量）。 */
 export type WebSearchEngineId = 'metaso' | 'deepseek';

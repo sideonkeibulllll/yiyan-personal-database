@@ -2026,14 +2026,11 @@ export function ChatPage() {
       // 「发送最近条目」时，通过下方 context 注入流程加入，避免误发隐私数据。
       let systemPrompt = settings.ai.chatSoul || '你是一个友好的AI助手。';
 
-      // 注入当前时间（北京时间）——让 AI 对「今天」有明确认知，
-      // 能正确推算「明天/后天」等日期（此前 AI 不知当前日期容易算错）
-      {
-        const now = new Date();
-        const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-        const weekCN = '日一二三四五六'[now.getDay()];
-        systemPrompt += `\n\n## 当前时间\n现在是 ${localDateKey(now)} ${hhmm}（周${weekCN}，北京时间）。涉及「今天／明天／后天」等日期推算时以此为准。`;
-      }
+      // ⚠️ 注意：这里只许放「会话级稳定」的内容。
+      // TRAE SOLO 有真前缀缓存（命中省 89%~96%），但按**字节前缀**匹配 ——
+      // 任何插在前面的动态内容都会把后面几万 token 的历史全部作废。
+      // 时间戳曾经就在这里且带时分，等于每分钟重建一次前缀；
+      // v7.0.3 已把它挪到下面（system 最末尾、只精确到时段）。
 
       // 当前作品：省略 work 的作品工具默认操作它；要换作品再显式传 work
       if (mcpEnabled) {
@@ -2146,6 +2143,42 @@ export function ChatPage() {
           // 即使数据库查询失败，也告诉 AI 用户选了数据
           systemPrompt += `\n\n## 用户选择的数据上下文\n用户选择了 ${pickerSelectedIds.size} 条数据作为对话参考，但数据加载时发生错误。请告知用户数据可能未正确加载。\n`;
         }
+      }
+
+      /* v7.0.3：当前日期放在 system **最末尾**，并且只精确到「时段」。
+       *
+       * 两条都是为了前缀缓存：
+       *   ① 去掉时分 —— 同一天内整段 system 字节完全一致（原来每分钟变一次，
+       *      等于每分钟把「system + 全部历史」重算一遍，缓存收益归零）
+       *   ② 挪到最后 —— 跨天/跨时段时，前面的 chatSoul、工具说明、Soul 档案、
+       *      长期记忆仍然命中，只有这一小段要重算
+       *
+       * ⚠️ 以后往 systemPrompt 里加东西，一律加在这一行**之前**；
+       * 加在后面等于把它变成「每次都变的前缀尾巴」，上面的命中全白搭。
+       */
+      /* v7.0.3：时间的锚点取**会话创建时间**，整段对话里恒定不变。
+       *
+       * 为什么不是「现在」：前缀缓存按字节匹配，system 里只要有一个字节变了，
+       * 排在它后面的全部历史（可能几万 token）都要重算 —— 实测改头部回全价、
+       * 改尾部只省 96%，差别就在这一个位置。
+       * 现在改成「对话开始时记一次，之后永不更新」，于是每次请求的 system
+       * 完全一致，缓存可以稳定命中，同时还能保留精确到分钟。
+       *
+       * 代价：隔天继续聊的会话，AI 说的时间是起点时间而不是实时时间 ——
+       * 所以文案里明说「这是起点、不是实时时间」，让它别拿它当"现在"。
+       *
+       * ⚠️ 以后往 systemPrompt 里加东西，一律加在这一块**之前**；
+       * 加在后面等于把它变成「每次都变的前缀尾巴」，前面的命中全白搭。
+       */
+      {
+        // 回退链：会话创建时间 → 首条消息时间（老数据迁移场景）
+        const anchorMs = Number(session.createdAt) > 0
+          ? Number(session.createdAt)
+          : (updatedMessages[0]?.timestamp ?? Date.now());
+        const anchor = new Date(anchorMs);
+        const hhmm = `${String(anchor.getHours()).padStart(2, '0')}:${String(anchor.getMinutes()).padStart(2, '0')}`;
+        const weekCN = '日一二三四五六'[anchor.getDay()];
+        systemPrompt += `\n\n## 对话时间\n本次对话开始于 ${localDateKey(anchor)} ${hhmm}（周${weekCN}，北京时间）。推算「今天／明天／后天」以这个时间为起点；它是对话开始时刻，不是实时时钟。`;
       }
 
       // === v5.6.0：不再压缩历史 tool 结果 ===
@@ -2347,10 +2380,18 @@ export function ChatPage() {
       // 循环轮数上限 / 工具调用总预算（读取设置页配置，含越界兜底）
       // v5.6.0：可调范围翻倍（轮 1~60、调用 1~200），默认值不变（12 / 20）——
       // 想放宽由用户在设置里自己填，这里只负责不把合法值夹掉。
+      // v7.0.3：0 = 不限制（按 Infinity 处理）。设成无限后唯一的刹车是用户手动停止，
+      // 所以预算判断一律用 `Infinity` 语义，不要写成 `0 <= 0` 那种会立刻触发的形态。
       const rawIter = Number(settings.ai.toolOptions?.maxIterations);
       const rawCalls = Number(settings.ai.toolOptions?.maxToolCalls);
-      const MAX_ITERATIONS = Number.isFinite(rawIter) && rawIter >= 1 ? Math.min(60, Math.floor(rawIter)) : 12;
-      const MAX_TOOL_CALLS = Number.isFinite(rawCalls) && rawCalls >= 1 ? Math.min(200, Math.floor(rawCalls)) : 20;
+      const MAX_ITERATIONS =
+        Number.isFinite(rawIter) && rawIter >= 0
+          ? (rawIter === 0 ? Number.POSITIVE_INFINITY : Math.min(60, Math.floor(rawIter)))
+          : 12;
+      const MAX_TOOL_CALLS =
+        Number.isFinite(rawCalls) && rawCalls >= 0
+          ? (rawCalls === 0 ? Number.POSITIVE_INFINITY : Math.min(200, Math.floor(rawCalls)))
+          : 20;
       let iteration = 0;
       let toolCallBudget = MAX_TOOL_CALLS;
       let hitLimit = false;

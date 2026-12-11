@@ -189,6 +189,15 @@
             android:name=".status.StatusReportService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!--
+          本地 AI 端点（v7.0.3）：让 DSH Go / ChatBox 通过 127.0.0.1 使用我们的模型。
+          只做进程保活，ServerSocket 在 LocalHttpServerCore 里（与进程同寿命）。
+        -->
+        <service
+            android:name=".trae.LocalApiService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 
     <!-- Permissions -->
