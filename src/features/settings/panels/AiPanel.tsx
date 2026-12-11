@@ -3,14 +3,14 @@
  *
  * settings 数据在 zustand store 中，面板直接订阅，行为与原先一致。
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { MemoryManagerPanel } from './MemoryManagerPanel';
 import { SoulManagerPanel } from './SoulManagerPanel';
 import { listMemories } from '@/services/aiMemory';
 import { countActiveSoulFacts } from '@/services/soulFacts';
 import type { AIProviderId, ProviderEntry } from '@/types';
-import { AI_PROVIDER_ORDER, PROVIDER_PRESETS, getProviderPreset, getEnabledModels, LOCAL_API_DEFAULT_PORT } from '@/types';
+import { AI_PROVIDER_ORDER, PROVIDER_PRESETS, getProviderPreset, getEnabledModels } from '@/types';
 import { visionKey } from '@/utils/modelCapability';
 import {
   credentialId,
@@ -21,12 +21,6 @@ import {
   type TraeCheckinResult,
 } from '@/services/aiProviders/trae';
 import { updateTraeDrawPreference } from '@/services/traeImage';
-import {
-  getLocalApiStatus,
-  hasNativeLocalApi,
-  startLocalApiServer,
-  stopLocalApiServer,
-} from '@/services/localServerNative';
 import { commitNumberInput, blurOnEnter } from '@/utils/numberInput';
 
 interface AiPanelProps {
@@ -57,10 +51,6 @@ export function AiPanel({ markDirty }: AiPanelProps) {
   const [creditsMsg, setCreditsMsg] = useState('');
   /** 上一次「一键签到」的逐账号结果（v3.6.3：不再把失败说成「今日已签」） */
   const [checkinResults, setCheckinResults] = useState<TraeCheckinResult[] | null>(null);
-  // v7.0.3：本地 OpenAI 兼容端点（给 DSH Go / ChatBox 这类客户端用）
-  const [localApiStatus, setLocalApiStatus] = useState<{ running: boolean; port: number }>({ running: false, port: 0 });
-  const [localApiBusy, setLocalApiBusy] = useState(false);
-  const [localApiError, setLocalApiError] = useState('');
 
   // v2.5.1: openai 已移除，兜底为 deepseek
   const providerId: AIProviderId = settings.ai.provider || 'deepseek';
@@ -83,47 +73,6 @@ export function AiPanel({ markDirty }: AiPanelProps) {
       model: next.model,
       isDeepSeek: providerId === 'deepseek',
     });
-  };
-
-  /** 本地端点的当前配置（老设置里没有这个字段时按关闭处理） */
-  const localApiConfig = settings.ai.localApi ?? { enabled: false, port: LOCAL_API_DEFAULT_PORT };
-
-  // 挂载/配置变化时读一次真实的运行状态（进程级服务可能还在跑）
-  useEffect(() => {
-    let alive = true;
-    void getLocalApiStatus().then((status) => {
-      if (alive) setLocalApiStatus(status);
-    });
-    return () => {
-      alive = false;
-    };
-  }, [settings.ai.localApi?.enabled, settings.ai.localApi?.port]);
-
-  /**
-   * 应用本地端点配置。
-   *
-   * 直到真起来了才写进 settings —— 端口被占/权限缺失时宁可保持开关原状，
-   * 也不要让主人看到一个「已开启」但其实没在监听的状态。
-   */
-  const applyLocalApi = async (enabled: boolean, port: number) => {
-    setLocalApiBusy(true);
-    setLocalApiError('');
-    try {
-      if (enabled) {
-        const result = await startLocalApiServer(port);
-        setLocalApiStatus({ running: true, port: result.port });
-      } else {
-        await stopLocalApiServer();
-        setLocalApiStatus({ running: false, port: 0 });
-      }
-      updateAIConfig({ localApi: { enabled, port } });
-      markDirty('ai.localApi');
-    } catch (error) {
-      setLocalApiError(error instanceof Error ? error.message : String(error));
-      setLocalApiStatus({ running: false, port: 0 });
-    } finally {
-      setLocalApiBusy(false);
-    }
   };
 
   /* === v2.5.1: 模型列表增删（仅硅基流动开放编辑） === */
@@ -816,53 +765,6 @@ export function AiPanel({ markDirty }: AiPanelProps) {
           min="0" max="200" step="1"
         />
         <span className="form-hint">单次对话累计的工具调用总预算（默认 20，范围 0~200）；<strong>填 0 = 不设预算</strong>。不限制时一段长任务可能会持续很久并消耗较多额度，请留意。</span>
-      </div>
-
-      {/* 本地 OpenAI 兼容端点（v7.0.3）：给 DSH Go 这类标准客户端用 */}
-      <div className="settings-subsection-title">本地 AI 端点</div>
-      <div className="form-group">
-        <label className="form-checkbox">
-          <input
-            type="checkbox"
-            checked={localApiConfig.enabled}
-            disabled={localApiBusy}
-            onChange={e => void applyLocalApi(e.currentTarget.checked, localApiConfig.port)}
-          />
-          <span>允许其他应用通过本机端口使用 TRAE 额度</span>
-        </label>
-        <span className="form-hint">
-          打开后 127.0.0.1:{localApiConfig.port}/v1 就是一个标准 OpenAI 端点，DSH Go、ChatBox
-          这类客户端填这个地址加任意 API Key 就能用。请求会被翻译成 SOLO 协议转给 TRAE。
-          只监听本机回环，同一 WiFi 下的其他设备访问不到。
-        </span>
-        {localApiStatus.running && (
-          <span className="form-hint">
-            运行中：http://127.0.0.1:{localApiStatus.port}/v1
-          </span>
-        )}
-        {localApiError.length > 0 && <span className="form-hint">启动失败：{localApiError}</span>}
-        {!hasNativeLocalApi() && (
-          <span className="form-hint">浏览器预览里没有原生服务，此功能只在手机端生效。</span>
-        )}
-      </div>
-      <div className="form-group">
-        <label className="form-label">监听端口</label>
-        <input
-          type="number"
-          className="form-input glass"
-          defaultValue={localApiConfig.port}
-          onBlur={e => {
-            const prev = localApiConfig.port;
-            const v = commitNumberInput(e.currentTarget, prev, 1024, 65535);
-            // 端口是运行态的一部分：开启时就地重启，关闭时只记下新值
-            if (v !== prev) void applyLocalApi(localApiConfig.enabled, v);
-          }}
-          onKeyDown={blurOnEnter}
-          min="1024" max="65535" step="1"
-        />
-        <span className="form-hint">
-          默认 {LOCAL_API_DEFAULT_PORT}。被占用时系统会另分配，实际端口以上面的状态为准（改端口会重启端点）。
-        </span>
       </div>
 
       {/* f: 数据选择器配置 */}

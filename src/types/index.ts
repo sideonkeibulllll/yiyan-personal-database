@@ -593,10 +593,30 @@ export interface LocalApiConfig {
   enabled: boolean;
   /** 期望监听端口；被占用时系统会另分配，实际端口以运行状态为准 */
   port: number;
+  /**
+   * 访问密钥（v7.0.4）。
+   *
+   * 客户端要在 `Authorization: Bearer <key>` 或 `x-api-key: <key>` 里带上它，
+   * 否则端点一律回 401。留空视为「没配置」→ 同样拒绝（宁可端点不可用，
+   * 也不要在同一台机器上把 TRAE 额度开放给任意应用）。
+   */
+  apiKey?: string;
 }
 
 /** 本地端点的默认端口（避开 8080 一类常被占用的） */
 export const LOCAL_API_DEFAULT_PORT = 4127;
+
+/** 生成一个本地端点访问密钥（`sk-yiyan-` + 48 位 hex） */
+export function generateLocalApiKey(): string {
+  const bytes = new Uint8Array(24);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+  return `sk-yiyan-${hex}`;
+}
 
 /** 联网搜索可用的引擎 ID（v3.6.7 只留两家，都用 Key 换质量）。 */
 export type WebSearchEngineId = 'metaso' | 'deepseek';

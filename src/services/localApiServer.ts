@@ -56,6 +56,8 @@ export interface LocalApiDeps {
   saveTraeCredential: (raw: string) => void
   /** 对外暴露的模型名列表（`/v1/models` 用，也是 UI 里那份） */
   getModels: () => string[]
+  /** 访问密钥；返回空串表示没配置 → 一律拒绝（不开放无鉴权端点） */
+  getApiKey: () => string
 }
 
 const JSON_HEADERS = { 'Content-Type': 'application/json; charset=utf-8' }
@@ -67,6 +69,28 @@ function errorResult(status: number, message: string, type = 'invalid_request_er
     headers: JSON_HEADERS,
     body: JSON.stringify({ error: { message, type, code: status } }),
   }
+}
+
+/**
+ * 校验访问密钥。
+ *
+ * 同时接受两种写法（不同客户端习惯不同）：
+ *  - `Authorization: Bearer sk-...`（OpenAI / DSH 默认）
+ *  - `x-api-key: sk-...`（Anthropic 系）
+ *
+ * 没配置密钥时**一律拒绝**：同一台机器上的任何应用都能连 127.0.0.1，
+ * 不校验等于把 TRAE 额度开放给全机。
+ */
+function checkApiKey(headers: Record<string, string>, expected: string): LocalApiResult | null {
+  if (expected.length === 0) {
+    return errorResult(401, '本地端点还没设置访问密钥：请到「设置 → AI 与提示词 → 本地 AI 端点」生成', 'authentication_error')
+  }
+  const auth = (headers['authorization'] ?? headers['Authorization'] ?? '').trim()
+  const bearer = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : auth
+  const alt = (headers['x-api-key'] ?? '').trim()
+  const provided = bearer.length > 0 ? bearer : alt
+  if (provided === expected) return null
+  return errorResult(401, '访问密钥无效：请填记忆库里显示的那串 sk-yiyan-…', 'authentication_error')
 }
 
 /** 允许从请求体透传给 SOLO 的字段（白名单：多一个字段就可能 4001） */
@@ -165,6 +189,10 @@ export async function handleLocalApiRequest(
       body: JSON.stringify({ status: 'ok', service: 'yiyan-local-trae', models: deps.getModels().length }),
     }
   }
+
+  // 健康检查之外一律要鉴权（模型列表也算：它暴露了这台机器能用哪些模型）
+  const denied = checkApiKey(req.headers, deps.getApiKey())
+  if (denied !== null) return denied
 
   if (path === '/v1/models') {
     if (method !== 'GET') return errorResult(405, '只接受 GET')

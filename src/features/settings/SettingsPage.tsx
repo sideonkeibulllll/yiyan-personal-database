@@ -58,6 +58,7 @@ import type {
   DeviceHandshake,
 } from '@/services/backupTypes';
 import { AiPanel } from './panels/AiPanel';
+import { LocalApiPanel } from './panels/LocalApiPanel';
 import { TodoPanel } from './panels/TodoPanel';
 import { RandomPanel } from './panels/RandomPanel';
 import { DataManagerPanel } from './panels/DataManagerPanel';
@@ -86,6 +87,7 @@ import './SettingsNavMobile.css';
 /** 设置面板类型 */
 type SettingsTab =
   | 'ai'
+  | 'localApi'
   | 'search'
   | 'theme'
   | 'todo'
@@ -149,6 +151,7 @@ const NAV_GROUPS: NavGroup[] = [
     desc: '模型配置 · 联网搜索 · 提示词 · MCP',
     items: [
       { key: 'ai', label: 'AI 配置', alias: 'api key model 模型' },
+      { key: 'localApi', label: '本地 AI 端点', alias: 'dsh openai 端口 外部客户端 api 密钥' },
       { key: 'glm', label: 'GLM 配置', alias: '免费 智谱' },
       { key: 'search', label: '联网搜索', alias: '搜索引擎 秘塔 metaso deepseek 联网' },
       { key: 'prompts', label: '功能提示词', alias: '标签建议 连线建议 上下文' },
@@ -907,6 +910,10 @@ export function SettingsPage() {
 
       case 'ai':
         return <AiPanel markDirty={markDirty} />;
+
+      case 'localApi':
+        // v7.0.4：本地 OpenAI 兼容端点。从 AI 配置里独立出来，它面向的是「别的应用」。
+        return <LocalApiPanel markDirty={markDirty} />;
 
       case 'todo':
         return <TodoPanel markDirty={markDirty} />;

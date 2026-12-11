@@ -70,6 +70,7 @@ function currentDeps(): LocalApiDeps {
     getTraeCredentialRaw: () => useSettingsStore.getState().settings.ai?.providers?.trae?.apiKey ?? '',
     getTraePreferredUid: () => useSettingsStore.getState().settings.ai?.providers?.trae?.activeCredentialUid,
     saveTraeCredential: (raw) => notifyTraeCredentialRotated(raw),
+    getApiKey: () => useSettingsStore.getState().settings.ai?.localApi?.apiKey ?? '',
     getModels: () => {
       const models = useSettingsStore.getState().settings.ai?.providers?.trae?.models
       return models !== undefined && models.length > 0 ? models : [...PROVIDER_PRESETS.trae.models]

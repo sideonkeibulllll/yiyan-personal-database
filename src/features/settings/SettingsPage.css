@@ -2028,3 +2028,18 @@ select.form-input option {
 .settings-page:has(.settings-content-mobile .settings-detail-back) .settings-header {
   display: none;
 }
+
+/* 本地 AI 端点（v7.0.4）：密钥行 = 只读输入框 + 复制/重新生成 */
+.local-api-key-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.local-api-key-row .form-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: monospace;
+  font-size: 12px;
+  letter-spacing: 0.02em;
+}

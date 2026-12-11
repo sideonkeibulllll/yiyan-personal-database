@@ -14,6 +14,7 @@ import { matchesAutoWeekdays } from '@/utils/todoWeekdays';
 import { cleanupChatUploads } from '@/services/chatUploads';
 import { initStatusReporter } from '@/services/statusReporter';
 import { hasNativeLocalApi, startLocalApiServer } from '@/services/localServerNative';
+import { generateLocalApiKey } from '@/types';
 
 /** Triangle alert icon */
 const TriangleAlertSvg = () => (
@@ -33,8 +34,13 @@ let backgroundTasksStarted = false;
  */
 async function autoStartLocalApi(): Promise<void> {
   if (!hasNativeLocalApi()) return;
-  const config = useSettingsStore.getState().settings.ai?.localApi;
+  const store = useSettingsStore.getState();
+  const config = store.settings.ai?.localApi;
   if (!config?.enabled) return;
+  // 没密钥就先补一个再启动：没鉴权的端点等于把 TRAE 额度开给整台机器上的所有应用
+  if (!config.apiKey) {
+    store.updateAIConfig({ localApi: { ...config, apiKey: generateLocalApiKey() } });
+  }
   try {
     await startLocalApiServer(config.port);
   } catch (e) {
