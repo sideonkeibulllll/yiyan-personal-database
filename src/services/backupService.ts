@@ -21,6 +21,7 @@ import { getDatabase } from './database';
 import { getTodoDatabase } from './todoDatabase';
 import { loadChatSessions } from './chatSessionService';
 import { invalidateAllWorksCache } from './workLibrary';
+import { redactLocalApiKeysForBackup, restoreLocalApiKeys } from '@/utils/localApiKeys';
 import { contentHash } from '@/features/datamanager/types';
 import {
   LOCAL_DATA_KEYS,
@@ -666,7 +667,13 @@ export async function createBackup(type: BackupType = 'manual'): Promise<BackupM
   for (const group of groups) groupChunks.push(await writeDataChunk(group));
   const linkChunks: string[] = [];
   for (const link of links) linkChunks.push(await writeDataChunk(link));
-  const settingsChunk = settings ? await writeDataChunk(settings) : null;
+  /**
+   * v7.1.0：本地端点密钥**不进备份**。
+   * 备份文件躺在 Documents 里，很容易被网盘同步出去；密钥是这台机器的凭据，不该跟着走。
+   * 只抹 key 值，保留「有哪些客户端、开没开、叫什么」，恢复时由 restoreLocalApiKeys
+   * 把本机的真密钥塞回去。
+   */
+  const settingsChunk = settings ? await writeDataChunk(redactLocalApiKeysForBackup(settings)) : null;
   const todoChunks: string[] = [];
   for (const todo of allTodos) {
     const { tags: _dropTags, attachments: _dropAtts, ...rest } = todo;
@@ -1087,6 +1094,9 @@ async function restoreFromIndexed(filename: string): Promise<RestoreResult> {
   // === 导入设置 ===
   if (settings) {
     try {
+      // v7.1.0：备份里的密钥是脱敏的，本机现有的密钥必须保留（否则恢复完客户端全 401）
+      const current = await db.getSettings().catch(() => null);
+      restoreLocalApiKeys(settings as Settings, current?.ai?.localApi?.keys);
       await db.saveSettings(settings as Settings);
     } catch (err) {
       result.errors.push(`设置导入失败: ${String(err)}`);
@@ -1603,6 +1613,9 @@ async function restoreFromZip(zip: JSZip, overwrite: boolean): Promise<RestoreRe
 
   // === 导入设置 ===
   if (settings && overwrite) {
+    // v7.1.0：备份里的密钥是脱敏的（key 为空），保留本机现有的密钥值
+    const current = await db.getSettings().catch(() => null);
+    restoreLocalApiKeys(settings, current?.ai?.localApi?.keys);
     await db.saveSettings(settings);
   }
 

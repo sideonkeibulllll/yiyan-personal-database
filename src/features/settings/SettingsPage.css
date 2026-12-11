@@ -2029,17 +2029,110 @@ select.form-input option {
   display: none;
 }
 
-/* 本地 AI 端点（v7.0.4）：密钥行 = 只读输入框 + 复制/重新生成 */
-.local-api-key-row {
+/* 本地 AI 端点（v7.1.0）：多把密钥的列表 */
+.local-api-key-head {
   display: flex;
-  align-items: center;
+  align-items: baseline;
+  justify-content: space-between;
   gap: var(--space-2);
 }
 
-.local-api-key-row .form-input {
-  flex: 1 1 auto;
+.local-api-key-head .form-hint {
+  margin: 0;
+  flex-shrink: 0;
+}
+
+/* 一把密钥一张卡：左上是名字 + 状态徽章，中间是掩码/明文，底部是最后使用 */
+.local-api-key-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border-radius: var(--radius-md, var(--radius-sm));
+  background: var(--color-bg-secondary, rgba(255, 255, 255, 0.03));
+  border: 1px solid var(--color-border-primary);
+  transition:
+    border-color var(--duration-fast) var(--ease-out),
+    background var(--duration-fast) var(--ease-out);
+}
+
+/* 刚建出来的那把描一圈强调色：主人一眼知道该复制哪一行 */
+.local-api-key-item.is-fresh {
+  border-color: var(--color-accent-primary, var(--color-accent));
+}
+
+/* 停用的整张卡压暗，但仍可读 —— 不是 disabled 控件，操作按钮照常可用 */
+.local-api-key-item.is-off {
+  opacity: 0.6;
+}
+
+.local-api-key-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   min-width: 0;
-  font-family: monospace;
+  flex: 1 1 auto;
+}
+
+.local-api-key-item-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.local-api-key-name {
+  font-size: var(--text-sm);
+  color: var(--color-text-primary);
+  font-weight: 500;
+  word-break: break-all;
+}
+
+.local-api-key-badge {
+  font-size: var(--text-xs, 11px);
+  padding: 1px var(--space-2);
+  border-radius: var(--radius-full, 999px);
+  color: var(--color-accent-primary, var(--color-accent));
+  background: var(--color-accent-subtle, rgba(247, 103, 7, 0.15));
+}
+
+.local-api-key-badge.is-off {
+  color: var(--color-text-tertiary);
+  background: var(--color-bg-tertiary, rgba(255, 255, 255, 0.06));
+}
+
+.local-api-key-value {
+  font-family: var(--font-mono, monospace);
   font-size: 12px;
   letter-spacing: 0.02em;
+  color: var(--color-text-secondary);
+  word-break: break-all;
+  /* 明文（sk_yiyan_ + 48 位 hex）很长，这里允许换行不撑破卡片 */
+  line-height: 1.4;
+}
+
+.local-api-key-meta {
+  font-size: var(--text-xs, 11px);
+  color: var(--color-text-tertiary);
+}
+
+.local-api-key-item-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  flex-shrink: 0;
+}
+
+@media (max-width: 560px) {
+  .local-api-key-item {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .local-api-key-item-actions {
+    justify-content: flex-start;
+  }
 }

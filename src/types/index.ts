@@ -588,17 +588,43 @@ export interface AIConfig {
  * ⚠️ 只监听 127.0.0.1 —— 同一 WiFi 下的其他设备访问不到（这是有意的：
  * 端口一旦对外，等于把主人的 TRAE 免费额度开给整个局域网）。
  */
+/**
+ * 一条本地端点访问密钥（v7.1.0）。
+ *
+ * 专业 API 平台都是「一个服务多把 key」：不同客户端各用一把，谁能停用、
+ * 谁在用、什么时候用过，一眼可见。只有一个字符串时做不到这些。
+ */
+export interface LocalApiKeyEntry {
+  /** 内部唯一 id（`kl_` 开头），只用于列表操作，不参与鉴权 */
+  id: string;
+  /** 备注用途，如「DSH Go」「ChatBox」；空则界面显示「未命名密钥」 */
+  name: string;
+  /** 密钥明文本体（`sk_yiyan_…`）；⚠️ 不写进备份，见 backupService 的脱敏 */
+  key: string;
+  /** 停用后立即 401，但配置保留（换客户端/临时断掉用这个，比删了再建省事） */
+  enabled: boolean;
+  createdAt: number;
+  /** 最后一次通过鉴权的时间（由端点转发层回写，30 秒节流） */
+  lastUsedAt?: number;
+}
+
 export interface LocalApiConfig {
   /** 是否随应用启动 */
   enabled: boolean;
   /** 期望监听端口；被占用时系统会另分配，实际端口以运行状态为准 */
   port: number;
   /**
-   * 访问密钥（v7.0.4）。
+   * 访问密钥列表（v7.1.0）。任一 `enabled` 的条目都能通过鉴权。
    *
-   * 客户端要在 `Authorization: Bearer <key>` 或 `x-api-key: <key>` 里带上它，
-   * 否则端点一律回 401。留空视为「没配置」→ 同样拒绝（宁可端点不可用，
-   * 也不要在同一台机器上把 TRAE 额度开放给任意应用）。
+   * 老版本只有一个字符串 `apiKey`；settingsStore 的 sanitizeLocalApi 会在
+   * 读取时把它迁移成这里的一条记录，所以升级后旧客户端不会失效。
+   */
+  keys?: LocalApiKeyEntry[];
+  /**
+   * @deprecated v7.1.0 起改用 {@link keys}。
+   *
+   * 保留只为读取老数据（迁移的唯一入口是 settingsStore 的 sanitizeLocalApi）；
+   * 新代码**只读 keys**，不要再往这里写。
    */
   apiKey?: string;
 }

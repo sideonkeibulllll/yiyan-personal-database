@@ -19,6 +19,7 @@ import { notifyTraeCredentialRotated } from '@/services/ai'
 import { drawTraeImage } from '@/services/traeImage'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { PROVIDER_PRESETS, LOCAL_API_DEFAULT_PORT } from '@/types'
+import { activeLocalApiKeys } from '@/utils/localApiKeys'
 
 /** 原生推上来的请求 */
 interface RawLocalRequest {
@@ -80,13 +81,13 @@ export function hasNativeLocalApi(): boolean {
 
 /** 当前设置 → 端点依赖（每次都现取，别缓存，否则改完设置不生效） */
 function currentDeps(): LocalApiDeps {
-  const ai = useSettingsStore.getState().settings.ai
-  const trae = ai?.providers?.trae
   return {
     getTraeCredentialRaw: () => useSettingsStore.getState().settings.ai?.providers?.trae?.apiKey ?? '',
     getTraePreferredUid: () => useSettingsStore.getState().settings.ai?.providers?.trae?.activeCredentialUid,
     saveTraeCredential: (raw) => notifyTraeCredentialRotated(raw),
-    getApiKey: () => useSettingsStore.getState().settings.ai?.localApi?.apiKey ?? '',
+    // v7.1.0：多把密钥，只把「启用中」的交给协议层比对
+    getApiKeys: () => activeLocalApiKeys(useSettingsStore.getState().settings.ai?.localApi),
+    onApiKeyUsed: (key) => markLocalApiKeyUsed(key),
     getModels: () => {
       const models = useSettingsStore.getState().settings.ai?.providers?.trae?.models
       return models !== undefined && models.length > 0 ? models : [...PROVIDER_PRESETS.trae.models]
@@ -96,6 +97,51 @@ function currentDeps(): LocalApiDeps {
     // 本地图片链的前缀；端口还没拿到就返回 undefined，协议层会回落 TRAE 签名链
     getBaseUrl: () => (activePort > 0 ? `http://127.0.0.1:${activePort}/v1` : undefined),
   }
+}
+
+/**
+ * 回写「最后使用时间」（v7.1.0）。
+ *
+ * 为什么不直接每个请求写一次设置：`updateAIConfig` 会整包写 localStorage + SQLite，
+ * 聊一句写一次盘纯属自找卡顿。这里攒在内存里，30 秒冲刷一次。
+ *
+ * ⚠️ 冲刷时必须**重新读一遍当前 keys** 再合并，只改目标条目的 lastUsedAt ——
+ * 否则这 30 秒里主人在面板里新建/删除的密钥会被这份旧快照覆盖回去。
+ */
+const LAST_USED_FLUSH_MS = 30_000
+/** key 明文 → 最近一次使用时间 */
+const pendingLastUsed = new Map<string, number>()
+let flushTimer: ReturnType<typeof setTimeout> | null = null
+
+function markLocalApiKeyUsed(key: string): void {
+  pendingLastUsed.set(key, Date.now())
+  if (flushTimer !== null) return
+  flushTimer = setTimeout(() => {
+    flushTimer = null
+    flushLocalApiKeyUsage()
+  }, LAST_USED_FLUSH_MS)
+}
+
+function flushLocalApiKeyUsage(): void {
+  if (pendingLastUsed.size === 0) return
+  const snapshot = new Map(pendingLastUsed)
+  pendingLastUsed.clear()
+
+  const store = useSettingsStore.getState()
+  const config = store.settings.ai?.localApi
+  const keys = config?.keys
+  if (config === undefined || keys === undefined || keys.length === 0) return
+
+  let changed = false
+  const nextKeys = keys.map(entry => {
+    const at = snapshot.get(entry.key)
+    // 只往前推，不往回退（两处并发写时不会把时间改小）
+    if (at === undefined || (entry.lastUsedAt !== undefined && entry.lastUsedAt >= at)) return entry
+    changed = true
+    return { ...entry, lastUsedAt: at }
+  })
+  if (!changed) return
+  store.updateAIConfig({ localApi: { ...config, keys: nextKeys } })
 }
 
 /** 把一次处理结果写回 socket（二进制 / 一次性 / chunked） */

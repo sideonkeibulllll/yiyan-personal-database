@@ -81,8 +81,15 @@ export interface LocalApiDeps {
   saveTraeCredential: (raw: string) => void
   /** 对外暴露的模型名列表（`/v1/models` 用，也是 UI 里那份） */
   getModels: () => string[]
-  /** 访问密钥；返回空串表示没配置 → 一律拒绝（不开放无鉴权端点） */
-  getApiKey: () => string
+  /**
+   * 当前**启用中**的访问密钥明文列表（v7.1.0 多密钥）。
+   *
+   * 返回空数组表示一把可用的都没有 → 一律拒绝（不开放无鉴权端点）。
+   * 停用的密钥不会出现在这里，因此必须同时支持「停用」和「删除」两种语义。
+   */
+  getApiKeys: () => string[]
+  /** 某个密钥通过鉴权时回调（写给 UI 显示「最后使用」；实现方自行节流落盘） */
+  onApiKeyUsed?: (key: string) => void
   /**
    * 文生图（`/v1/images/generations` 的后端）。
    *
@@ -247,25 +254,48 @@ function errorResult(status: number, message: string, type = 'invalid_request_er
 }
 
 /**
- * 校验访问密钥。
+ * 校验访问密钥（v7.1.0：支持多把密钥）。
  *
  * 同时接受两种写法（不同客户端习惯不同）：
  *  - `Authorization: Bearer sk-...`（OpenAI / DSH 默认）
  *  - `x-api-key: sk-...`（Anthropic 系）
  *
- * 没配置密钥时**一律拒绝**：同一台机器上的任何应用都能连 127.0.0.1，
+ * 一把可用的都没有时**一律拒绝**：同一台机器上的任何应用都能连 127.0.0.1，
  * 不校验等于把 TRAE 额度开放给全机。
+ *
+ * 返回值里的 `matched` 是命中的那一把（用于回写「最后使用」），失败时为 undefined。
  */
-function checkApiKey(headers: Record<string, string>, expected: string): LocalApiResult | null {
-  if (expected.length === 0) {
-    return errorResult(401, '本地端点还没设置访问密钥：请到「设置 → AI 与提示词 → 本地 AI 端点」生成', 'authentication_error')
+function checkApiKey(
+  headers: Record<string, string>,
+  keys: string[],
+): { denied: LocalApiResult | null; matched: string | undefined } {
+  if (keys.length === 0) {
+    return {
+      denied: errorResult(
+        401,
+        '本地端点现在没有可用的访问密钥（可能全被停用了）：请到「设置 → AI 与提示词 → 本地 AI 端点」新建一把',
+        'authentication_error',
+      ),
+      matched: undefined,
+    }
   }
   const auth = (headers['authorization'] ?? headers['Authorization'] ?? '').trim()
   const bearer = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : auth
-  const alt = (headers['x-api-key'] ?? '').trim()
+  const alt = (headers['x-api-key'] ?? headers['X-Api-Key'] ?? '').trim()
   const provided = bearer.length > 0 ? bearer : alt
-  if (provided === expected) return null
-  return errorResult(401, '访问密钥无效：请填记忆库里显示的那串 sk_yiyan_…（旧版的 sk-yiyan-… 也仍然有效）', 'authentication_error')
+  // 定时比较太小题大做（本机回环 + 密钥是高熵随机串），直接 includes
+  const matched = provided.length > 0 ? keys.find(key => key === provided) : undefined
+  if (matched !== undefined) return { denied: null, matched }
+  return {
+    denied: errorResult(
+      401,
+      provided.length === 0
+        ? '缺少访问密钥：请在 Authorization: Bearer 或 x-api-key 里带上本应用「本地 AI 端点」里显示的密钥'
+        : '访问密钥无效（可能已被停用或删除）：请到记忆库的「本地 AI 端点」核对',
+      'authentication_error',
+    ),
+    matched: undefined,
+  }
 }
 
 /** 允许从请求体透传给 SOLO 的字段（白名单：多一个字段就可能 4001） */
@@ -323,6 +353,86 @@ function toSoloBody(payload: Record<string, unknown>): Record<string, unknown> {
     body.temperature = 0.7
   }
   return body
+}
+
+/** 一次请求的「可比较前缀切片」：tools 一段 + 每条 message 各一段 */
+interface PromptParts {
+  segments: string[]
+  totalChars: number
+}
+
+/**
+ * 上一次请求的前缀切片（估算缓存命中用）。
+ *
+ * ⚠️ 这是**启发式**，不是服务端真值 —— TRAE 网关的 `cache_read_input_tokens`
+ * 恒为 0（不填），但缓存真实存在（实测改尾部省 96%、改头部回全价）。
+ * 所以「与上一次请求的最长公共前缀」就是最好的命中估计。
+ * 并发请求会互相覆盖（估偏），但方向和量级都对，比让客户端永远显示 0% 有用。
+ */
+let lastPromptParts: PromptParts | null = null
+
+/**
+ * 把请求体摊成可逐段比较的切片（导出供测试用）。
+ *
+ * ⚠️ 段顺序假设「工具定义在 prompt 最前面」—— 这是主流实现（系统提示之后紧跟
+ * 工具 schema，或者工具在最前）。若 TRAE 实际把 tools 放在 system 后面，
+ * 那么「system 变了但 tools 没变」时这里会偏乐观地算出一点命中；
+ * 量级仍远小于真实续聊（实测：续聊 98.6% vs 改开头 15.5%），够客户端做展示。
+ */
+export function buildPromptParts(body: Record<string, unknown>): PromptParts {
+  const segments: string[] = []
+  if (Array.isArray(body.tools)) segments.push(JSON.stringify(body.tools))
+  if (Array.isArray(body.messages)) {
+    for (const message of body.messages) segments.push(JSON.stringify(message))
+  }
+  let totalChars = 0
+  for (const segment of segments) totalChars += segment.length
+  return { segments, totalChars }
+}
+
+/** 最长公共前缀（字符数）：先按段比，第一处不同就退到字符级比对（导出供测试用） */
+export function commonPrefixChars(a: PromptParts, b: PromptParts): number {
+  let matched = 0
+  const limit = Math.min(a.segments.length, b.segments.length)
+  for (let i = 0; i < limit; i += 1) {
+    const left = a.segments[i]!
+    const right = b.segments[i]!
+    if (left === right) {
+      matched += right.length
+      continue
+    }
+    let k = 0
+    const max = Math.min(left.length, right.length)
+    while (k < max && left.charCodeAt(k) === right.charCodeAt(k)) k += 1
+    matched += k
+    break
+  }
+  return matched
+}
+
+/** 取走「上一次」的切片，同时把本次登记为新的上一次（请求开始时调用一次） */
+function takePreviousParts(current: PromptParts): PromptParts | null {
+  const previous = lastPromptParts
+  lastPromptParts = current
+  return previous
+}
+
+/**
+ * 按公共前缀比例折服务端给的真实 `prompt_tokens`。
+ *
+ * 用真值做分母的好处：不用猜「1 个 token 几个字符」，误差只剩
+ * 「不同内容之间字符/token 比例的差异」，量级上够客户端展示命中率。
+ */
+/** 按公共前缀比例折服务端给的真实 `prompt_tokens`（导出供测试用，纯函数） */
+export function estimateCachedTokens(
+  previous: PromptParts | null,
+  current: PromptParts,
+  promptTokens: number,
+): number {
+  if (previous === null || promptTokens <= 0) return 0
+  const matched = commonPrefixChars(previous, current)
+  if (matched <= 0) return 0
+  return Math.round(promptTokens * (matched / Math.max(1, current.totalChars)))
 }
 
 /** 判断本轮是否要求流式（OpenAI 默认非流式） */
@@ -411,6 +521,8 @@ async function routeRequest(req: LocalApiRequest, deps: LocalApiDeps): Promise<L
         models: deps.getModels().length,
         // 能力探测：插件靠这个判断有没有生图，别让它用试错法
         capabilities: deps.drawImage === undefined ? ['chat'] : ['chat', 'image'],
+        // 密钥数量只是计数，不泄露任何值；运维排查「为什么我的客户端 401」时有用
+        keys: deps.getApiKeys().length,
       }),
     }
   }
@@ -433,8 +545,10 @@ async function routeRequest(req: LocalApiRequest, deps: LocalApiDeps): Promise<L
   }
 
   // 健康检查之外一律要鉴权（模型列表也算：它暴露了这台机器能用哪些模型）
-  const denied = checkApiKey(req.headers, deps.getApiKey())
-  if (denied !== null) return denied
+  const auth = checkApiKey(req.headers, deps.getApiKeys())
+  if (auth.denied !== null) return auth.denied
+  // 记「最后使用」：UI 靠它判断哪把密钥还在被谁用（实现方节流落盘，这里只管通知）
+  if (auth.matched !== undefined) deps.onApiKeyUsed?.(auth.matched)
 
   if (path === '/v1/models') {
     if (method !== 'GET') return errorResult(405, '只接受 GET')
@@ -598,6 +712,9 @@ function streamCompletion(
 ): LocalApiResult {
   const encoder = new TextEncoder()
   const abort = new AbortController()
+  // 请求一开始就登记前缀快照，末尾拿到真实 prompt_tokens 后再折算命中量
+  const parts = buildPromptParts(body)
+  const previousParts = takePreviousParts(parts)
 
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -611,6 +728,7 @@ function streamCompletion(
         }
       }
       let usage: { input?: number; output?: number; total?: number } | undefined
+      let cachedTokens = 0
 
       void (async () => {
         try {
@@ -626,11 +744,18 @@ function streamCompletion(
               onToolCall: (calls) => emit(writer.toolCalls(calls)),
               onUsage: (u) => {
                 usage = u
+                /* 服务端哪天开始填 cache_read 了就用真值，否则按前缀估算。
+                 * 后者不是真值，但方向正确（改尾部命中、改头部全价），
+                 * 足够让客户端把「命中率」显示成人能看懂的数字。 */
+                cachedTokens =
+                  typeof u.cacheHit === 'number' && u.cacheHit > 0
+                    ? u.cacheHit
+                    : estimateCachedTokens(previousParts, parts, u.input ?? 0)
               },
             },
           })
           emit(writer.finish(finishReason))
-          if (usage !== undefined) emit(writer.usage(usage.input, usage.output, usage.total))
+          if (usage !== undefined) emit(writer.usage(usage.input, usage.output, usage.total, cachedTokens))
           emit(OpenAiChunkWriter.done())
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
@@ -676,6 +801,9 @@ async function nonStreamCompletion(
   let reasoning = ''
   let finishReason: string | null = null
   let usage: { input?: number; output?: number; total?: number } | undefined
+  let cachedTokens = 0
+  const parts = buildPromptParts(body)
+  const previousParts = takePreviousParts(parts)
   /** index → 累积中的工具调用（arguments 分片要拼） */
   const calls = new Map<number, { id: string; name: string; arguments: string }>()
 
@@ -718,6 +846,10 @@ async function nonStreamCompletion(
         },
         onUsage: (u) => {
           usage = u
+          cachedTokens =
+            typeof u.cacheHit === 'number' && u.cacheHit > 0
+              ? u.cacheHit
+              : estimateCachedTokens(previousParts, parts, u.input ?? 0)
         },
       },
     })
@@ -739,7 +871,7 @@ async function nonStreamCompletion(
   return {
     status: 200,
     headers: JSON_HEADERS,
-    body: buildNonStreamCompletion(model, content, reasoning, toolCalls, finishReason, usage),
+    body: buildNonStreamCompletion(model, content, reasoning, toolCalls, finishReason, usage, cachedTokens),
   }
 }
 

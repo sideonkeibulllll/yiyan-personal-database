@@ -17,6 +17,7 @@ import type {
 import { DEFAULT_SETTINGS, migrateAIConfig, sanitizeSoulFacts } from '@/types';
 import { getDatabase } from '@/services/database';
 import { sanitizeEntryFilter } from '@/utils/entryFilterState';
+import { sanitizeLocalApiConfig } from '@/utils/localApiKeys';
 import { setTransferConfig } from '@/config/cloudflare';
 import { applyTheme, DEFAULT_THEME_ID, normalizeStrength, THEME_PRESETS } from '@/services/themeService';
 
@@ -217,6 +218,13 @@ function normalizeSettings(raw: Partial<Settings>): Settings {
   merged.ai = migrateAIConfig(merged.ai);
   // v3.4.0: Soul 事实库清洗（只过滤无效项；绝不因缺省清空——坏数据逐项剔除）
   merged.ai = { ...merged.ai, soulFacts: sanitizeSoulFacts(merged.ai.soulFacts) };
+  /**
+   * v7.1.0：本地端点密钥列表清洗 + 单 key → 多 key 迁移。
+   * 必须放在 migrateAIConfig 之后：迁移只管 providers，别让它把 localApi 又洗回去。
+   * 返回 undefined 表示「本来就没有这块」，此时显式删掉，避免 {} 之类的半成品结构流下去。
+   */
+  const localApi = sanitizeLocalApiConfig(rawAi.localApi);
+  merged.ai = { ...merged.ai, localApi };
   merged.cloud = {
     ...DEFAULT_SETTINGS.cloud,
     ...(raw.cloud || {}),

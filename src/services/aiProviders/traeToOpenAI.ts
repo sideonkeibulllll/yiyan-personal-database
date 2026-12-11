@@ -45,6 +45,14 @@ interface ChatCompletionChunk {
     prompt_tokens: number
     completion_tokens: number
     total_tokens: number
+    /** OpenAI 官方形状：命中缓存的输入 token（v7.0.4） */
+    prompt_tokens_details?: { cached_tokens: number }
+    /** DeepSeek 形状（DSH 这类客户端可能认这两个） */
+    prompt_cache_hit_tokens?: number
+    prompt_cache_miss_tokens?: number
+    /** Anthropic 形状（个别客户端从字段名推导） */
+    cache_read_input_tokens?: number
+    cache_creation_input_tokens?: number
   }
 }
 
@@ -170,10 +178,27 @@ export class OpenAiChunkWriter {
     return this.head() + this.frame({}, reason)
   }
 
-  /** 用量帧（OpenAI 规范：最后一帧 choices 为空数组，只带 usage） */
-  usage(input: number | undefined, output: number | undefined, total?: number): string {
+  /**
+   * 用量帧（OpenAI 规范：最后一帧 choices 为空数组，只带 usage）。
+   *
+   * `cachedTokens` 是**我们按前缀对齐估算出来的**（v7.0.4）：
+   * TRAE 网关的 `cache_read_input_tokens` 恒为 0（不填），但缓存本身真实存在
+   * （实测改尾部省 96%、改头部回全价）。不填这个字段，客户端就只能显示「0% 命中」。
+   *
+   * 为了让不同血统的客户端都能读到，同一份数据按三种常见形状各写一遍：
+   *  - `prompt_tokens_details.cached_tokens`（OpenAI 官方）
+   *  - `prompt_cache_hit_tokens` / `prompt_cache_miss_tokens`（DeepSeek，DSH 大概率认这个）
+   * 多出来的字段标准客户端会忽略，不会报错。
+   */
+  usage(
+    input: number | undefined,
+    output: number | undefined,
+    total?: number,
+    cachedTokens?: number,
+  ): string {
     const prompt = input ?? 0
     const completion = output ?? 0
+    const cached = Math.max(0, Math.min(prompt, Math.round(cachedTokens ?? 0)))
     const chunk: ChatCompletionChunk = {
       id: this.id,
       object: 'chat.completion.chunk',
@@ -184,6 +209,11 @@ export class OpenAiChunkWriter {
         prompt_tokens: prompt,
         completion_tokens: completion,
         total_tokens: total ?? prompt + completion,
+        prompt_tokens_details: { cached_tokens: cached },
+        prompt_cache_hit_tokens: cached,
+        prompt_cache_miss_tokens: prompt - cached,
+        cache_read_input_tokens: cached,
+        cache_creation_input_tokens: 0,
       },
     }
     return `data: ${JSON.stringify(chunk)}\n\n`
@@ -203,6 +233,7 @@ export function buildNonStreamCompletion(
   toolCalls: Array<{ id: string; name: string; arguments: string }>,
   finishReason: string | null,
   usage?: { input?: number; output?: number; total?: number },
+  cachedTokens?: number,
 ): string {
   const message: Record<string, unknown> = { role: 'assistant', content: content || null }
   if (reasoning) message.reasoning_content = reasoning
@@ -216,6 +247,7 @@ export function buildNonStreamCompletion(
   }
   const prompt = usage?.input ?? 0
   const completion = usage?.output ?? 0
+  const cached = Math.max(0, Math.min(prompt, Math.round(cachedTokens ?? 0)))
   return JSON.stringify({
     id: makeCompletionId(),
     object: 'chat.completion',
@@ -232,6 +264,11 @@ export function buildNonStreamCompletion(
       prompt_tokens: prompt,
       completion_tokens: completion,
       total_tokens: usage?.total ?? prompt + completion,
+      prompt_tokens_details: { cached_tokens: cached },
+      prompt_cache_hit_tokens: cached,
+      prompt_cache_miss_tokens: prompt - cached,
+      cache_read_input_tokens: cached,
+      cache_creation_input_tokens: 0,
     },
   })
 }

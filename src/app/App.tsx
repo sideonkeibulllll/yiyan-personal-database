@@ -14,7 +14,7 @@ import { matchesAutoWeekdays } from '@/utils/todoWeekdays';
 import { cleanupChatUploads } from '@/services/chatUploads';
 import { initStatusReporter } from '@/services/statusReporter';
 import { hasNativeLocalApi, startLocalApiServer } from '@/services/localServerNative';
-import { generateLocalApiKey } from '@/types';
+import { ensureLocalApiKey } from '@/utils/localApiKeys';
 
 /** Triangle alert icon */
 const TriangleAlertSvg = () => (
@@ -37,9 +37,11 @@ async function autoStartLocalApi(): Promise<void> {
   const store = useSettingsStore.getState();
   const config = store.settings.ai?.localApi;
   if (!config?.enabled) return;
-  // 没密钥就先补一个再启动：没鉴权的端点等于把 TRAE 额度开给整台机器上的所有应用
-  if (!config.apiKey) {
-    store.updateAIConfig({ localApi: { ...config, apiKey: generateLocalApiKey() } });
+  /* 一把启用中的密钥都没有就先补一把再启动：没鉴权的端点等于把 TRAE 额度
+   * 开给整台机器上的所有应用。v7.1.0 起是「多把」语义 —— 全部被停用时同样要补。 */
+  const ensured = ensureLocalApiKey(config);
+  if (ensured.added !== null) {
+    store.updateAIConfig({ localApi: ensured.config });
   }
   try {
     await startLocalApiServer(config.port);
