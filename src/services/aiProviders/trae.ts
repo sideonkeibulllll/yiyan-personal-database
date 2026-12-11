@@ -61,8 +61,15 @@ const TRAE_DEVICE_BRAND = 'Apple'
  */
 const TRAE_FUNCTION = 'solo_work_lite'
 const TRAE_AGENT_FUNCTION = 'solo_agent_lite'
+/** v7.0.2 实测：solo_agent（不带 lite）是第三组，qwen3.8-flash 只在这里认得 */
+const TRAE_SOLO_AGENT_FUNCTION = 'solo_agent'
 
-/** 已确认在 `solo_agent_lite` 组里存在的模型 id（其余保持 work_lite）。 */
+/**
+ * 已确认在 `solo_agent_lite` 组里存在的模型 id（其余保持 work_lite）。
+ *
+ * ⚠️ v7.0.2 实测纠正：`qwen3.8-flash` **不在 agent_lite / work_lite**，
+ * 两条都 4001；它只在 `solo_agent` 组里能跑（带 X-Device-Id 头后实测通过）。
+ */
 const AGENT_LITE_MODELS = new Set([
   'deepseek-v4.1-flash',
   'glm-5.3',
@@ -74,13 +81,17 @@ const AGENT_LITE_MODELS = new Set([
   'mimo-v2.6-pro',
   'minimax-m3',
   'qwen3.8-max',
-  // v6.3.0：Flash 与 Max 同族，配置表里通常在同一个 function 组。
-  // 万一不在，streamTraeChat 的 4001 自愈会退回 work_lite 再试一次。
-  'qwen3.8-flash',
 ])
+
+/** 显式指定通道的模型（实测得来，优先于上面的默认分组） */
+const MODEL_CHANNEL_OVERRIDES: Record<string, string> = {
+  'qwen3.8-flash': TRAE_SOLO_AGENT_FUNCTION,
+}
 
 /** 按模型挑通道（未列出的模型保守走 work_lite） */
 function channelForModel(configName: string): string {
+  const override = MODEL_CHANNEL_OVERRIDES[configName]
+  if (override) return override
   return AGENT_LITE_MODELS.has(configName) ? TRAE_AGENT_FUNCTION : TRAE_FUNCTION
 }
 
@@ -421,26 +432,53 @@ export async function refreshCredential(
 /**
  * 构造对话请求头。
  *
- * ## 为什么只有三个头（重要）
+ * ## v7.0.2 实测（重要，推翻了之前「只有三个头」的结论）
  *
- * TRAE 的 CORS 预检返回的是**固定白名单**：
- * `Content-Type, Authorization, X-Tt-Logid, X-Tt-Env, X-Jwt-Token,
- *  X-Use-Ppe, Pragma, Cache-Control, Expires, X-App-Id`
+ * 2026-12-11 用真凭据直连实测：
+ * - 只带 `Content-Type / Authorization / X-App-Id` → 服务端回 **4011**
+ *   「your requests have exceeded the rate limit」——**但那是伪装**。
+ *   换个模型、换个通道、等二十分钟，全是 4011。
+ * - 加上 **`X-Device-Id`** 一个头 → 立刻变成正常流（首个事件是
+ *   `session_id` + 计时信息，随后就是 `response` 正文）。
+ * - 这也解释了「7.0.0 之后全模型报错」：TRAE 服务端在这段时间开始要求设备指纹，
+ *   和 7.0.0 的改动其实是**撞车**不是因果。同款坑以前在「签到限流」上踩过一次。
  *
- * 官方客户端会带 `X-Cloudide-Token` / `X-Ide-Token` / `X-Uid` /
- * `X-Machine-Id` / `X-Device-Id` 等十几个自定义头，但这些**都不在白名单里**，
- * 浏览器会直接拒发实际请求（表现为 `TypeError: Failed to fetch`）。
- *
- * 实测结论：上游真正校验的 `app_version_code` 走的是 **body 字段（数字）**，
- * 不是 header。所以精简到三个头 + body 补字段就能 200，且能真流式。
+ * 注意 `X-Device-Id` **不在 CORS 白名单里**（白名单只有 Content-Type /
+ * Authorization / X-Tt-Logid / X-Tt-Env / X-Jwt-Token / X-Use-Ppe / Pragma /
+ * Cache-Control / Expires / X-App-Id），所以浏览器里加了会 `Failed to fetch`。
+ * 但 Android 上 `CapacitorHttp.enabled=true` 会把 fetch 改走原生（不受 CORS 约束），
+ * 因此按平台分流：原生补全官方头，web 保持精简头（web 只是开发预览，不指望能跑通）。
  */
 export function buildHeaders(credential: TraeCredential, stream: boolean): Record<string, string> {
-  return {
+  const base: Record<string, string> = {
     'Content-Type': 'application/json',
     Accept: stream ? 'text/event-stream' : 'application/json',
     Authorization: `Cloud-IDE-JWT ${credential.access_token}`,
     'X-App-Id': TRAE_APP_ID,
   }
+
+  // Web：受 CORS 预检限制，多一个头就 Failed to fetch
+  if (Capacitor.getPlatform() === 'web') return base
+
+  const extra: Record<string, string> = {
+    // ↓ 真正让请求被受理的那个头（v7.0.2 实测）
+    'X-Device-Id': credential.device_id,
+    'X-Machine-Id': credential.machine_id,
+    'X-Cloudide-Token': credential.access_token,
+    'X-Ide-Token': credential.access_token,
+    'X-Jwt-Token': credential.access_token,
+    'X-Device-Type': 'macos',
+    'X-Os-Version': TRAE_OS_VERSION,
+    'X-Ide-Version': TRAE_IDE_VERSION,
+    'X-Ide-Version-Code': TRAE_IDE_VERSION_CODE,
+    'X-User-Region': 'CN',
+  }
+  if (credential.uid) extra['X-Uid'] = credential.uid
+  // 空值头不如不带（空 X-Device-Id 只会换来又一次「伪装限流」）
+  for (const key of Object.keys(extra)) {
+    if (!extra[key]) delete extra[key]
+  }
+  return { ...base, ...extra }
 }
 
 // ── 请求体转换 ──
@@ -758,14 +796,20 @@ export async function streamTraeChat(options: TraeChatOptions): Promise<{ finish
    */
   const baseModel = model.includes('__') ? model.split('__')[0]! : model
   const primaryChannel = channelForModel(toTraeModelId(baseModel))
-  const otherChannel = primaryChannel === TRAE_AGENT_FUNCTION ? TRAE_FUNCTION : TRAE_AGENT_FUNCTION
 
   /** 上次实测走通的路（通道 + 是否要带思考档） */
   const knownRoute = getProbe('trae', baseModel)
 
-  const channelPlan = Array.from(new Set(
-    [knownRoute?.channel, primaryChannel, otherChannel].filter((c): c is string => typeof c === 'string' && c.length > 0),
-  ))
+  /* v7.0.2：候选通道多了 `solo_agent` —— 实测 qwen3.8-flash 只认这一条。
+   * 顺序：记住的 → 主通道 → solo_agent → work_lite，最多取 3 条，
+   * 免得 4001 时一口气打出七八个请求。 */
+  const channelPlan = Array.from(new Set([
+    knownRoute?.channel,
+    primaryChannel,
+    TRAE_SOLO_AGENT_FUNCTION,
+    TRAE_FUNCTION,
+    TRAE_AGENT_FUNCTION,
+  ].filter((c): c is string => typeof c === 'string' && c.length > 0))).slice(0, 3)
 
   const hasEffort = typeof body.reasoning_effort === 'string'
   /**
@@ -782,6 +826,8 @@ export async function streamTraeChat(options: TraeChatOptions): Promise<{ finish
       attempts.push({ channel, keepEffort: hasEffort ? keepEffort : false })
     }
   }
+  // 最多 4 次：再多就变成拿用户的等待时间试错
+  if (attempts.length > 4) attempts.length = 4
 
   /** 本次尝试是否已经向 UI 吐过任何东西（吐过就不能重试，否则会重复） */
   let emittedInAttempt = false
@@ -850,7 +896,7 @@ export async function streamTraeChat(options: TraeChatOptions): Promise<{ finish
       if (code === 4001) {
         hint = '（换模型 id / 通道都被拒了：先试别的模型；若只有这个模型报错，多半是它的名字大小写没在映射表里）'
       } else if (code === 4011) {
-        hint = '（TRAE 账号被限流，不是模型不支持也不是配置错：等几分钟再发，或换一个账号/提供商）'
+        hint = '（服务端把「请求不像官方客户端」也伪装成限流。v7.0.2 已补 X-Device-Id 设备头；若仍报，多半是真限流：等几分钟，或换账号/提供商）'
       } else if (code === 401 || code === 403) {
         hint = '（登录态失效：去「设置 → AI 配置」重新登录 TRAE）'
       }

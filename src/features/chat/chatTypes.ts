@@ -136,6 +136,16 @@ export interface ChatMessage {
     /** 可选：确认内容的预览（如 Soul 新版全文），在卡片内折叠展示 */
     preview?: string;
   };
+
+  /**
+   * v7.0.2：只给眼睛看、不进上下文的本地消息。
+   *
+   * 用于「⚠️ 流内错误（4011）…」这类**客户端自己生成**的提示：
+   * 它不是模型说过的话，塞回 messages 会污染上下文（模型会以为自己上一条就回了这个），
+   * 还会白烧 token。主人明确要求：报错信息不要发给 AI。
+   * 重建请求时（buildApiMessage）遇到 localOnly 直接丢弃，历史照旧显示。
+   */
+  localOnly?: boolean;
 }
 
 export interface ChatSession {

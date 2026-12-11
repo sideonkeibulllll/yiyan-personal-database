@@ -2241,6 +2241,9 @@ export function ChatPage() {
           };
         }
         if (m.role === 'assistant') {
+          // v7.0.2：客户端自己生成的提示（报错 / 降级说明）不发给模型 ——
+          // 模型没说过这些话，塞回去只会让它以为「我上一条回的是这个」。
+          if (m.localOnly) return null;
           // 丢弃「无内容且无 tool_calls」的空 assistant（agent loop 命中上限时
           // 会残留一个空占位消息），避免污染上下文 / 触发部分网关的校验错误。
           if (!m.content?.trim() && (!m.toolCalls || m.toolCalls.length === 0)) {
@@ -2422,6 +2425,7 @@ export function ChatPage() {
           const notice: ChatMessage = {
             id: createId(),
             role: 'assistant',
+            localOnly: true,
             content: `⚠️ 按上次实测，这条通道不吃${startRank >= rungs.length - 1 && hasImagePart ? '图片' : '视频'}，这条直接按${startRank >= rungs.length - 1 && hasImagePart ? '纯文字' : '图片和文字'}发。要它真的看图，换个支持视觉的模型重发。`,
             timestamp: Date.now(),
           };
@@ -2492,6 +2496,7 @@ export function ChatPage() {
               const notice: ChatMessage = {
                 id: createId(),
                 role: 'assistant',
+                localOnly: true,
                 content: `⚠️ 这条通道没接收${lost.join('和')}，已改为「${keptLabel}」重发一次。结论已记住，之后直接按这种方式发。`,
                 timestamp: Date.now(),
               };
@@ -2756,6 +2761,8 @@ export function ChatPage() {
         const limitMsg: ChatMessage = {
           id: createId(),
           role: 'assistant',
+          // v7.0.2：同样是客户端提示，不进上下文
+          localOnly: true,
           content: '_(已达到工具调用次数上限，请继续提问以让 AI 继续)_',
           timestamp: Date.now(),
         };
@@ -2787,6 +2794,7 @@ export function ChatPage() {
         const errMsg: ChatMessage = {
           id: streamTargetId,
           role: 'assistant',
+          localOnly: true,
           content: `⚠️ ${rawError}`,
           timestamp: Date.now(),
         };
