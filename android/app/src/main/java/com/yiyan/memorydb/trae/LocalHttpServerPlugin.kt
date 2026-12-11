@@ -65,7 +65,8 @@ class LocalHttpServerPlugin : Plugin(), LocalHttpServerCore.Listener {
         call.resolve(
             JSObject()
                 .put("running", LocalHttpServerCore.isRunning())
-                .put("port", LocalHttpServerCore.currentPort()),
+                .put("port", LocalHttpServerCore.currentPort())
+                .put("active", LocalHttpServerCore.activeCount()),
         )
     }
 

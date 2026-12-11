@@ -61,9 +61,46 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
 
         installWebViewClients();
+        tuneWebViewForBackgroundService();
 
         long t1 = System.currentTimeMillis();
         Log.i(TAG, "[Startup] super.onCreate 结束（含插件注册 + WebView 初始化）= " + (t1 - t0) + " ms");
+    }
+
+    /**
+     * 让 WebView 的渲染进程在 App 退到后台时不被冻结（v7.0.3 实测必需）。
+     *
+     * ## 为什么需要这段
+     *
+     * 「本地 AI 端点」的业务逻辑（OpenAI ↔ SOLO 协议翻译）跑在 WebView 的 JS 里。
+     * 而 Android 会把**不可见应用**的 renderer 进程（`...:sandboxed_process0`）
+     * 判定为可回收并冻结 —— 实测症状：DSH 在后台调模型时请求永远不出字，
+     * 切回记忆库再切走立刻恢复。前台服务保住了主进程，但**保不住 renderer**。
+     *
+     * `RENDERER_PRIORITY_IMPORTANT` + `waivedWhenNotVisible=false` 是官方提供
+     * 的「不可见也别降级」开关，专治这件事。JS 定时器一并 resume，防止
+     * Chromium 把 pending 的回调也一起停掉。
+     *
+     * ⚠️ 代价是渲染进程常驻内存（约几十 MB）。但本地端点开着的时候，
+     * 这正是我们要的语义：**服务要一直在，就不能让 WebView 睡死**。
+     */
+    private void tuneWebViewForBackgroundService() {
+        WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+        if (webView == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            // false = 不可见时也不放弃 IMPORTANT 优先级
+            webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+            Log.i(TAG, "[WebView] renderer 优先级固定为 IMPORTANT（不可见不降级）");
+        }
+    }
+
+    @Override
+    public void onPause() {
+        super.onPause();
+        // Capacitor 自身不调 pauseTimers，这里做的是「万一被停就主动拉起来」的兜底：
+        // 本地端点在后台接请求时，JS 的 pending 回调必须继续跑
+        WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+        if (webView != null) webView.resumeTimers();
     }
 
     /**

@@ -111,6 +111,9 @@ object LocalHttpServerCore {
     /** 当前监听端口（没在跑时返回 0） */
     fun currentPort(): Int = if (isRunning()) serverSocket?.localPort ?: 0 else 0
 
+    /** 正在处理中的请求数（诊断并发问题用） */
+    fun activeCount(): Int = pending.size
+
     /** 一次性响应 */
     fun respond(requestId: String, status: Int, headers: Map<String, String>, body: String): Boolean {
         val target = pending.remove(requestId) ?: return false
@@ -143,10 +146,11 @@ object LocalHttpServerCore {
     // ── 内部实现 ──
 
     private fun acceptLoop(socket: ServerSocket) {
-        pruneStale()
         while (running.get()) {
             try {
                 val client = socket.accept()
+                // 每次接受新连接顺带清理死请求（放循环外就只在启动时清一次，等于没清）
+                pruneStale()
                 pool.execute { handleClient(client) }
             } catch (e: Exception) {
                 if (running.get()) Log.w(TAG, "accept 中断: ${e.message}")
@@ -159,6 +163,7 @@ object LocalHttpServerCore {
         val now = System.currentTimeMillis()
         for ((key, value) in pending) {
             if (now - value.createdAt > RESPONSE_IDLE_TIMEOUT_MS) {
+                Log.w(TAG, "请求超时未响应，丢弃: $key")
                 pending.remove(key)?.closeQuietly()
             }
         }
@@ -194,28 +199,53 @@ object LocalHttpServerCore {
                 return
             }
 
+            val handler = listener
+            if (handler == null) {
+                writeRawAndClose(client, 503, "Service Unavailable", "本地端点未启动")
+                return
+            }
+
             val id = UUID.randomUUID().toString()
             requestId = id
             pending[id] = Pending(client)
-            listener?.onLocalRequest(
-                IncomingRequest(
-                    requestId = id,
-                    method = method,
-                    path = path,
-                    query = query,
-                    headers = headers,
-                    body = body,
-                ),
-            )
+            Log.i(TAG, "→ $method $path (${body.length} 字符)")
+
+            try {
+                handler.onLocalRequest(
+                    IncomingRequest(
+                        requestId = id,
+                        method = method,
+                        path = path,
+                        query = query,
+                        headers = headers,
+                        body = body,
+                    ),
+                )
+            } catch (e: Exception) {
+                /* 回调抛错时必须回一个明确的 500。
+                 * 直接关连接的话客户端只会看到「连接被重置/一直没响应」，
+                 * 表现就是 DSH 那种「卡住不动」—— 排查起来像服务端死了。 */
+                Log.e(TAG, "回调抛错: ${e.message}")
+                pending.remove(id)?.writeOnce(
+                    500,
+                    mapOf("Content-Type" to "application/json; charset=utf-8"),
+                    """{"error":{"message":"本地端点内部错误"}}""",
+                )
+                requestId = null
+            }
             // 连接故意不关：等 JS 调 respond / streamStart…streamEnd
         } catch (e: Exception) {
             Log.w(TAG, "处理连接失败: ${e.message}")
             requestId?.let { pending.remove(it)?.closeQuietly() }
-            try {
-                client.close()
-            } catch (_: Exception) {
-                /* 已关闭 */
-            }
+            closeQuietly(client)
+        }
+    }
+
+    private fun closeQuietly(client: Socket) {
+        try {
+            client.close()
+        } catch (_: Exception) {
+            /* 已关闭 */
         }
     }
 

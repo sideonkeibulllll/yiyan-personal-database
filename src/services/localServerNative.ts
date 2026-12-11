@@ -32,7 +32,7 @@ interface RawLocalRequest {
 interface LocalApiServerPlugin {
   start(options: { port?: number }): Promise<{ port: number; host: string }>
   stop(): Promise<void>
-  status(): Promise<{ running: boolean; port: number }>
+  status(): Promise<{ running: boolean; port: number; active?: number }>
   respond(options: {
     requestId: string
     status: number
@@ -97,6 +97,12 @@ async function writeBack(requestId: string, result: LocalApiResult): Promise<voi
     await result.stream.cancel().catch(() => undefined)
     return
   }
+
+  /* 立刻发一个 SSE 注释帧（`: ping`）。
+   * OpenAI 客户端会忽略以冒号开头的行，但它能把「首字节超时」重置掉 ——
+   * TRAE 处理长上下文时第一帧可能要几十秒（实测 28k token 是 1.2 秒，
+   * 但 85k token 会久得多），这段时间一个字节都不发，DSH 会以为连接死了。 */
+  await LocalApiServer.streamChunk({ requestId, text: ': ping\n\n' }).catch(() => undefined)
 
   const reader = result.stream.getReader()
   const decoder = new TextDecoder()
