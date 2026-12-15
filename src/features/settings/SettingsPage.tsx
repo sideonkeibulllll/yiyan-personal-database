@@ -81,6 +81,7 @@ import { WidgetStylePanel } from './panels/WidgetStylePanel';
 import { ThemePanel } from './panels/ThemePanel';
 import { PresencePanel } from './panels/PresencePanel';
 import { MusicPanel } from '@/features/music/MusicPanel';
+import { ToolsPanel } from './panels/ToolsPanel';
 import './SettingsPage.css';
 import './SettingsNavMobile.css';
 
@@ -108,6 +109,7 @@ type SettingsTab =
   | 'mcpGroups'
   | 'files'
   | 'music'
+  | 'tools'
   | 'presence'
   | 'glm';
 
@@ -187,6 +189,16 @@ const NAV_GROUPS: NavGroup[] = [
     directTo: 'music',
     items: [
       { key: 'music', label: '音乐渲染', alias: 'music 乐谱 作曲 合成 wav 音频 钢琴 弦乐' },
+    ],
+  },
+  {
+    // v7.2.0：把散落的官方工具页（怕了么/备忘录/转盘/搜索/状态页/标签/KWM 转换器）收到一起
+    key: 'toolsGroup',
+    label: '实用页面',
+    desc: 'KWM 转换 · 怕了么 · 备忘录 · 转盘 · 搜索 · 状态页 · 标签',
+    directTo: 'tools',
+    items: [
+      { key: 'tools', label: '实用页面', alias: '工具 实用 kwm 波点 转换 怕了么 备忘录 转盘 搜索 状态页 标签' },
     ],
   },
   {
@@ -942,6 +954,9 @@ export function SettingsPage() {
 
       case 'music':
         return <MusicPanel />;
+
+      case 'tools':
+        return <ToolsPanel />;
 
       case 'import':
         return (

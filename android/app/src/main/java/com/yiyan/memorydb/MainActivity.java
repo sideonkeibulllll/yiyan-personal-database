@@ -58,6 +58,9 @@ public class MainActivity extends BridgeActivity {
         // 传输层在 trae/LocalHttpServerCore.kt，业务在 src/services/localApiServer.ts。
         registerPlugin(LocalHttpServerPlugin.class);
 
+        // 文件分享（v7.2.0）：KWM 转换器结果唤起系统分享面板。
+        registerPlugin(com.yiyan.memorydb.fileshare.FileSharePlugin.class);
+
         super.onCreate(savedInstanceState);
 
         installWebViewClients();

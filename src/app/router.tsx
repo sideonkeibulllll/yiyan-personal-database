@@ -26,6 +26,7 @@ const MemoPage = lazy(() => import('@/features/memo/MemoPage').then(m => ({ defa
 const WorryPage = lazy(() => import('@/features/worry/WorryPage').then(m => ({ default: m.WorryPage })));
 const WorryFlowPage = lazy(() => import('@/features/worry/WorryFlowPage').then(m => ({ default: m.WorryFlowPage })));
 const SleepyPage = lazy(() => import('@/features/sleepy/SleepyPage').then(m => ({ default: m.SleepyPage })));
+const KwmPage = lazy(() => import('@/features/tools/KwmPage').then(m => ({ default: m.KwmPage })));
 
 /**
  * 路由实例
@@ -220,6 +221,15 @@ export const appRouter = createHashRouter([
     element: (
       <Suspense fallback={<Loading />}>
         <WorryFlowPage />
+      </Suspense>
+    ),
+  },
+  {
+    // v7.2.0：KWM 转换器（设置 → 实用页面）
+    path: '/tools/kwm',
+    element: (
+      <Suspense fallback={<Loading />}>
+        <KwmPage />
       </Suspense>
     ),
   },
