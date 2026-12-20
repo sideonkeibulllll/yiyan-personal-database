@@ -135,16 +135,24 @@ export interface ApiMessage {
   content?: string | ApiContentPart[];
   tool_calls?: ApiToolCall[];
   tool_call_id?: string;
+  /**
+   * 思考过程回传（v7.3.0）。
+   * 思考模型（DeepSeek 系 / TRAE SOLO）要求上一轮 assistant 的思维链带回去：
+   * 不带 = 模型忘了自己怎么想的（重复思考）+ 前缀字节对不上 → prompt cache 不命中。
+   */
+  reasoning_content?: string;
 }
 
 /**
- * 构造 user 消息的 content（v3.5.3）。
+ * 构造 user 消息的 content（v3.5.3 / v7.3.0 改）。
  *
  * 三条分支：
- *  1. 本轮带图 → 多模态块数组（纯图消息补一句占位文本，避免空 text 块被网关拒）
- *  2. 历史带图 → 只留 `[图片 × N]` 占位：图片不重发，否则 agent loop 每轮
- *     都把图重新塞进上下文，token 成倍增长，且历史越长越贵
+ *  1. 带图 → 多模态块数组（纯图消息补一句占位文本，避免空 text 块被网关拒）
+ *  2. 历史带图但原图读不到 → 只留 `[图片 × N（原图不可读，未重发）]` 占位
  *  3. 无图 → 原样返回字符串（保持老行为，兼容所有网关）
+ *
+ * v7.3.0：历史图片不再一律退化成占位——会重新读成 image_url 块发出去，
+ * 让请求前缀与上一轮逐字节一致，TRAE 前缀缓存才能命中；view_image 的图同理。
  */
 export function buildUserMessageContent(opts: {
   text: string;
@@ -163,15 +171,85 @@ export function buildUserMessageContent(opts: {
       ...imageParts,
     ];
   }
-  // 历史媒体一律不重发：agent loop 每轮都塞回去，token 会成倍涨
+  // v7.3.0：历史图片会尽量重发（保持前缀一致、缓存命中）；只有原图文件已经读不到时
+  // 才会走到这个占位分支，所以文案是「原图不可读/未重发」。
   const placeholder = [
-    historicalImageCount > 0 ? `[图片 × ${historicalImageCount}（历史图片，未重发）]` : '',
+    historicalImageCount > 0 ? `[图片 × ${historicalImageCount}（原图不可读，未重发）]` : '',
     historicalVideoCount > 0 ? `[视频 × ${historicalVideoCount}（历史视频，未重发）]` : '',
   ].filter(Boolean).join('');
   if (placeholder) {
     return `${text}${text ? '\n' : ''}${placeholder}`;
   }
   return text;
+}
+
+/**
+ * view_image 等工具产出的图片随下一条 user 多模态消息附上的说明文案（v7.3.0）。
+ * loop 内发送与后续轮次重建共用这一句，保证前缀逐字节一致。
+ */
+export function formatToolImageNote(label?: string): string {
+  return `（这是刚读取的图片${label ? `：${label}` : ''}。看完直接回答，不要复述这句说明。）`;
+}
+
+/** view_image 图片无法送达视觉模型时的纯文本说明（与 loop 内共用） */
+export const TOOL_IMAGE_UNSUPPORTED_NOTE =
+  '（说明：刚才 view_image 读到的图片没能附上——当前模型不支持图片输入。只能依据上面的文件信息回答，不要编造图里的内容；需要看图请让用户换一个支持视觉的模型。）';
+
+/**
+ * 检测输出是否陷入「复述循环」（v7.3.0）。
+ *
+ * 主人的口径：**只有明确陷入循环（例如一直复述一些词）才算良性截断**，
+ * 其他停止一律视为恶性打断（要走续写）。这里只做保守判定，宁可漏报也不误伤
+ * 正常的重复修辞：
+ *  1. 末尾出现周期 2~60 的片段连续重复 ≥6 次；
+ *  2. 单字符连续重复 ≥24 次（如满屏 `=====`）；
+ *  3. 末尾 48 字符的片段在最近 4000 字符里出现 ≥5 次（非连续复述），
+ *     且该片段至少含 6 个不同字符（排除分隔线之类）。
+ */
+export function detectRepetition(text: string): boolean {
+  if (!text || text.length < 240) return false;
+  const tail = text.slice(-4000);
+
+  // 规则 1：末尾周期重复
+  for (let period = 2; period <= 60; period++) {
+    if (tail.length < period * 6) continue;
+    const unit = tail.slice(-period);
+    if (!unit.trim()) continue;
+    let repeats = 1;
+    let idx = tail.length - period;
+    while (idx >= period && tail.slice(idx - period, idx) === unit) {
+      repeats++;
+      idx -= period;
+      if (repeats >= 6) return true;
+    }
+  }
+
+  // 规则 2：同一字符超长连发
+  const lastChar = tail[tail.length - 1];
+  if (lastChar && !/\s/.test(lastChar)) {
+    let run = 0;
+    for (let i = tail.length - 1; i >= 0 && tail[i] === lastChar; i--) run++;
+    if (run >= 24) return true;
+  }
+
+  // 规则 3：末尾片段在窗口内反复出现
+  const probeLen = 48;
+  const probe = tail.slice(-probeLen);
+  if (probe.trim().length >= 16) {
+    const distinct = new Set(probe.replace(/\s/g, '')).size;
+    if (distinct >= 6) {
+      let count = 0;
+      let from = 0;
+      while (from <= tail.length - probeLen) {
+        const at = tail.indexOf(probe, from);
+        if (at === -1) break;
+        count++;
+        if (count >= 5) return true;
+        from = at + 1;
+      }
+    }
+  }
+  return false;
 }
 
 /**

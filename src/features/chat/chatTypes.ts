@@ -122,6 +122,15 @@ export interface ChatMessage {
   toolCallId?: string;
   /** role='tool' 时对应的工具名（v3.6.5：用于把文件类结果渲染成可点卡片） */
   toolName?: string;
+  /**
+   * v7.3.0：工具产出的图片（view_image 用），随 tool 消息一起存进会话。
+   *
+   * 以前这些图只活在当轮 loopMessages 里，下一轮重建上下文就丢了 →
+   * 模型以为没看过图（重复调 view_image）+ 前缀少了几块图 → 缓存不命中。
+   * 重建 apiMessages 时会在连续的 tool 消息之后合并成一条 user 多模态消息，
+   * 与 loop 内的发送形态保持逐字节一致。
+   */
+  toolMedia?: Array<{ dataUrl: string; label?: string }>;
 
   /**
    * 危险操作等待用户确认（删除类工具）。

@@ -67,7 +67,7 @@ import {
   CHAT_FILE_MAX_CHARS,
   CHAT_FILES_TOTAL_MAX_CHARS,
   saveChatImage,
-  readChatImageForModel,
+  readChatImageForModelCached,
   deleteChatImageDir,
   buildChatFileBlock,
   extractVideoPoster,
@@ -76,7 +76,7 @@ import {
 } from '@/services/attachmentService';
 import { saveChatUpload, saveChatVideo, copyIntoUploads, VIDEO_UPLOAD_MAX_BYTES } from '@/services/chatUploads';
 import { Capacitor } from '@capacitor/core';
-import { loadSessionsSync, createId, generateTitle, buildModelOptions, parseModelValue, truncateApiMessagesSafely, loadChatDrafts, saveChatDraft, deleteChatDraft, buildUserMessageContent, stripMediaParts, looksLikeParamRejection } from './chatUtils';
+import { loadSessionsSync, createId, generateTitle, buildModelOptions, parseModelValue, truncateApiMessagesSafely, loadChatDrafts, saveChatDraft, deleteChatDraft, buildUserMessageContent, stripMediaParts, looksLikeParamRejection, detectRepetition, formatToolImageNote, TOOL_IMAGE_UNSUPPORTED_NOTE } from './chatUtils';
 import type { ApiMessage, ApiContentPart } from './chatUtils';
 import { bindWorkSession, clearCurrentWork, getCurrentWork, setCurrentWork } from '@/services/workContext';
 import type { ChatMessage, ChatSession, ChatImage, ChatVideo, PendingChatImage, PendingChatVideo, PendingChatFile, SearchSelectedResult, ThinkingEffort } from './chatTypes';
@@ -1857,7 +1857,7 @@ export function ChatPage() {
           const baseName = ref.path.split('/').pop() || `img-${Date.now().toString(36)}.jpg`;
           const copy = await copyIntoUploads(sessionId, ref.path, baseName);
           if (copy) imageCopies.push(copy.path);
-          const forModel = await readChatImageForModel(ref.path);
+          const forModel = await readChatImageForModelCached(ref.path);
           if (forModel) {
             imageParts.push({
               type: 'image_url',
@@ -2009,6 +2009,7 @@ export function ChatPage() {
     let loopDisplayMsgs = [...currentMsgs];   // UI 显示的消息序列（含初始 AI 占位）
     let streamTargetId = aiMsgId;             // 当前正在流式写入的消息 id（每轮更新）
     let uiFlushTimer: number | null = null;   // 流式 UI 合帧定时器
+    let loopDetected = false;                 // v7.3.0：复述循环主动截断标记（catch 也要读）
     let fullContent = '';                     // 当前轮累计正文
     let fullReasoning = '';                   // 当前轮累计思维链
     let pendingConfirmId: string | null = null; // 正等用户点确认的那张卡片（回页后还能点）
@@ -2032,12 +2033,8 @@ export function ChatPage() {
       // 时间戳曾经就在这里且带时分，等于每分钟重建一次前缀；
       // v7.0.3 已把它挪到下面（system 最末尾、只精确到时段）。
 
-      // 当前作品：省略 work 的作品工具默认操作它；要换作品再显式传 work
+      // 工具调用方式（静态说明，留在此处；「当前作品」是会变的内容，v7.3.0 挪到 system 最末尾）
       if (mcpEnabled) {
-        const currentWork = getCurrentWork(sessionId);
-        systemPrompt += `\n\n## 当前作品\n${currentWork
-          ? `当前作品是「${currentWork}」。作品工具（list_files / read_file / write_file / edit_file / render_music 等）省略 work 参数时默认操作它；要操作别的作品再显式传 work，传了之后当前作品会切换成它。`
-          : '还没有当前作品。调用作品工具时需要在参数里传 work；也可以先用 list_works 看有哪些作品。'}`;
         systemPrompt += `\n\n## 工具调用方式\n- 同一轮可以发多个互不依赖的工具调用；只读工具和不同文件的写入会并行执行，同一个文件按调用顺序串行。\n- 读多个文件用 read_files；写多个文件用 write_files；改多个文件就在同一轮发多个 edit_file。\n- 只有后一个调用依赖前一个结果时，才分成两轮。`;
       }
 
@@ -2181,6 +2178,18 @@ export function ChatPage() {
         systemPrompt += `\n\n## 对话时间\n本次对话开始于 ${localDateKey(anchor)} ${hhmm}（周${weekCN}，北京时间）。推算「今天／明天／后天」以这个时间为起点；它是对话开始时刻，不是实时时钟。`;
       }
 
+      /* v7.3.0：「## 当前作品」挪到 system 最末尾。
+       * 它会随工具切换作品（setCurrentWork）而变化 —— 放在中段等于每换一次作品，
+       * 排在它后面的 Soul / 长期记忆 / 历史几万 token 前缀全部作废（缓存归零）。
+       * 越易变的内容越靠后：静态 → 时间块（每会话恒定）→ 当前作品（最后）。
+       * ⚠️ 以后往 system 加东西，一律加在时间块之前；只有「会变的状态」才追加在最末尾。 */
+      if (mcpEnabled) {
+        const currentWork = getCurrentWork(sessionId);
+        systemPrompt += `\n\n## 当前作品\n${currentWork
+          ? `当前作品是「${currentWork}」。作品工具（list_files / read_file / write_file / edit_file / render_music 等）省略 work 参数时默认操作它；要操作别的作品再显式传 work，传了之后当前作品会切换成它。`
+          : '还没有当前作品。调用作品工具时需要在参数里传 work；也可以先用 list_works 看有哪些作品。'}`;
+      }
+
       // === v5.6.0：不再压缩历史 tool 结果 ===
       // 老实现只留「最后一组」工具结果全文、更早的压成一行摘要，而且「谁算更早」
       // 每轮都在移动 —— 等于每次请求都在改写上下文前缀，prompt cache 全部失效，
@@ -2255,37 +2264,88 @@ export function ChatPage() {
 
       // 构建 API 消息，保留 assistant 的 tool_calls 与 tool 消息的 tool_call_id，
       // 以便 agent loop 第二轮起模型能看到完整上下文。
-      const buildApiMessage = (m: ChatMessage): ApiMessage | null => {
-        if (m.role === 'user') {
-          // v3.5.3: 只有「本轮」的图片会真正发给模型；历史图片退化成数量占位
-          // （否则 agent loop 每轮都重传图片，token 成倍涨）。构造规则见 chatUtils。
-          const isCurrentTurn = m.id === userMsg.id;
-          return {
+      //
+      // v7.3.0（前缀一致性）：
+      //  · 历史图片重发：从 chat-images 原图重读成 image_url 块（进程内缓存保证逐字节一致），
+      //    只有读不到才退回占位文本 → 前缀不再逐轮变化，TRAE 前缀缓存才能命中
+      //  · assistant 回传 reasoning_content：思考过程是上下文的一部分，缺了既丢记忆又断前缀
+      //  · view_image 的图随 tool 消息存档，连续 tool 消息之后合并回一条 user 多模态消息
+      //    （与 agent loop 内的发送形态一致）
+      const canSeeImages = supportsVision(effectiveProviderId, effectiveModel, settings.ai.visionModels);
+      const apiHistory: ApiMessage[] = [];
+      let pendingToolMedia: Array<{ dataUrl: string; label?: string }> = [];
+      const flushToolMedia = (): void => {
+        if (pendingToolMedia.length === 0) return;
+        const media = pendingToolMedia;
+        pendingToolMedia = [];
+        if (canSeeImages) {
+          const label = media.map(item => item.label).filter(Boolean).join('、');
+          apiHistory.push({
             role: 'user',
-            content: buildUserMessageContent(
-              isCurrentTurn
-                ? { text: m.content, imageParts: mediaParts }
-                : {
-                    text: m.content,
-                    historicalImageCount: m.images?.length ?? 0,
-                    historicalVideoCount: m.videos?.length ?? 0,
-                  }
-            ),
-          };
+            content: [
+              { type: 'text', text: formatToolImageNote(label) },
+              ...media.map(item => ({ type: 'image_url' as const, image_url: { url: item.dataUrl } })),
+            ],
+          });
+        } else {
+          apiHistory.push({ role: 'user', content: TOOL_IMAGE_UNSUPPORTED_NOTE });
+        }
+      };
+
+      const buildApiMessage = async (m: ChatMessage): Promise<ApiMessage[]> => {
+        if (m.role === 'user') {
+          const isCurrentTurn = m.id === userMsg.id;
+          if (isCurrentTurn) {
+            return [{
+              role: 'user',
+              content: buildUserMessageContent({
+                text: m.content,
+                imageParts: mediaParts,
+                // 本轮媒体全部读取失败时（mediaParts 为空）给出缺失占位
+                historicalImageCount: mediaParts.length === 0 ? (m.images?.length ?? 0) : 0,
+                historicalVideoCount: mediaParts.length === 0 ? (m.videos?.length ?? 0) : 0,
+              }),
+            }];
+          }
+          // 历史消息：图片重读后重发（保持前缀一致）；读不到才计入缺失占位
+          const imageParts: ApiContentPart[] = [];
+          let missingImages = 0;
+          for (const img of m.images ?? []) {
+            const loaded = await readChatImageForModelCached(img.path);
+            if (loaded) {
+              imageParts.push({
+                type: 'image_url',
+                image_url: { url: `data:${loaded.mimeType};base64,${loaded.base64}` },
+              });
+            } else {
+              missingImages += 1;
+            }
+          }
+          return [{
+            role: 'user',
+            content: buildUserMessageContent({
+              text: m.content,
+              imageParts,
+              historicalImageCount: missingImages,
+              historicalVideoCount: m.videos?.length ?? 0,
+            }),
+          }];
         }
         if (m.role === 'assistant') {
           // v7.0.2：客户端自己生成的提示（报错 / 降级说明）不发给模型 ——
           // 模型没说过这些话，塞回去只会让它以为「我上一条回的是这个」。
-          if (m.localOnly) return null;
-          // 丢弃「无内容且无 tool_calls」的空 assistant（agent loop 命中上限时
+          if (m.localOnly) return [];
+          // 丢弃「无内容、无思考、无 tool_calls」的空 assistant（agent loop 命中上限时
           // 会残留一个空占位消息），避免污染上下文 / 触发部分网关的校验错误。
-          if (!m.content?.trim() && (!m.toolCalls || m.toolCalls.length === 0)) {
-            return null;
+          const reasoning = m.reasoningContent?.trim() ? m.reasoningContent : '';
+          if (!m.content?.trim() && !reasoning && (!m.toolCalls || m.toolCalls.length === 0)) {
+            return [];
           }
           const msg: ApiMessage = {
             role: 'assistant',
             content: m.content || '',
           };
+          if (reasoning) msg.reasoning_content = reasoning;
           if (m.toolCalls && m.toolCalls.length > 0) {
             msg.tool_calls = m.toolCalls.map(tc => ({
               id: tc.id,
@@ -2293,12 +2353,15 @@ export function ChatPage() {
               function: { name: tc.function.name, arguments: tc.function.arguments },
             }));
           }
-          return msg;
+          return [msg];
         }
         if (m.role === 'tool') {
-          return { role: 'tool', tool_call_id: m.toolCallId || '', content: m.content };
+          if (m.toolMedia && m.toolMedia.length > 0) {
+            pendingToolMedia.push(...m.toolMedia);
+          }
+          return [{ role: 'tool', tool_call_id: m.toolCallId || '', content: m.content }];
         }
-        return null;
+        return [];
       };
 
       // 保 tool_calls / tool 配对的智能截断：直接 slice 会把 assistant(tool_calls)
@@ -2309,9 +2372,11 @@ export function ChatPage() {
        * 前缀稳定才可能命中 prompt cache，按条数/字符砍等于主动制造缓存未命中。
        */
       const { messages: historyForContext, summary: compactedSummary } = applyCompaction(updatedMessages, compaction);
-      const apiHistory = historyForContext
-        .map(buildApiMessage)
-        .filter(Boolean) as ApiMessage[];
+      for (const m of historyForContext) {
+        if (m.role !== 'tool') flushToolMedia();
+        apiHistory.push(...(await buildApiMessage(m)));
+      }
+      flushToolMedia();
       const systemPromptForApi = compactedSummary
         ? `${systemPrompt}\n\n## 更早的对话摘要（已压缩，用于延续上下文；与最近消息冲突时以最近消息为准）\n${compactedSummary}`
         : systemPrompt;
@@ -2395,6 +2460,38 @@ export function ChatPage() {
       let iteration = 0;
       let toolCallBudget = MAX_TOOL_CALLS;
       let hitLimit = false;
+
+      /* === v7.3.0：截断策略 ===
+       * 主人的口径：**只有明确陷入循环（如一直复述一些词）才算良性截断**，
+       * 其他停止一律视为恶性打断（要自动续写）。
+       * - 良性截断：checkRepetitionLoop 发现复述 → abort 并提示
+       * - 恶性打断：finishReason === 'length'（撞输出上限）/ 'interrupted'（流异常断开）
+       *   / 只思考没正文就停 → 自动续写，最多 MAX_CONTINUATIONS 次
+       */
+      let lastLoopCheckAt = 0;
+      const checkRepetitionLoop = (): void => {
+        if (loopDetected) return;
+        const now = Date.now();
+        if (now - lastLoopCheckAt < 400) return;
+        lastLoopCheckAt = now;
+        if (detectRepetition(fullReasoning) || detectRepetition(fullContent)) {
+          loopDetected = true;
+          console.warn('[ChatPage] 检测到模型陷入复述循环，主动停止（良性截断）');
+          abortCtrl.abort();
+        }
+      };
+      let continuationCount = 0;
+      const MAX_CONTINUATIONS = 2;
+      const makeContinuationPlaceholder = (): ChatMessage => ({
+        id: createId(),
+        role: 'assistant',
+        content: '',
+        reasoningContent: '',
+        timestamp: Date.now(),
+        isThinking: thinkingEnabled,
+        thinkingEffort: thinkingEnabled ? thinkingEffort : undefined,
+        model: effectiveModel,
+      });
 
       // 危险操作确认：把确认卡片插入对话，阻塞等待用户点击「确认 / 取消」。
       // 未确认前不执行、不返回，agent loop 停在这一行。
@@ -2499,11 +2596,13 @@ export function ChatPage() {
                   emittedThisAttempt = true;
                   fullReasoning += chunk;
                   scheduleStreamUi();
+                  checkRepetitionLoop();
                 },
                 onContent: (chunk) => {
                   emittedThisAttempt = true;
                   fullContent += chunk;
                   scheduleStreamUi();
+                  checkRepetitionLoop();
                 },
                 onToolCall: (deltas) => {
                   emittedThisAttempt = true;
@@ -2584,6 +2683,49 @@ export function ChatPage() {
         const hasToolCalls = finishReason === 'tool_calls' || resolvedToolCalls.length > 0;
 
         if (!hasToolCalls) {
+          /* v7.3.0：恶性打断 → 自动续写（见上方截断策略）。
+           * 正常情况 finishReason='stop' 且给了正文 → 直接结束。 */
+          const truncated = finishReason === 'length' || finishReason === 'interrupted';
+          const thinkingOnly = !fullContent.trim() && fullReasoning.trim().length > 0 && !truncated;
+          if (truncated || thinkingOnly) {
+            if (continuationCount < MAX_CONTINUATIONS) {
+              continuationCount += 1;
+              const hint = truncated
+                ? '（系统提示）上一条回复因输出长度上限被截断。请直接从断点继续写，不要重复已经写过的内容。'
+                : '（系统提示）你刚才只进行了思考但还没有给出正文回复。请直接给出最终回复，不要重新开始思考。';
+              loopMessages = [
+                ...loopMessages,
+                {
+                  role: 'assistant' as const,
+                  content: fullContent || '',
+                  ...(fullReasoning ? { reasoning_content: fullReasoning } : {}),
+                },
+                { role: 'user' as const, content: hint },
+              ];
+              const hintMsg: ChatMessage = {
+                id: createId(),
+                role: 'user',
+                content: hint,
+                timestamp: Date.now(),
+              };
+              const nextAiMsg = makeContinuationPlaceholder();
+              loopDisplayMsgs = [...loopDisplayMsgs, hintMsg, nextAiMsg];
+              updateSessionMessages(sessionId, loopDisplayMsgs);
+              currentAiMsgId = nextAiMsg.id;
+              continue;
+            }
+            const stopNotice: ChatMessage = {
+              id: createId(),
+              role: 'assistant',
+              localOnly: true,
+              content: truncated
+                ? '⚠️ 输出连续因长度上限被截断，已自动续写多次仍未写完，先停在这里等主人指示（可输入「继续」）。'
+                : '⚠️ 模型连续只思考没给正文，已停止自动重试。',
+              timestamp: Date.now(),
+            };
+            loopDisplayMsgs = [...loopDisplayMsgs, stopNotice];
+            updateSessionMessages(sessionId, loopDisplayMsgs);
+          }
           // 模型说完了，没有要调用工具 → agent loop 结束
           break;
         }
@@ -2696,9 +2838,16 @@ export function ChatPage() {
         await Promise.all(jobs.map(runJob));
         if (lastExplicitWork) setCurrentWork(lastExplicitWork, sessionId);
 
+        const toolMediaByCallId = new Map<string, Array<{ dataUrl: string; label?: string }>>();
         for (const job of jobs) {
           const result = job.result;
-          if (result.media && result.media.length > 0) toolMedia.push(...result.media);
+          if (result.media && result.media.length > 0) {
+            toolMedia.push(...result.media);
+            toolMediaByCallId.set(
+              job.tc.id,
+              result.media.map(item => ({ dataUrl: item.dataUrl, label: item.label })),
+            );
+          }
           apiToolMessages.push(formatToolResultMessage(result, job.tc.id));
           toolCallResults.push({
             name: job.tc.function.name,
@@ -2714,9 +2863,11 @@ export function ChatPage() {
             : m
         );
 
-        // 追加 UI 展示用的 tool 消息
+        // 追加 UI 展示用的 tool 消息（v7.3.0：view_image 的图随 tool 消息存档，
+        // 下一轮重建上下文时合并回一条 user 多模态消息，前缀才不会断）
         for (let i = 0; i < resolvedToolCalls.length; i++) {
           const tc = resolvedToolCalls[i];
+          const mediaForCall = toolMediaByCallId.get(tc.id);
           const toolMsg: ChatMessage = {
             id: createId(),
             role: 'tool',
@@ -2724,6 +2875,7 @@ export function ChatPage() {
             toolCallId: tc.id,
             toolName: tc.function.name,
             timestamp: Date.now(),
+            ...(mediaForCall && canSeeImages ? { toolMedia: mediaForCall } : {}),
           };
           loopDisplayMsgs = [...loopDisplayMsgs, toolMsg];
         }
@@ -2735,6 +2887,7 @@ export function ChatPage() {
           {
             role: 'assistant',
             content: fullContent || '',
+            ...(fullReasoning ? { reasoning_content: fullReasoning } : {}),
             tool_calls: resolvedToolCalls.map(tc => ({
               id: tc.id,
               type: 'function',
@@ -2746,25 +2899,21 @@ export function ChatPage() {
 
         // v4.2.5：view_image 的图不进 tool 消息（tool content 只能是字符串，
         // 塞 base64 会把上下文撑爆），改成紧随其后的一条 user 多模态消息。
-        // 只活在本次 agent loop 里，不写进会话，下一轮不会重发。
+        // v7.3.0：与重建路径（buildApiMessage 处 flushToolMedia）共用同一文案/结构。
         if (toolMedia.length > 0) {
-          const canSee = supportsVision(effectiveProviderId, effectiveModel, settings.ai.visionModels);
-          if (canSee) {
+          if (canSeeImages) {
             const label = toolMedia.map(item => item.label).filter(Boolean).join('、');
             loopMessages.push({
               role: 'user',
               content: [
-                {
-                  type: 'text',
-                  text: `（这是刚读取的图片${label ? `：${label}` : ''}。看完直接回答，不要复述这句说明。）`,
-                },
+                { type: 'text', text: formatToolImageNote(label) },
                 ...toolMedia.map(item => ({ type: 'image_url' as const, image_url: { url: item.dataUrl } })),
               ],
             });
           } else {
             loopMessages.push({
               role: 'user',
-              content: '（说明：刚才 view_image 读到的图片没能附上——当前模型不支持图片输入。只能依据上面的文件信息回答，不要编造图里的内容；需要看图请让用户换一个支持视觉的模型。）',
+              content: TOOL_IMAGE_UNSUPPORTED_NOTE,
             });
           }
         }
@@ -2819,12 +2968,30 @@ export function ChatPage() {
           : m
       );
       if ((error as Error).name === 'AbortError') {
-        loopDisplayMsgs = loopDisplayMsgs.map(m =>
-          m.id === streamTargetId
-            ? { ...m, content: m.content || '(已停止)' }
-            : m
-        );
-        updateSessionMessages(sessionId, loopDisplayMsgs, 'immediate');
+        if (loopDetected) {
+          // v7.3.0：良性截断 —— 模型陷入复述循环被主动停掉，保留已输出内容并明说原因
+          loopDisplayMsgs = loopDisplayMsgs.map(m =>
+            m.id === streamTargetId
+              ? { ...m, content: m.content || '(已停止)' }
+              : m
+          );
+          const loopNotice: ChatMessage = {
+            id: createId(),
+            role: 'assistant',
+            localOnly: true,
+            content: '🛑 检测到模型陷入复述循环（同一段内容反复出现），已自动停止（良性截断）。',
+            timestamp: Date.now(),
+          };
+          loopDisplayMsgs = [...loopDisplayMsgs, loopNotice];
+          updateSessionMessages(sessionId, loopDisplayMsgs, 'immediate');
+        } else {
+          loopDisplayMsgs = loopDisplayMsgs.map(m =>
+            m.id === streamTargetId
+              ? { ...m, content: m.content || '(已停止)' }
+              : m
+          );
+          updateSessionMessages(sessionId, loopDisplayMsgs, 'immediate');
+        }
       } else {
         // v7.0.0：不再替上游编原因。
         // 旧代码拿 `/400/` 判断「模型不吃图」，可 TRAE 的 4001（param is invalid，

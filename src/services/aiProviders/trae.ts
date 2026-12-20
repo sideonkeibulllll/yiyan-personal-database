@@ -924,7 +924,9 @@ export async function streamTraeChat(options: TraeChatOptions): Promise<{ finish
       void reader.cancel().catch(() => undefined)
     }
 
-    if (finishReason === null && sawAnyContent) finishReason = 'stop'
+    // v7.3.0：没收到 done 帧却结束了 —— 不能伪装成正常 'stop'（会把截断/异常断流
+    // 藏起来）；标成 'interrupted' 交给上层按「恶性打断」续写。
+    if (finishReason === null && sawAnyContent) finishReason = 'interrupted'
     if (finishReason === null && !sawAnyContent) {
       throw new Error('TRAE 返回了空结果（可能是当日额度已用完）')
     }

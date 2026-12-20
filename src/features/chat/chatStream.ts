@@ -12,6 +12,13 @@ export function isTraeEndpoint(baseURL: string): boolean {
   return baseURL.includes('trae-api-cn.mchost.guru');
 }
 
+/**
+ * 单次请求的输出上限（v7.3.0 提到 64000）。
+ * TRAE agent_lite 通道单次输出上限是 64K；思考 token 也算在这份额度里，
+ * 所以思考模式同样必须传 —— 否则长思考会把默认额度烧完、正文被截断。
+ */
+const MAX_OUTPUT_TOKENS = 64000;
+
 export interface StreamCallbacks {
   onReasoning: (chunk: string) => void;
   onContent: (chunk: string) => void;
@@ -100,9 +107,10 @@ export async function streamChatCompletion(
   // 非思考模式下才传 temperature
   if (!thinkingEnabled) {
     body.temperature = 0.7;
-    // v5.6.0：TRAE 的 agent_lite 通道单次输出上限是 64K，旧值 4096 白白压低了输出
-    body.max_tokens = 32000;
   }
+  // v7.3.0：思考模式也要给足输出上限（思考 token 与正文共用额度，不传等于吃服务端
+  // 默认值 → 思考几万字就把额度烧完、正文还没开始就被截断）。
+  body.max_tokens = MAX_OUTPUT_TOKENS;
 
   // On Android/iOS, CapacitorHttp patches window.fetch to use native HTTP.
   // Native HTTP doesn't support streaming responses (response.body.getReader()).
@@ -238,9 +246,9 @@ export async function streamTraeCompletion(
     if (reasoningEffort) body.reasoning_effort = reasoningEffort;
   } else {
     body.temperature = 0.7;
-    // v5.6.0：同 OpenAI 分支 —— agent_lite 通道的输出上限远大于 4096
-    body.max_tokens = 32000;
   }
+  // v7.3.0：同 OpenAI 分支 —— 思考模式也传，避免思考烧完默认额度后被截断
+  body.max_tokens = MAX_OUTPUT_TOKENS;
 
   // 不传 fetchFn：streamTraeChat 默认走原生流式插件（traeStream.ts）。
   // ⚠️ 别改回 CapacitorWebFetch —— TRAE 必需的 User-Agent / X-Device-Id 在 WebView

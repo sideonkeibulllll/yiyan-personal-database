@@ -867,6 +867,32 @@ export async function readChatImageForModel(path: string): Promise<SelectedImage
 }
 
 /**
+ * v7.3.0：给模型读图的进程内缓存（按原图路径）。
+ *
+ * 为什么缓存：历史图片每轮都要重发，必须与上一轮**逐字节一致**（否则前缀变、
+ * 缓存不命中）；同时省掉每轮重复读盘+重压缩。缓存只存成功结果，失败不缓存
+ * （临时 IO 错误还有机会恢复）。
+ */
+const modelImageCache = new Map<string, SelectedImage>();
+/** 缓存上限（防多图会话把内存撑爆；超了从最旧插入的淘汰） */
+const MODEL_IMAGE_CACHE_MAX = 32;
+
+/** 带缓存的 readChatImageForModel：同一路径永远返回同一份 base64 */
+export async function readChatImageForModelCached(path: string): Promise<SelectedImage | null> {
+  const hit = modelImageCache.get(path);
+  if (hit) return hit;
+  const loaded = await readChatImageForModel(path);
+  if (loaded) {
+    if (modelImageCache.size >= MODEL_IMAGE_CACHE_MAX) {
+      const oldest = modelImageCache.keys().next().value;
+      if (oldest !== undefined) modelImageCache.delete(oldest);
+    }
+    modelImageCache.set(path, loaded);
+  }
+  return loaded;
+}
+
+/**
  * 抽出视频首帧当海报（v6.3.0）
  *
  * 两个用途：
