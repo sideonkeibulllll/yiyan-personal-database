@@ -42,6 +42,7 @@ import { auditWorkAssets, describeAssetAudit } from '@/utils/workAssetAudit';
 import { compressImageDataUrl, imageMimeOf } from '@/utils/imageCompress';
 import { isUploadPath, readUploadBase64, readUploadText } from './chatUploads';
 import { bytesToBase64, drawTraeImage } from './traeImage';
+import { startDrawJob } from './drawJobs';
 import { buildWorkCatalog } from './workCatalog';
 import { renderMusicInWork } from './musicRenderTool';
 import { WORK_GUIDE_FILE, WORK_GUIDE_POINTER } from '@/utils/workAiBridge';
@@ -944,14 +945,14 @@ export const BRIDGE_TOOLS: BridgeTool[] = [
   /* === v3.8.0: 画图（TRAE 文生图，约 8.8 积分/张，自动走积分最多的账号） === */
   {
     name: 'draw_image',
-    description: '文生图并直接存进作品文件夹（TRAE seedream，1920x1920 约 8.8 积分/张，走账号倾向里积分最多的号）。画完返回保存路径。典型用法：给作品画封面——存成 cover.jpg，然后调 set_cover 设成封面（**不要**去改 html）。同一 prompt 有缓存不会重复扣费。纯几何/图标请直接写 SVG/CSS，别浪费积分。',
+    description: '文生图并存进作品文件夹（TRAE seedream，1920x1920 约 8.8 积分/张，走账号倾向里积分最多的号）。**提交后立刻返回任务号，后台生成，不会阻塞你**：返回的只是「已提交」，不是图已生成——你可以马上继续写文件/调用其它工具/提交别的图；图完成后会自动有一条「后台绘制回执」（含最终保存路径）在**下一轮**发给你，届时再用路径调 set_cover 或写进 html。同一 prompt 有缓存不会重复扣费。纯几何/图标请直接写 SVG/CSS，别浪费积分。\n⚠️ 超时红线（2026-12-24 实测）：TRAE 网关约 **30 秒**就回 504，生成耗时随「单张里塞的主体数量」暴涨——单个主体约 12~16s，3×3（9 格/9 个图标）约 25s 已经贴线，5×5（25 格）约 40s 必超时。**一张图里想要更多格不会更快，只会更容易 504（且照扣积分）**：请把画面拆成多张、每张 ≤3×3=9 格分别调用，英文 + 简短描述更稳。\n用法：要画多张就直接在同一轮连着调用多个 draw_image（队列最多同时画 2 张，其余排队），不要画一张等一张、也不要原地等回执；回执到之前不要引用/覆盖该路径。',
     parameters: {
       type: 'object',
       properties: {
-        prompt: { type: 'string', description: '画面描述（英文更稳：主体、风格、光线、构图、白底等）' },
+        prompt: { type: 'string', description: '画面描述（英文更稳、生成更快：主体、风格、光线、构图、白底等）。单张别塞太多主体（≤9 个，如 3×3 宫格）；25 个这种请拆多张' },
         work: { type: 'string', description: '保存到哪个作品' },
         path: { type: 'string', description: '保存的相对路径，默认 assets/gen-<时间>.jpg；画封面建议 cover.jpg' },
-        image_size: { type: 'string', description: '尺寸，默认 1920x1920（像素下限）；也可用 2k/3k/4k' },
+        image_size: { type: 'string', description: '尺寸，默认 1920x1920（实测最稳）；2k/3k/4k 不会让 5×5 变快，只会略增耗时，别靠加大尺寸偷懒' },
       },
       required: ['prompt', 'work'],
     },
@@ -3388,21 +3389,40 @@ export async function executeToolCall(
         const path = typeof args.path === 'string' && args.path.trim()
           ? args.path.trim()
           : `assets/gen-${Date.now()}.jpg`;
-        const beforePaths = (await listWorkFiles(work)).map(f => f.path);
-        const result = await drawTraeImage({ prompt, imageSize: size });
-        const saved = await writeWorkBinary(work, path, bytesToBase64(result.bytes));
-        const seeded = await seedNotesAfterWrite(work, beforePaths);
+        /* 2026-12-24：改为后台任务 —— 提交即返回，不阻塞 agent loop。
+         * 真出图（drawTraeImage）与落盘在 drawJobs 队列里跑（最多 2 并发）；
+         * 完成后回执在下一轮（或空闲自动起的一轮）尾追加给模型。 */
+        const job = startDrawJob({
+          sessionId: sessionId ?? '',
+          work,
+          path,
+          prompt,
+          imageSize: size,
+          run: async () => {
+            const beforePaths = (await listWorkFiles(work)).map(f => f.path);
+            const result = await drawTraeImage({ prompt, imageSize: size });
+            const saved = await writeWorkBinary(work, path, bytesToBase64(result.bytes));
+            const seeded = await seedNotesAfterWrite(work, beforePaths);
+            return {
+              name: work,
+              path: saved,
+              cached: result.cached,
+              uid: result.uid,
+              bytes: result.bytes.length,
+              message: `${result.cached ? '命中缓存（未扣积分）' : '已生成'}「${saved}」`
+                + `，账号 ${result.uid.slice(-6)}。要当封面就调 set_cover（work="${work}"，path="${path}"），不要改 html`,
+              guide: seeded ? WORK_GUIDE_POINTER : undefined,
+            };
+          },
+        });
         return {
           success: true,
           data: {
+            jobId: job.id,
+            status: job.status,
             name: work,
-            path: saved,
-            cached: result.cached,
-            uid: result.uid,
-            bytes: result.bytes.length,
-            message: `${result.cached ? '命中缓存（未扣积分）' : '已生成'}「${saved}」`
-              + `，账号 ${result.uid.slice(-6)}。要当封面就调 set_cover（work="${work}"，path="${path}"），不要改 html`,
-            guide: seeded ? WORK_GUIDE_POINTER : undefined,
+            path,
+            message: `已提交后台绘制（任务 ${job.id}，目标 ${work}/${path}）。不会阻塞你：先继续做其它事或提交别的图，完成后会自动发「后台绘制回执」含最终路径；回执到之前不要 set_cover / 引用这个路径，也别重复提交同一张`,
           },
         };
       }

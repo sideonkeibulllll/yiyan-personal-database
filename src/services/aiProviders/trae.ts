@@ -30,7 +30,8 @@ import { nativeStreamFetch } from '@/services/aiProviders/traeStream'
 
 const TRAE_AGENT_HOST = 'https://trae-api-cn.mchost.guru'
 const TRAE_OAUTH_HOST = 'https://api.trae.com.cn'
-const TRAE_CHAT_PATH = '/api/agent/v3/llm_utils_chat'
+// 旧对话路径 `/api/agent/v3/llm_utils_chat` 已废弃（2026-12 起消费账号被网关
+// 直接 403 access_rejected），现统一走 TRAE_RAW_CHAT_PATH，见下方常量说明。
 const TRAE_EXCHANGE_PATH = '/cloudide/api/v3/trae/oauth/ExchangeToken'
 
 /** OAuth 客户端 ID（随官方客户端分发，非用户凭据）。 */
@@ -44,62 +45,30 @@ const TRAE_OS_VERSION = 'macOS 15.7.4'
 const TRAE_DEVICE_BRAND = 'Apple'
 
 /**
- * SOLO 对话通道。
+ * raw 对话通道（2026-12-24 第 7 次 4011 修复后唯一对话入口）。
  *
- * v5.6.0 实测（数据源：TRAE 客户端 model_list_map + 直接打接口）：
- * 同一个模型在不同通道拿到的配额完全不同 ——
+ * ⚠️ **历史教训（勿回退）**：旧 `/api/agent/v3/llm_utils_chat` 是官方客户端的
+ * 「辅助」通道（标题生成 / input 优化 / fast-apply），消费账号从 2026-12 下旬起
+ * 打它会被网关直接拒绝——HTTP 403
+ * `{"code":4011,"message":"access_rejected [U002]"}`（偶尔仍是流内伪 4011
+ * `rate limit`）。同一凭据、同一请求头、同一 body，改走官方 IDE 用的
+ * `/api/ide/v2/llm_raw_chat` 立刻 HTTP 200 + 正常流，**再次证明 4011 不是限流**。
  *
- * | 通道 | DS-V4.1-Flash 窗口 | prompt 上限 | 输出上限 | 思考档位 |
- * | --- | --- | --- | --- | --- |
- * | `solo_work_lite`（旧默认） | 200K | 168K | 32K | `support_thinking: false` |
- * | `solo_agent_lite`（新默认） | 1M | 936K | 64K | light / high / extra_high |
- *
- * v7.0.3 实测（穷举过 UI 列表里每个模型 × 三条通道，见 AGENT_LITE_MODELS 注释）：
- * `solo_agent_lite` 能服务绝大多数模型；`solo_agent` 是「更宽松」的兜底通道，
- * 少数模型（qwen3.8-flash / kimi-k2.8-preview）**只**认它。
+ * raw 通道要求（2026-12-24 逐项实测）：
+ * - 请求体：`model_name = <config_name>__dev`（Max 档是 `__max`）+ `config_source: 1`
+ * - `function` 必须是目录里列出该模型的通道。用 `batch_get_detail_param`
+ *   （版本码 20261124）核对过：本项目 UI 里的模型**全部都在 `solo_agent` 名册中**，
+ *   所以统一走 `solo_agent`；发错通道会回流内 `4001 param is invalid`。
+ * - 请求头：`X-Plugin-Channel: desktop`、`X-App-Function` / `X-Ide-Function`
+ *   与 `function` 一致，`X-Ide-Version: 3.4.28` / `X-Ide-Version-Code: 20261130`。
+ * - `X-Device-Id` 必须是 15 位纯数字（旧 32hex / 16 位值会被拒），
+ *   `X-Machine-Id` 用 64 位 hex；均由 uid 确定性派生（见 deriveChat*）。
  */
-const TRAE_FUNCTION = 'solo_work_lite'
-const TRAE_AGENT_FUNCTION = 'solo_agent_lite'
-/** 兜底通道：qwen3.8-flash / kimi-k2.8-preview 只在这里认得 */
-const TRAE_SOLO_AGENT_FUNCTION = 'solo_agent'
-
-/**
- * 已确认在 `solo_agent_lite` 组里存在的模型 id。
- *
- * v7.0.3 实测真值表（每个都单独打过请求，`event:output` 才算通过）：
- * deepseek-v4.1-flash / glm-5.2 / glm-5.3 / glm-5.3-flash / glm-5.3-flashx /
- * kimi-k3 / kimi-k3.1-pro / kimi-k3.1-pro-highspeed / mimo-v2.6-flash /
- * mimo-v2.6-pro / minimax-m3 / qwen3.8-max / qwen-3.7-plus / step-5-preview → 全部 ✔
- */
-const AGENT_LITE_MODELS = new Set([
-  'deepseek-v4.1-flash',
-  'glm-5.3',
-  'glm-5.3-flash',
-  'glm-5.3-flashx',
-  'glm-5.2',
-  'kimi-k3',
-  'kimi-k3.1-pro',
-  'kimi-k3.1-pro-highspeed',
-  'mimo-v2.6-flash',
-  'mimo-v2.6-pro',
-  'minimax-m3',
-  'qwen3.8-max',
-  'qwen-3.7-plus',
-  'step-5-preview',
-])
-
-/** 只认 `solo_agent` 的模型（在 agent_lite / work_lite 上一律 4001，已实测） */
-const MODEL_CHANNEL_OVERRIDES: Record<string, string> = {
-  'qwen3.8-flash': TRAE_SOLO_AGENT_FUNCTION,
-  'kimi-k2.8-preview': TRAE_SOLO_AGENT_FUNCTION,
-}
-
-/** 按模型挑通道（未列出的模型保守走 work_lite） */
-function channelForModel(configName: string): string {
-  const override = MODEL_CHANNEL_OVERRIDES[configName]
-  if (override) return override
-  return AGENT_LITE_MODELS.has(configName) ? TRAE_AGENT_FUNCTION : TRAE_FUNCTION
-}
+const TRAE_RAW_CHAT_PATH = '/api/ide/v2/llm_raw_chat'
+const TRAE_RAW_CHANNEL = 'solo_agent'
+/** raw 通道实测可用的 IDE 协议版本（与模型目录版本 20261124 是两回事） */
+const TRAE_RAW_IDE_VERSION = '3.4.28'
+const TRAE_RAW_IDE_VERSION_CODE = '20261130'
 
 /**
  * 思考强度映射（v5.6.0）。
@@ -437,46 +406,117 @@ export async function refreshCredential(
 
 // ── 请求头 ──
 
+/** FNV-1a 32 位有符号安全散列（零依赖、同步，用于派生稳定设备标识）。 */
+function fnv1a32(text: string): number {
+  let hash = 0x811c9dc5
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193) >>> 0
+  }
+  return hash >>> 0
+}
+
 /**
- * 构造 TRAE 请求头。
+ * 对话用 `X-Device-Id`：必须是 **15 位纯数字**。
  *
- * ## v7.0.3 实测（推翻了 v7.0.2「只差 X-Device-Id」的结论）
- *
- * 2026-12-12 用真凭据穷举了 30+ 种组合，结论是**两个头同时必需**：
- *
- * | 组合 | 结果 |
- * | --- | --- |
- * | 只有 `Content-Type / Authorization / X-App-Id` | 4011 |
- * | 加 `X-Jwt-Token`（在白名单里） | 4011 |
- * | 加 `X-Device-Id`（无 UA，curl 默认 UA） | 4011 |
- * | 加 `X-Device-Id` + 任意 UA | **正常流** |
- * | 全套官方头但**漏了 UA** | 4011 |
- * | `X-Device-Id` 的值写成 `1` | **正常流**（值不校验，只需存在） |
- * | device_id 改放 query / body | 4011（只认头） |
- *
- * 也就是说 4011 **不是限流**，是「请求不像官方客户端」的伪装错误码。
- * `X-Machine-Id` / `X-Cloudide-Token` / `X-Uid` / 版本头全是可选，带上只是更接近官方。
- *
- * ## 为什么不能再按平台分流（v7.0.2 的病根）
- *
- * 这两个头在 WebView 的 fetch 里都发不出去：`User-Agent` 是浏览器禁止请求头，
- * `X-Device-Id` 不在 CORS 白名单（预检直接拒 → `Failed to fetch`）。
- * v7.0.2 却「安卓加全套头 + 流式走 WebView fetch」，于是从 4011 变成了 Failed to fetch。
- * 现在流式一律走原生插件 {@link nativeStreamFetch}，头就可以如实下发。
+ * 2026-12-24 实测：凭据里登录生成的 `device_id`（16/32 位）直传会被对话端点拒；
+ * 上游只接受 15 位纯数字形态。这里按 uid 确定性派生，每个账号稳定一个值
+ * （官方做法是设备注册号；实测派生值同样通过）。
  */
-export function buildHeaders(credential: TraeCredential, stream: boolean): Record<string, string> {
-  const headers: Record<string, string> = {
+function deriveChatDeviceId(credential: TraeCredential): string {
+  if (/^\d{15}$/.test(credential.device_id)) return credential.device_id
+  const seed = credential.uid.trim().length > 0
+    ? credential.uid.trim()
+    : `${credential.machine_id}|${credential.device_id}`
+  let out = ''
+  let round = 0
+  while (out.length < 15) {
+    out += String(fnv1a32(`trae-devid:${seed}:${round}`)).padStart(10, '0')
+    round += 1
+  }
+  return out.slice(0, 15)
+}
+
+/** 对话用 `X-Machine-Id`：64 位 hex（按 uid 派生，稳定）。 */
+function deriveChatMachineId(credential: TraeCredential): string {
+  const seed = credential.uid.trim().length > 0
+    ? credential.uid.trim()
+    : `${credential.machine_id}|${credential.device_id}`
+  let out = ''
+  for (let i = 0; i < 8; i += 1) {
+    out += fnv1a32(`trae-machine:${seed}:${i}`).toString(16).padStart(8, '0')
+  }
+  return out
+}
+
+function randomHex(bytes: number): string {
+  let out = ''
+  for (let i = 0; i < bytes; i += 1) {
+    out += Math.floor(Math.random() * 256).toString(16).padStart(2, '0')
+  }
+  return out
+}
+
+/** RFC 4122 v4 UUID（没有 crypto.randomUUID 的老 WebView 也能用）。 */
+function requestUuid(): string {
+  const hex = randomHex(16).split('')
+  hex[12] = '4'
+  hex[16] = ((parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16)
+  const s = hex.join('')
+  return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20, 32)}`
+}
+
+/**
+ * 构造 TRAE raw 对话请求头（2026-12-24 第 7 次 4011 定稿）。
+ *
+ * ## 这轮到底改了什么（对照 v7.0.3）
+ *
+ * v7.0.3 的结论「UA + X-Device-Id 同时存在即可」只对**旧 SOLO 辅助通道**
+ * （`llm_utils_chat`）成立；12 月下旬起该通道对消费账号开始直接回
+ * HTTP 403 `{"code":4011,"message":"access_rejected [U002]"}`——补齐全套官方头、
+ * 升版本码、换 15 位设备号、换 IP 都无济于事。真正的解法是改走官方 IDE 的
+ * raw 对话通道（`/api/ide/v2/llm_raw_chat`，见文件顶部常量注释）。
+ *
+ * 下面这套头是 raw 通道实测通过的组合：
+ * - 必带 `User-Agent`、`Authorization: Cloud-IDE-JWT`、`X-Ide-Token`（同 token）
+ * - **不发送** `X-Cloudide-Token` / `X-Uid`（官方 harness 头表里没有）
+ * - `X-Device-Id` 15 位数字、`X-Machine-Id` 64 hex、`X-Device-*` 全套设备指纹
+ * - `X-App-Function` / `X-Ide-Function` 必须与请求体 `function` 一致
+ */
+export function buildHeaders(
+  credential: TraeCredential,
+  stream: boolean,
+  channel: string = TRAE_RAW_CHANNEL,
+): Record<string, string> {
+  const trace = randomHex(16)
+  return {
     'Content-Type': 'application/json',
     Accept: stream ? 'text/event-stream' : 'application/json',
     'User-Agent': TRAE_USER_AGENT,
     Authorization: `Cloud-IDE-JWT ${credential.access_token}`,
+    'X-Ide-Token': credential.access_token,
     'X-App-Id': TRAE_APP_ID,
-    // 必需（值不校验，但用凭据里的真值更接近官方客户端）
-    'X-Device-Id': credential.device_id,
+    'X-App-Version': 'default',
+    'X-Ide-Version': TRAE_RAW_IDE_VERSION,
+    'X-Ide-Version-Code': TRAE_RAW_IDE_VERSION_CODE,
+    'X-App-Version-Code': TRAE_RAW_IDE_VERSION_CODE,
+    'X-Ide-Version-Type': 'stable',
+    'X-Device-Cpu': 'Apple',
+    'X-Device-Type': 'macos',
+    'X-OS-Version': TRAE_OS_VERSION,
+    'X-Device-Brand': TRAE_DEVICE_BRAND,
+    'Request-Traffic-Type': 'prod',
+    'X-Plugin-Channel': 'desktop',
+    'X-User-Region': 'CN',
+    'X-App-Function': channel,
+    'X-Ide-Function': channel,
+    'X-Request-Id': requestUuid(),
+    'X-Request-ID': requestUuid(),
+    'X-Custom-Trace-Id': trace,
+    'X-Flow-Traceparent': `04-${trace}-${randomHex(8)}-01`,
+    'X-Machine-Id': deriveChatMachineId(credential),
+    'X-Device-Id': deriveChatDeviceId(credential),
   }
-  if (credential.machine_id) headers['X-Machine-Id'] = credential.machine_id
-  if (credential.uid) headers['X-Uid'] = credential.uid
-  return headers
 }
 
 // ── 请求体转换 ──
@@ -572,16 +612,20 @@ function normalizeTools(body: Record<string, unknown>): void {
 }
 
 /**
- * OpenAI 请求体 → SOLO 请求体。
+ * OpenAI 请求体 → raw 对话请求体（2026-12-24 第 7 次 4011 修复）。
  *
- * 改写规则（对官方客户端的实测结果）：
+ * 改写规则（对 raw 通道 `/api/ide/v2/llm_raw_chat` 的实测）：
  * 1. `stream` 强制为 `true`，非流式由调用方自己聚合
- * 2. 按模型补 `function`（v5.6.0：agent_lite 优先，见 {@link channelForModel}）
- * 3. messages 逐条转换
- * 4. `model` 同时写进 `config_name` 与 `model`
- * 5. `reasoning_effort` 按模型族翻成合法枚举（见 {@link toProviderEffort}）
- * 6. `tool_choice` 归一化
- * 7. `tools[].function.parameters` 序列化成字符串
+ * 2. `model` 归一成服务端 config_name（大小写敏感，见 {@link toTraeModelId}）
+ * 3. `config_name` / `model` 写 config_name；`model_name` 写 `<config_name>__dev`
+ *    （raw 通道按明细模型名选档位）；`config_source: 1`（TRAE 官方档）
+ * 4. `function` 固定为 raw 通道名（默认 `solo_agent`；发错通道会流内 4001）
+ * 5. messages 逐条转换（content → [{type:'text',text}]，tool_calls → function_call）
+ * 6. `reasoning_effort` 按模型族翻成合法枚举（见 {@link toProviderEffort}）
+ * 7. `tool_choice` 归一化、`tools[].function.parameters` 序列化成字符串
+ *
+ * ⚠️ 不再写 `app_version_code`：那是旧 SOLO 辅助通道的参数绑定校验字段，
+ * raw 通道实测不带它即可正常流（带了反而可能有未知字段风险）。
  */
 export function transformToSOLO(
   openaiBody: Record<string, unknown>,
@@ -590,20 +634,19 @@ export function transformToSOLO(
   const body: Record<string, unknown> = {
     ...openaiBody,
     stream: true,
-    // 上游做参数绑定校验，缺了直接 400（binding: expr_path=app_version_code）。
-    // 注意必须是数字，传字符串会报 unmarshal 错误。
-    app_version_code: Number(TRAE_IDE_VERSION_CODE),
   }
+  // 旧调用方若带过来，raw 通道不需要它
+  delete body.app_version_code
 
   const model = typeof body.model === 'string' ? body.model : ''
   const baseModel = model.includes('__') ? model.split('__')[0]! : model
-  // v3.7.1：驼峰 UI 名要先映射成 SOLO 真实 id（大小写敏感，错了连纯文本都 4001）
+  // v3.7.1：驼峰 UI 名要先映射成服务端真实 id（大小写敏感，错了会 4001）
   const configName = baseModel.length > 0 ? toTraeModelId(baseModel) : 'glm-5.2'
   body.config_name = configName
   body.model = configName
-
-  const resolvedChannel = channel && channel.length > 0 ? channel : channelForModel(configName)
-  body.function = resolvedChannel
+  body.model_name = `${configName}__dev`
+  body.config_source = 1
+  body.function = channel !== undefined && channel.length > 0 ? channel : TRAE_RAW_CHANNEL
 
   if (typeof body.reasoning_effort === 'string') {
     body.reasoning_effort = toProviderEffort(configName, body.reasoning_effort)
@@ -753,29 +796,44 @@ export interface TraeChatOptions {
   onCredentialRotated?: (credential: TraeCredential) => void
 }
 
-/** 判断错误信息是否值得重试一次（换完 token 重发）。 */
+/**
+ * 判断是否值得「刷新 token 后重发」。
+ *
+ * 401 一律算；403 只有正文明确是 token 失效才算。⚠️ 2026-12-24 教训：
+ * 旧逻辑把 403 无条件当鉴权失败，于是网关回
+ * `403 {"code":4011,"message":"access_rejected [U002]"}` 时会白刷一次
+ * refresh_token（refresh_token 会轮换，多刷还可能把凭据搞乱）。
+ * 403/4011 是网关拒绝，不是登录态过期，**不要刷新**。
+ */
 function isAuthFailure(status: number, message: string): boolean {
-  if (status === 401 || status === 403) return true
-  return /token|expired|unauthor|jwt/i.test(message)
+  if (status === 401) return true
+  if (status === 403) return /1001|token|expired|unauthor|jwt/i.test(message)
+  return false
+}
+
+/** 统一的可读 HTTP 错误文案（403 access_rejected 单独给提示）。 */
+function describeHttpFailure(status: number, text: string): string {
+  const accessRejected = status === 403 && /access_rejected|"code"\s*:\s*4011|\b4011\b/.test(text)
+  const hint = accessRejected
+    ? '（请求被 TRAE 网关以 4011/access_rejected 拒绝。这不是限流，也不要等时间：先确认 App 是最新版——旧版走已废弃的 llm_utils_chat 通道必被拒；新版走 raw 通道。若新版仍报，多半是该账号被平台标记异常或模型被风控）'
+    : ''
+  return `TRAE 请求失败（${status}）${hint}：${text.slice(0, 300)}`
 }
 
 /**
  * 一次完整的 TRAE 对话（流式推进回调）。
  *
- * 内部会自动处理 token 过期：命中 401/403 时刷新一次并重试，
- * 刷新结果通过 `onCredentialRotated` 交给调用方持久化。
+ * 内部会自动处理 token 过期：命中 401（或正文表明 token 失效的 403）时刷新一次
+ * 并重试，结果通过 `onCredentialRotated` 交给调用方持久化。
  *
- * ## v7.0.3：拆掉 4001 盲试阶梯
+ * ## 2026-12-24（第 7 次 4011）：改走 raw 通道
  *
- * 旧实现（v7.0.0~v7.0.2）在 4001 时按「记住的通道 → 主通道 → solo_agent →
- * work_lite」× 「带/不带思考档」最多打 4 次请求。实测下来是三个误判叠出来的：
- *  1. 通道是**固定的配置表**，不是需要运行时猜的 —— 现在由真值表直接决定
- *  2. `reasoning_effort` 三条通道**全都接受**（glm-5.3 / qwen3.8-flash 都实测过），
- *     「去掉思考档再试」从来不是解药
- *  3. 每次盲试都白烧一次配额，还会撞上真限流
- *
- * 现在只保留**一次** `solo_agent` 兜底 —— 应对「服务端配置表漂移」这一种情况，
- * 而且它只在 4001（且一个字都没吐）时触发。
+ * - 对话端点从旧辅助通道 `/api/agent/v3/llm_utils_chat` 换成官方 IDE 的
+ *   `/api/ide/v2/llm_raw_chat`（见文件顶部常量注释）。
+ * - 请求体带 `model_name=<config>__dev` + `config_source: 1`。
+ * - 通道固定 `solo_agent`（目录实测：本项目所有模型都在该名册里）。
+ * - 仅保留「4001 + 一个字都没吐 + 主通道不是 solo_agent_lite」时换
+ *   `solo_agent_lite` 的一次兜底，应对服务端名册漂移；不再按 4011 盲试。
  */
 export async function streamTraeChat(options: TraeChatOptions): Promise<{ finishReason: string | null }> {
   const { model, body, callbacks, signal } = options
@@ -794,9 +852,10 @@ export async function streamTraeChat(options: TraeChatOptions): Promise<{ finish
     rotated = true
   }
 
-  const url = `${TRAE_AGENT_HOST}${TRAE_CHAT_PATH}`
+  // raw 对话通道：旧 llm_utils_chat 已被网关拒绝（403 access_rejected / 伪 4011）
+  const url = `${TRAE_AGENT_HOST}${TRAE_RAW_CHAT_PATH}`
   const baseModel = model.includes('__') ? model.split('__')[0]! : model
-  const primaryChannel = channelForModel(toTraeModelId(baseModel))
+  const primaryChannel: string = TRAE_RAW_CHANNEL
 
   /** 用指定通道跑一次完整请求（含 401 刷新重试 + SSE 解析） */
   const runWithChannel = async (channel: string): Promise<{ finishReason: string | null }> => {
@@ -805,7 +864,7 @@ export async function streamTraeChat(options: TraeChatOptions): Promise<{ finish
     const send = async (): Promise<Response> =>
       fetchFn(url, {
         method: 'POST',
-        headers: buildHeaders(credential, true),
+        headers: buildHeaders(credential, true, channel),
         body: JSON.stringify(payload),
         signal,
       })
@@ -820,13 +879,13 @@ export async function streamTraeChat(options: TraeChatOptions): Promise<{ finish
         rotated = true
         response = await send()
       } else {
-        throw new Error(`TRAE 请求失败（${response.status}）：${probe.slice(0, 200)}`)
+        throw new Error(describeHttpFailure(response.status, probe))
       }
     }
 
     if (!response.ok) {
       const text = await response.text().catch(() => '')
-      throw new Error(`TRAE 请求失败（${response.status}）：${text.slice(0, 300)}`)
+      throw new Error(describeHttpFailure(response.status, text))
     }
 
     const reader = response.body?.getReader()
@@ -849,16 +908,17 @@ export async function streamTraeChat(options: TraeChatOptions): Promise<{ finish
       if (parsed.event === 'error') {
         const code = parsed.errorCode ?? 0
         const message = parsed.errorMessage ?? '未知错误'
-        /* 每种码给一句人话（v7.0.3 按实测重写，别再写「等几分钟」）：
-         * - 4011 是「请求不像官方客户端」，缺 UA 或设备指纹，**不是限流**
-         * - 4001 是参数/配置表被拒，基本等于「这个模型 id 服务不了」
+        /* 每种码给一句人话（2026-12-24 按第 7 次 4011 的定论重写）：
+         * - 4011 在 raw 通道上出现，通常是账号被平台标记异常 / 模型不在当前通道名册
+         *   （旧通道 llm_utils_chat 的 4011 是伪限流，现在该通道已被网关直接 403 拒）
+         * - 4001 是参数/配置表被拒，基本等于「这个模型 id 服务不了或通道选错」
          * - 3003 是上游模型服务不可用（内层 message 才是真因，常见是不支持图片）
          */
         let hint = ''
         if (code === 4001) {
-          hint = '（这个模型 id 被服务端拒了：多半是它已下线，或不在当前通道的配置表里）'
+          hint = '（模型 id 或通道不被服务端接受：多半是它已下线，或不在当前通道名册里）'
         } else if (code === 4011) {
-          hint = '（请求没被认成官方客户端：缺 User-Agent 或设备指纹。这是程序 bug，不是账号被限流）'
+          hint = '（raw 通道仍回 4011：通常是账号被平台标记异常，或该模型不在 solo_agent 名册；不是网络限流，别等时间）'
         } else if (code === 401 || code === 403) {
           hint = '（登录态失效：去「设置 → AI 配置」重新登录 TRAE）'
         } else if (code === 3003) {
@@ -938,14 +998,14 @@ export async function streamTraeChat(options: TraeChatOptions): Promise<{ finish
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     const isAbort = (error as Error)?.name === 'AbortError'
-    /* 唯一的兜底：4001 + 一个字都没吐 + 主通道不是 solo_agent。
-     * solo_agent 是实测最宽松的一组（qwen3.8-flash / kimi-k2.8-preview 只在这跑得动），
-     * 所以服务端配置表哪天把某个模型挪过去，这一次重试能救回来。 */
-    if (isAbort || emitted || !message.includes('4001') || primaryChannel === TRAE_SOLO_AGENT_FUNCTION) {
+    /* 唯一兜底：4001 + 一个字都没吐 + 主通道不是 solo_agent_lite。
+     * 服务端名册若把某个模型从 solo_agent 挪走，换 solo_agent_lite 还能救一次；
+     * 4011 / 403 access_rejected 不做任何重试（不是限流，重试只会白烧）。 */
+    if (isAbort || emitted || !message.includes('4001') || primaryChannel === 'solo_agent_lite') {
       throw error
     }
-    console.warn('[trae] 4001，改用兜底通道 solo_agent 重试一次：', baseModel)
-    return await runWithChannel(TRAE_SOLO_AGENT_FUNCTION)
+    console.warn('[trae] raw 通道 4001，改用 solo_agent_lite 重试一次：', baseModel)
+    return await runWithChannel('solo_agent_lite')
   }
 }
 

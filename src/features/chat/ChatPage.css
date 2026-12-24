@@ -2841,6 +2841,48 @@
   text-align: left;
 }
 
+/* === 2026-12-24：后台任务回执（draw_image 完成回执）—— 轻卡片，不是用户气泡 === */
+.chat-main .chat5-msg.system-notice {
+  align-self: stretch;
+  width: 100%;
+  max-width: none;
+  margin: 10px 0;
+  padding: 0 20px;
+  background: transparent;
+  border-radius: 0;
+}
+
+.chat-receipt-card {
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.035);
+  padding: 10px 12px;
+}
+
+.chat-receipt-card-head {
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+  margin-bottom: 4px;
+}
+
+.chat-receipt-card .message-content {
+  margin: 0;
+}
+
+/* draw_image 后台任务状态卡（工具消息内的卡片） */
+.draw-job-card {
+  cursor: default;
+}
+
+.draw-job-card.running .chat-file-card-meta,
+.draw-job-card.queued .chat-file-card-meta {
+  color: var(--color-accent-primary);
+}
+
+.draw-job-card.error .chat-file-card-meta {
+  color: #e5534b;
+}
+
 .chat5-actions {
   display: flex;
   align-items: center;

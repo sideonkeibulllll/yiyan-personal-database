@@ -110,8 +110,14 @@ function cacheSet(prompt: string, size: string, uri: string): void {
 
 // ===== 请求工具 =====
 
-/** 生图较慢，原生 HTTP 给足超时（CapacitorHttp 底层默认无超时会干等） */
-const DRAW_HTTP_TIMEOUT = 120_000;
+/**
+ * 生图超时（2026-12-24 从 120s 提到 300s）。
+ *
+ * 实测：1920x1920 简单图约 16s；画面复杂（多格拼图等）时服务端生成更久，
+ * TRAE 网关会先回 504（服务端限制，客户端改不了）；但客户端读超时如果比
+ * 服务端网关更短，会把本来能返回的图提前掐掉。对齐 traeStream 的 5 分钟读超时。
+ */
+const DRAW_HTTP_TIMEOUT = 300_000;
 
 /**
  * 原生端把 CapacitorHttp 包成 fetch 形状。
@@ -197,7 +203,15 @@ async function postJson(credential: TraeCredential, path: string, body: unknown)
     throw new Error(webLimitHint(e));
   }
   const text = await res.text().catch(() => '');
-  if (!res.ok) throw new Error(`画图接口 ${path} 返回 ${res.status}：${text.slice(0, 200)}`);
+  if (!res.ok) {
+    // 504 是 TRAE 网关（volc-dcdn/tengine）约 30 秒就断的硬超时（2026-12-24 实测：
+    // 普通单主体 12~16s；3×3 约 25s；5×5 约 40s 必超）。客户端加长超时救不回来，
+    // 只能提示改小画面/拆多张。504 也可能照常扣积分，别原样重试。
+    const timeoutHint = res.status === 504 || res.status === 408
+      ? '（TRAE 生图网关约 30 秒超时：单张里主体越多生成越慢——建议单张 ≤3×3=9 格，复杂画面拆成多张分别生成，英文简短描述更稳；504 也可能照常扣积分，别原样重试）'
+      : '';
+    throw new Error(`画图接口 ${path} 返回 ${res.status}${timeoutHint}：${text.slice(0, 200)}`);
+  }
   try {
     return JSON.parse(text) as Record<string, unknown>;
   } catch {

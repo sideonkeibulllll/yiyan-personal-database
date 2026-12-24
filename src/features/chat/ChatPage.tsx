@@ -94,6 +94,13 @@ import { getContextBudget, estimateTokens } from '@/utils/modelContext';
 import { getSessionUsage, recordSessionUsage, clearSessionUsage, type SessionUsage } from './chatUsage';
 import { maybeCompact, applyCompaction } from './chatCompact';
 import { fetchAllCredits } from '@/services/aiProviders/trae';
+import {
+  takeDrawReceipts,
+  formatDrawReceiptMessage,
+  subscribeDrawJobs,
+  hasActiveDrawJobs,
+  hasUndeliveredDrawReceipts,
+} from '@/services/drawJobs';
 
 /** 上次打开的会话 id（v3.6.9：从文件页/全文页返回时用来恢复对话） */
 const LAST_CHAT_SESSION_KEY = 'yiyan_chat_last_session_v1';
@@ -538,6 +545,13 @@ export function ChatPage() {
 
   /** isLoading 镜像：供滚动 effect 在不额外触发重跑的前提下读取最新值 */
   const isLoadingRef = useRef(false);
+  /** v2026-12-24：后台绘制回执的「空闲自动轮次」标记（值=目标 sessionId） */
+  const autoDrawTurnRef = useRef<string | null>(null);
+  /** handleSend 的引用（自动轮次 effect 用；避免把 effect 挂到每次都变的 handleSend 依赖上） */
+  const handleSendRef = useRef<(() => Promise<void>) | null>(null);
+  /** drawJobs 订阅版本号：变化时重渲染工具卡片并检查是否需要自动起一轮 */
+  const [drawJobsVersion, setDrawJobsVersion] = useState(0);
+  useEffect(() => subscribeDrawJobs(() => setDrawJobsVersion(v => v + 1)), []);
   /** 用户是否停留在消息底部（v3.8.1：只有本就在底部时才吸附，翻上去看历史不被拽回） */
   const stickToBottomRef = useRef(true);
   /** sessions 最新镜像：流式回调需要在 React state 之外读取/更新最新值 */
@@ -1740,38 +1754,45 @@ export function ChatPage() {
 
   /* === 发送消息（流式）=== */
   const handleSend = useCallback(async () => {
-    const text = input.trim();
-    const hasImages = pendingImages.length > 0;
-    const hasVideos = pendingVideos.length > 0;
-    const hasFiles = pendingFiles.length > 0;
+    /* 2026-12-24：draw_image 后台化 —— 后台绘制任务完成后的回执，在会话空闲时由
+     * effect 塞进 autoDrawTurnRef 并调一次 handleSend（自动轮次，只起一次）。
+     * 自动轮次：不读输入框、不动草稿/附件/预备列表；回执本身作为本条 user 消息。 */
+    const autoSession = autoDrawTurnRef.current;
+    autoDrawTurnRef.current = null;
+    const isAutoTurn = autoSession !== null && autoSession === currentSessionId;
+    const text = isAutoTurn ? '' : input.trim();
+    const hasImages = !isAutoTurn && pendingImages.length > 0;
+    const hasVideos = !isAutoTurn && pendingVideos.length > 0;
+    const hasFiles = !isAutoTurn && pendingFiles.length > 0;
     // v3.6.0: 挂载的提示词正文在发送时才展开（输入框里只有胶囊）
-    const promptText = composePromptText(attachedPrompts);
+    const promptText = isAutoTurn ? '' : composePromptText(attachedPrompts);
     // v5.6.0：externalBusy 必须排在 isLoading 之前 —— 回页接手后台流时两个都为 true，
     // 先判 isLoading 会直接 return，用户点了发送却毫无反应（连提示都没有）。
+    if (isLoading) return;
     if (externalBusy) {
-      alert('上一条回复还在后台生成，等它结束再发吧（会自动刷新）。');
+      if (!isAutoTurn) alert('上一条回复还在后台生成，等它结束再发吧（会自动刷新）。');
       return;
     }
-    if ((!text && !hasImages && !hasVideos && !hasFiles && !promptText) || isLoading) return;
+    if (!isAutoTurn && !text && !hasImages && !hasVideos && !hasFiles && !promptText) return;
 
     if (!effectiveAPIKey) {
-      alert('请先在设置页面配置 AI API Key');
+      if (!isAutoTurn) alert('请先在设置页面配置 AI API Key');
       return;
     }
 
     // v4.3.0：新消息一发出，上一次删除的撤销条立即失效，避免恢复时覆盖新内容
-    if (undoTimerRef.current) {
+    if (!isAutoTurn && undoTimerRef.current) {
       clearTimeout(undoTimerRef.current);
       undoTimerRef.current = null;
+      setTurnUndo(null);
     }
-    setTurnUndo(null);
 
 
     // v4.2.0: 文本文件块在「图片落盘」之后构建（要先落地拿 chat-files 路径，见下方）
 
     // v2.6.3: 记录本次是否有预备条目被消费（发送后据此决定是否清除，避免误清）
     const preparedIds: string[] = (window as any)['__yiyan_prepared_entry_ids__'] || [];
-    consumedPreparedRef.current = preparedIds.length > 0;
+    consumedPreparedRef.current = !isAutoTurn && preparedIds.length > 0;
 
     // 确保 session 存在
     // v2.11.0 修复：无会话直接发送时的新建分支，后续更新必须基于「包含新会话」的数组。
@@ -1798,7 +1819,9 @@ export function ChatPage() {
       baseSessions = sessionsRef.current;
     }
 
-    const titleSeed = text || pendingFiles[0]?.name || pendingVideos[0]?.name || attachedPrompts.map(p => p.title).join('+') || '媒体消息';
+    const titleSeed = isAutoTurn
+      ? '后台绘制回执'
+      : (text || pendingFiles[0]?.name || pendingVideos[0]?.name || attachedPrompts.map(p => p.title).join('+') || '媒体消息');
 
     if (!session) {
       session = {
@@ -1951,6 +1974,16 @@ export function ChatPage() {
     const mediaParts: ApiContentPart[] = [...imageParts, ...videoParts];
 
     // 添加用户消息
+    /* === 2026-12-24：后台绘制回执（只在确定会发出去时取，避免附件失败早退时白白丢回执） ===
+     * - 自动轮次：回执本身就是本轮的 user 消息（systemNotice，界面显示轻卡片）
+     * - 手动发送：把未送达回执插在用户消息之前，一起进历史（只追加，不回头改旧消息） */
+    const pendingDrawJobs = takeDrawReceipts(sessionId);
+    const drawReceiptText = pendingDrawJobs.length > 0 ? formatDrawReceiptMessage(pendingDrawJobs) : '';
+    if (isAutoTurn && !drawReceiptText) {
+      setIsLoading(false, sessionId);
+      return;
+    }
+
     // v3.6.0: 挂载的提示词按顺序拼在用户消息最前面（可见、可回看、重发不丢）
     // v3.6.3: 文本文件块排在提示词之后、正文之前
     // v4.2.0: 末尾附图片副本路径（AI 想「把这张图放进作品」时直接 copy_file）
@@ -1959,18 +1992,28 @@ export function ChatPage() {
       : '';
     const videoHint = videoNotes.join('\n');
     const bodyText = [fileBlock, text, imageHint, videoHint].filter(part => part.length > 0).join('\n\n');
+    const receiptMsg: ChatMessage | null = !isAutoTurn && drawReceiptText
+      ? { id: createId(), role: 'user', content: drawReceiptText, timestamp: Date.now(), systemNotice: true }
+      : null;
     const userMsg: ChatMessage = {
       id: createId(),
       role: 'user',
-      content: promptText
-        ? (bodyText ? `${promptText}\n\n${bodyText}` : promptText)
-        : bodyText,
+      content: isAutoTurn
+        ? drawReceiptText
+        : (promptText
+          ? (bodyText ? `${promptText}\n\n${bodyText}` : promptText)
+          : bodyText),
       timestamp: Date.now(),
+      ...(isAutoTurn ? { systemNotice: true } : {}),
       ...(sentImages.length > 0 ? { images: sentImages } : {}),
       ...(sentVideos.length > 0 ? { videos: sentVideos } : {}),
     };
 
-    const updatedMessages = [...session.messages, userMsg];
+    const updatedMessages = [
+      ...session.messages,
+      ...(receiptMsg ? [receiptMsg] : []),
+      userMsg,
+    ];
 
     // 更新标题
     const newTitle = session.messages.length === 0 ? generateTitle(titleSeed) : session.title;
@@ -1981,11 +2024,14 @@ export function ChatPage() {
       updatedAt: Date.now(),
     };
     persistSessions(baseSessions.map(s => s.id === sessionId ? updatedSession : s));
-    setInput('');
-    // v3.6.0: 胶囊随本次发送清空（正文已经进消息了）
-    setAttachedPromptIds([]);
-    // v3.6.3: 文件内容已经拼进消息，清空胶囊
-    setPendingFiles([]);
+    // 自动轮次不要碰用户的输入框 / 提示词 / 附件（用户可能正打着草稿）
+    if (!isAutoTurn) {
+      setInput('');
+      // v3.6.0: 胶囊随本次发送清空（正文已经进消息了）
+      setAttachedPromptIds([]);
+      // v3.6.3: 文件内容已经拼进消息，清空胶囊
+      setPendingFiles([]);
+    }
 
     // AI 占位消息
     const aiMsgId = createId();
@@ -2663,6 +2709,26 @@ export function ChatPage() {
         throw lastError instanceof Error ? lastError : new Error('请求失败（未知原因）');
       };
 
+      /* === 2026-12-24：后台绘制回执 → 搭下一轮的车 ===
+       * 只在「轮次边界」调用：此刻没有在途请求，把已完成的后台 draw 结果按
+       * 普通文本消息追加到 loopMessages 末尾（角色 user，带 systemNotice 标记
+       * 供界面渲染成回执卡片）。纯追加，不改前面任何一条消息，前缀缓存不受影响。 */
+      const flushDrawReceiptsToLoop = (): void => {
+        const receipts = takeDrawReceipts(sessionId);
+        if (receipts.length === 0) return;
+        const receiptText = formatDrawReceiptMessage(receipts);
+        const noticeMsg: ChatMessage = {
+          id: createId(),
+          role: 'user',
+          content: receiptText,
+          timestamp: Date.now(),
+          systemNotice: true,
+        };
+        loopDisplayMsgs = [...loopDisplayMsgs, noticeMsg];
+        loopMessages = [...loopMessages, { role: 'user', content: receiptText }];
+        updateSessionMessages(sessionId, loopDisplayMsgs);
+      };
+
       while (iteration < MAX_ITERATIONS) {
         iteration++;
 
@@ -2924,6 +2990,9 @@ export function ChatPage() {
           break;
         }
 
+        // 后台绘制若已完成，回执跟本轮工具结果一起带给下一轮请求（纯尾追加）
+        flushDrawReceiptsToLoop();
+
         // 新建一个 AI 占位消息，用于下一轮流式续写
         const nextAiMsg: ChatMessage = {
           id: createId(),
@@ -3025,8 +3094,11 @@ export function ChatPage() {
       // 先摘就会被判成「别人的流」→ 去重载会话列表 → 界面闪一下 + 滚动被打回顶部。
       streamingOwnRef.current.delete(sessionId);
       // === 修复 3：发送后清除预备状态（按钮状态结束）===
-      setPickerSelectedIds(new Set());
-      setPickerInitialEntryId(undefined);
+      // 自动回执轮次不是用户主动发送，别动用户正在挑的预备条目
+      if (!isAutoTurn) {
+        setPickerSelectedIds(new Set());
+        setPickerInitialEntryId(undefined);
+      }
       // v2.6.3: 仅当本次确实消费过预备列表时才清除（此前无条件清除会误清未使用的预备）
       if (consumedPreparedRef.current) {
         delete (window as any)['__yiyan_prepared_entry_ids__'];
@@ -3036,6 +3108,26 @@ export function ChatPage() {
       // 不再在每次发送后清空，让用户在一次对话内可以连续多次调用工具。
     }
   }, [input, isLoading, settings, currentSessionId, sessions, persistSessions, updateSessionMessages, thinkingEnabled, thinkingEffort, mcpEnabled, mcpActiveTools, currentModel, pickerSelectedIds, pendingImages, pendingFiles, externalBusy]);
+
+  handleSendRef.current = handleSend;
+
+  /* === 2026-12-24：后台绘制完成 → 会话空闲时自动起一轮（只起一次） ===
+   * - 会话正忙（流式/工具循环）：不触发，loop 会在轮次边界自己把回执带上；
+   * - 会话空闲且该会话所有后台绘制都已结束：把已完成但未送达的回执挂给
+   *   handleSend（自动轮次），由它作为尾部 user 消息发给模型；多张图合并成一次触发；
+   * - 不在当前会话 / 不在聊天页：先不动，等切回该会话或回到聊天页时再判断。 */
+  useEffect(() => {
+    if (!currentSessionId || isLoading || externalBusy || sessionLoading) return;
+    if (autoDrawTurnRef.current) return;
+    // 摘要态还没加载 messages 先不动，等加载完（sessionLoading 翻转 / 切会话）再来判断
+    const sess = sessionsRef.current.find(s => s.id === currentSessionId);
+    if (!sess) return;
+    if (sess.messages.length === 0 && (sess.messageCount ?? 0) > 0) return;
+    if (hasActiveDrawJobs(currentSessionId)) return;
+    if (!hasUndeliveredDrawReceipts(currentSessionId)) return;
+    autoDrawTurnRef.current = currentSessionId;
+    void handleSendRef.current?.();
+  }, [drawJobsVersion, currentSessionId, isLoading, externalBusy, sessionLoading]);
 
   /* === 输入框撤销 / 重做（模拟 Ctrl+Z / Ctrl+Y，供手机端点击）===
    * 浏览器原生撤销栈在受控 textarea 下会被 React 重渲染打断，
@@ -3459,6 +3551,7 @@ export function ChatPage() {
             onConfirmAction={resolveConfirm}
             onDeleteTurn={handleDeleteTurn}
             compaction={currentSession?.compaction ?? null}
+            drawJobsVersion={drawJobsVersion}
           />
         )}
 

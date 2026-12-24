@@ -155,6 +155,15 @@ export interface ChatMessage {
    * 重建请求时（buildApiMessage）遇到 localOnly 直接丢弃，历史照旧显示。
    */
   localOnly?: boolean;
+
+  /**
+   * 2026-12-24：后台任务回执消息（role 仍是 user，发给模型时就是普通文本消息）。
+   *
+   * 只影响界面展示（渲染成轻卡片而不是用户气泡）；拼进 API 历史时与普通
+   * `role:'user'` 纯文本消息逐字节一致，不破坏前缀缓存。
+   * 目前用于 draw_image 后台绘制完成回执（尾部追加，不改旧消息）。
+   */
+  systemNotice?: boolean;
 }
 
 export interface ChatSession {

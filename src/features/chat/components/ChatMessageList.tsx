@@ -23,6 +23,7 @@ import { IconMessage, IconCheck, IconBrain, IconFile, IconChevronRight, IconChev
 import { formatTime, splitChatFileBlocks, formatCharCount, hasBlockSegments } from '../chatUtils';
 import { installChatSelectionGuard } from '../chatSelectionGuard';
 import type { ChatMessage, ChatImage, ChatVideo } from '../chatTypes';
+import { getDrawJob, type DrawJob } from '@/services/drawJobs';
 
 interface ChatMessageListProps {
   messages: ChatMessage[];
@@ -41,6 +42,8 @@ interface ChatMessageListProps {
   onDeleteTurn?: (msgId: string) => void;
   /** v5.6.0：上下文压缩记录 —— 在消息流顶部显示「较早的 N 条已压缩」 */
   compaction?: { summary: string; coveredCount: number } | null;
+  /** 后台绘制任务版本号：drawJobs 有变化时刷新 draw_image 工具卡片状态 */
+  drawJobsVersion?: number;
 }
 
 /** v4.3.0：长按 600ms 删除这一轮；松手即取消，删后由输入区给 5 秒撤销 */
@@ -332,6 +335,7 @@ interface ChatMessageItemProps {
   onToggleSelect: (msgId: string) => void;
   onConfirmAction?: (confirmId: string, approved: boolean) => void;
   onDeleteTurn?: (msgId: string) => void;
+  drawJobsVersion?: number;
 }
 
 const ChatMessageItem = memo(function ChatMessageItem({
@@ -343,10 +347,23 @@ const ChatMessageItem = memo(function ChatMessageItem({
   onToggleSelect,
   onConfirmAction,
   onDeleteTurn,
+  drawJobsVersion,
 }: ChatMessageItemProps) {
   const confirm = msg.confirmRequest;
-  const isSelectable = selectMode && msg.role !== 'tool' && !confirm;
+  const isSelectable = selectMode && msg.role !== 'tool' && !confirm && !msg.systemNotice;
   const navigate = useNavigate();
+
+  /** 后台绘制任务状态（draw_image 现在是提交即返回，工具消息里只有 jobId） */
+  const drawJob = useMemo<DrawJob | null>(() => {
+    if (msg.role !== 'tool' || msg.toolName !== 'draw_image') return null;
+    try {
+      const parsed = JSON.parse(msg.content) as { success?: boolean; data?: Record<string, unknown> };
+      const jobId = typeof parsed?.data?.jobId === 'string' ? parsed.data.jobId : '';
+      return jobId ? getDrawJob(jobId) ?? null : null;
+    } catch {
+      return null;
+    }
+  }, [msg.role, msg.toolName, msg.content, drawJobsVersion]);
 
   // v3.6.4：用户消息里的「文件块」单独抽出来做卡片，点开跳独立页看全文
   // v6.5.0：提示词块同样折叠成卡片（气泡里只留标题，点开原地展开）
@@ -434,7 +451,7 @@ const ChatMessageItem = memo(function ChatMessageItem({
 
   return (
     <div
-      className={`chat-message chat5-msg ${msg.role} ${selectMode ? 'select-mode' : ''} ${isSelected ? 'selected' : ''} ${confirm ? 'confirm-msg' : ''}`}
+      className={`chat-message chat5-msg ${msg.role} ${selectMode ? 'select-mode' : ''} ${isSelected ? 'selected' : ''} ${confirm ? 'confirm-msg' : ''} ${msg.systemNotice ? 'system-notice' : ''}`}
       data-msg-id={msg.id}
       onClick={isSelectable ? () => onToggleSelect(msg.id) : undefined}
     >
@@ -499,6 +516,49 @@ const ChatMessageItem = memo(function ChatMessageItem({
         ) : msg.role === 'tool' ? (
           /* tool 消息：文件类结果给可点卡片；原始 JSON 仍折叠在下面 */
           <>
+            {drawJob && (() => {
+              const jobWork = drawJob.result?.name || drawJob.work;
+              const jobPath = drawJob.result?.path || drawJob.path;
+              if (drawJob.status === 'done' && drawJob.result) {
+                return (
+                  <div className="tool-file-list">
+                    <button
+                      type="button"
+                      className="chat-file-card"
+                      onClick={() => navigate(
+                        `/files/${encodeURIComponent(jobWork)}?page=${encodeURIComponent(jobPath)}`,
+                        { replace: true, state: { yiyanBackTo: '/chat' } },
+                      )}
+                    >
+                      <span className="chat-file-card-icon"><IconFile size={16} /></span>
+                      <span className="chat-file-card-main">
+                        <span className="chat-file-card-name">{jobWork}</span>
+                        <span className="chat-file-card-meta">
+                          {jobPath} · 已生成{drawJob.result.cached ? '（缓存）' : ''} · 点击打开
+                        </span>
+                      </span>
+                      <IconChevronRight size={14} />
+                    </button>
+                  </div>
+                );
+              }
+              const statusText = drawJob.status === 'error'
+                ? `绘制失败：${drawJob.error || '未知错误'}`
+                : drawJob.status === 'running'
+                  ? `后台绘制中…（不阻塞对话，可先做别的）· ${jobPath}`
+                  : `排队等待绘制… · ${jobPath}`;
+              return (
+                <div className="tool-file-list">
+                  <div className={`chat-file-card draw-job-card ${drawJob.status}`}>
+                    <span className="chat-file-card-icon"><IconMessage size={16} /></span>
+                    <span className="chat-file-card-main">
+                      <span className="chat-file-card-name">{jobWork}</span>
+                      <span className="chat-file-card-meta">{statusText}</span>
+                    </span>
+                  </div>
+                </div>
+              );
+            })()}
             {toolFiles.length > 0 && (
               <div className="tool-file-list">
                 {toolFiles.map(target => (
@@ -531,6 +591,12 @@ const ChatMessageItem = memo(function ChatMessageItem({
               <div className="message-content markdown-body" dangerouslySetInnerHTML={{ __html: html }} />
             </details>
           </>
+        ) : msg.systemNotice ? (
+          /* 后台任务回执（role 仍是 user 发给模型）：界面上渲染成轻卡片，不是用户气泡 */
+          <div className="chat-receipt-card">
+            <div className="chat-receipt-card-head">后台任务回执</div>
+            <div className="message-content markdown-body" dangerouslySetInnerHTML={{ __html: html }} />
+          </div>
         ) : hasFileBlocks ? (
           /* 文件 / 提示词卡片：气泡里只显示标题与字数（v6.5.0 提示词也折叠进来，
              否则挂一条长提示词就是一堵墙，翻页要翻半天，AI 也分不清谁说的话） */
@@ -635,6 +701,7 @@ export function ChatMessageList({
   onConfirmAction,
   onDeleteTurn,
   compaction,
+  drawJobsVersion,
 }: ChatMessageListProps) {
   // v4.2.6：选区守卫 —— 安卓拖手柄时锚点会被吸到容器边界，导致「复制整轮」。
   // 根因修复在 CSS（容器不再是可选根），这里兜底回滚异常选区。
@@ -694,6 +761,7 @@ export function ChatMessageList({
                 onToggleSelect={onToggleSelect}
                 onConfirmAction={onConfirmAction}
                 onDeleteTurn={onDeleteTurn}
+                drawJobsVersion={drawJobsVersion}
               />
             </Fragment>
           );
