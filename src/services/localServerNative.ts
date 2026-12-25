@@ -17,6 +17,14 @@ import { Capacitor, registerPlugin } from '@capacitor/core'
 import { handleLocalApiRequest, type LocalApiDeps, type LocalApiResult } from '@/services/localApiServer'
 import { notifyTraeCredentialRotated } from '@/services/ai'
 import { drawTraeImage } from '@/services/traeImage'
+import { BRIDGE_TOOLS, executeToolCall } from '@/services/chatBridge'
+import { buildExternalCatalog, externalToolBlockReason } from '@/services/localApiTools'
+import {
+  formatDrawReceiptMessage,
+  hasActiveDrawJobs,
+  subscribeDrawJobs,
+  takeDrawReceipts,
+} from '@/services/drawJobs'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { PROVIDER_PRESETS, LOCAL_API_DEFAULT_PORT } from '@/types'
 import { activeLocalApiKeys } from '@/utils/localApiKeys'
@@ -94,9 +102,63 @@ function currentDeps(): LocalApiDeps {
     },
     // 生图：直接把 draw_image 的后端接上去（凭据、账号倾向、uri 缓存全由它自己管）
     drawImage: (options) => drawTraeImage(options),
-    // 本地图片链的前缀；端口还没拿到就返回 undefined，协议层会回落 TRAE 签名链
-    getBaseUrl: () => (activePort > 0 ? `http://127.0.0.1:${activePort}/v1` : undefined),
+  // 对外工具能力（v7.5.0）：目录在宿主侧裁剪好（扣掉删除类），协议层只拿数据
+  getExternalTools: () => buildExternalCatalog(BRIDGE_TOOLS),
+  executeExternalTool: async (name, args, scopeId) => {
+    // 第二道闸：即使模型编出未开放的工具名 / 删除参数，也在执行前拦下
+    const blocked = externalToolBlockReason(name, args)
+    if (blocked !== undefined) return { success: false, error: blocked }
+    return executeToolCall(name, args, scopeId)
+  },
+  getApiKeyScopeId: (key) => {
+    const keys = useSettingsStore.getState().settings.ai?.localApi?.keys ?? []
+    // 只用密钥条目的稳定 id（kl_...），不把密钥明文写进作品作用域缓存
+    return keys.find(entry => entry.key === key)?.id ?? 'unknown'
+  },
+  getDefaultModel: () => {
+    const ai = useSettingsStore.getState().settings.ai
+    const model = ai?.providers?.trae?.model?.trim()
+    return model !== undefined && model.length > 0 ? model : PROVIDER_PRESETS.trae.defaultModel
+  },
+  getToolLimits: () => {
+    const opts = useSettingsStore.getState().settings.ai?.toolOptions
+    return { maxIterations: opts?.maxIterations, maxToolCalls: opts?.maxToolCalls }
+  },
+  waitForDrawReceipts: (scopeId) => waitForDrawReceipts(scopeId),
+  // 本地图片链的前缀；端口还没拿到就返回 undefined，协议层会回落 TRAE 签名链
+  getBaseUrl: () => (activePort > 0 ? `http://127.0.0.1:${activePort}/v1` : undefined),
+}
+
+/** 后台绘制任务（draw_image）在外部 agent 模式下的等待上限（毫秒） */
+const DRAW_RECEIPT_TIMEOUT_MS = 180_000
+
+/**
+ * 等作用域内所有后台绘制任务结束，然后取走回执并格式化成文本（v7.5.0）。
+ *
+ * 外部 `/v1/agent` 没有 ChatPage 的轮次循环来收后台回执，所以在这里替它等：
+ * 每 1.5 秒或任务状态变化时醒一次，超时也先取走已完成的回执，不让请求无限挂住。
+ */
+async function waitForDrawReceipts(scopeId: string, timeoutMs = DRAW_RECEIPT_TIMEOUT_MS): Promise<string[]> {
+  const deadline = Date.now() + timeoutMs
+  while (hasActiveDrawJobs(scopeId) && Date.now() < deadline) {
+    await new Promise<void>((resolve) => {
+      let done = false
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let off: (() => void) | undefined
+      const finish = (): void => {
+        if (done) return
+        done = true
+        if (timer !== undefined) clearTimeout(timer)
+        off?.()
+        resolve()
+      }
+      timer = setTimeout(finish, 1500)
+      off = subscribeDrawJobs(finish)
+    })
   }
+  const receipts = takeDrawReceipts(scopeId)
+  return receipts.length > 0 ? [formatDrawReceiptMessage(receipts)] : []
+}
 }
 
 /**

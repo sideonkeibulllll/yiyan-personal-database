@@ -9,11 +9,14 @@
  *
  * 链路：客户端 ──OpenAI /v1──> 本文件 ──SOLO──> TRAE
  *
- * ## 支持的路由（v7.0.5）
+ * ## 支持的路由（v7.0.5 / v7.5.0）
  *
  *  - `GET  /v1`                        健康检查（免鉴权）
  *  - `GET  /v1/models`                 模型列表
- *  - `POST /v1/chat/completions`       对话（流式 + 非流式）
+ *  - `POST /v1/chat/completions`       对话（流式 + 非流式，纯转发）
+ *  - `POST /v1/agent`                  v7.5.0：服务端 agent 模式（自动注入对外工具 + 自己执行回环 + 只返回最终答复）
+ *  - `POST /mcp`、`POST /v1/mcp`       v7.5.0：标准 MCP（JSON-RPC 2.0 over HTTP，无状态）
+ *  - `GET  /v1/tools/prompt`           v7.5.0：人 / 模型可读的对外工具说明书（Markdown，动态生成）
  *  - `POST /v1/images/generations`     文生图 → TRAE seedream
  *  - `GET  /v1/images/content/<id>`    本地图片正文（免鉴权，见下方注释）
  *  - `OPTIONS *`                       跨域预检（免鉴权，给 WebView 插件用）
@@ -35,6 +38,10 @@ import {
   toTraeModelId,
 } from '@/services/aiProviders/trae'
 import { OpenAiChunkWriter, buildNonStreamCompletion } from '@/services/aiProviders/traeToOpenAI'
+import { agentCompletions } from '@/services/localApiAgent'
+import { handleMcpRequest, mcpMethodNotAllowed } from '@/services/localApiMcp'
+import { buildToolPromptMarkdown } from '@/services/localApiTools'
+import type { BridgeTool, ToolResult } from '@/services/chatBridge'
 
 /** 客户端发来的一条请求（已由宿主解析好头部与 body） */
 export interface LocalApiRequest {
@@ -99,6 +106,42 @@ export interface LocalApiDeps {
   drawImage?: (options: { prompt: string; imageSize: string; skipCache?: boolean }) => Promise<LocalDrawImageResult>
   /** 本机对外的 Base URL（如 `http://127.0.0.1:4127/v1`），拼接本地图片链用；拿不到就返回 undefined */
   getBaseUrl?: () => string | undefined
+
+  // ── v7.5.0：对外工具能力（/v1/agent、/mcp、/v1/tools/prompt 用） ──
+
+  /**
+   * 对外可用工具目录（宿主已过滤过删除类工具，如 `buildExternalCatalog(BRIDGE_TOOLS)`）。
+   *
+   * 不注入时 `/v1/agent` 与 `/mcp` 回 501、`/v1/tools/prompt` 回 501 ——
+   * 协议层不 import chatBridge（那边挂着 store / Capacitor），保持可单测。
+   */
+  getExternalTools?: () => BridgeTool[]
+  /**
+   * 执行一个对外工具（宿主接 `executeToolCall`）。
+   *
+   * @param scopeId 调用方作用域（`localapi:<密钥条目id>:<session>` / `mcp:<密钥条目id>`），
+   *   用于隔离「当前作品」等会话状态，**不能**用密钥明文、也不撞主人的聊天会话。
+   */
+  executeExternalTool?: (name: string, args: Record<string, unknown>, scopeId: string) => Promise<ToolResult>
+  /**
+   * 把当前密钥明文映射成稳定的**非敏感**作用域 id（用密钥条目的 `kl_...` id）。
+   *
+   * 拿不到时退回 `unknown`（多个密钥会共用作用域，仅影响工作区记忆，不影响鉴权）。
+   */
+  getApiKeyScopeId?: (key: string) => string
+  /** `/v1/agent` 未指定 model 时用的默认模型（取设置里 TRAE 当前模型） */
+  getDefaultModel?: () => string
+  /** 工具回环上限（沿用设置里 chat 的 maxIterations / maxToolCalls；0 = 不限制） */
+  getToolLimits?: () => { maxIterations?: number; maxToolCalls?: number }
+  /**
+   * 等待后台绘制任务（draw_image）完成并取走回执文本。
+   *
+   * 外部 agent 没有 ChatPage 的轮次循环来收后台回执，所以由宿主在每轮工具执行后
+   * 调一次：等作用域内任务结束 → takeDrawReceipts → formatDrawReceiptMessage。
+   */
+  waitForDrawReceipts?: (scopeId: string) => Promise<string[]>
+  /** MCP `serverInfo.version`（不传用 '1.0.0'） */
+  getServerVersion?: () => string
 }
 
 const JSON_HEADERS = { 'Content-Type': 'application/json; charset=utf-8' }
@@ -467,8 +510,8 @@ function corsHeaders(headers: Record<string, string>): Record<string, string> {
   const origin = (headers['origin'] ?? headers['Origin'] ?? '').trim()
   return {
     'Access-Control-Allow-Origin': origin.length > 0 ? origin : '*',
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Api-Key, Accept',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS, DELETE',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Api-Key, Accept, Mcp-Protocol-Version, Mcp-Session-Id',
     // Chrome 的私有网络访问（PNA）：非 loopback 的 origin 打 127.0.0.1 要显式放行
     'Access-Control-Allow-Private-Network': 'true',
     Vary: 'Origin',
@@ -512,6 +555,11 @@ async function routeRequest(req: LocalApiRequest, deps: LocalApiDeps): Promise<L
   // 健康检查：客户端/浏览器拿来探活，也方便主人自己 curl 验证
   if (path === '/v1' || path === '/v1/' || path === '/' || path === '/health') {
     if (method !== 'GET') return errorResult(405, '只接受 GET')
+    const capabilities = ['chat']
+    if (deps.drawImage !== undefined) capabilities.push('image')
+    if (deps.getExternalTools !== undefined && deps.executeExternalTool !== undefined) {
+      capabilities.push('agent', 'mcp', 'tools')
+    }
     return {
       status: 200,
       headers: JSON_HEADERS,
@@ -519,8 +567,8 @@ async function routeRequest(req: LocalApiRequest, deps: LocalApiDeps): Promise<L
         status: 'ok',
         service: 'yiyan-local-trae',
         models: deps.getModels().length,
-        // 能力探测：插件靠这个判断有没有生图，别让它用试错法
-        capabilities: deps.drawImage === undefined ? ['chat'] : ['chat', 'image'],
+        // 能力探测：插件靠这个判断有没有生图 / 对外工具，别让它用试错法
+        capabilities,
         // 密钥数量只是计数，不泄露任何值；运维排查「为什么我的客户端 401」时有用
         keys: deps.getApiKeys().length,
       }),
@@ -549,6 +597,8 @@ async function routeRequest(req: LocalApiRequest, deps: LocalApiDeps): Promise<L
   if (auth.denied !== null) return auth.denied
   // 记「最后使用」：UI 靠它判断哪把密钥还在被谁用（实现方节流落盘，这里只管通知）
   if (auth.matched !== undefined) deps.onApiKeyUsed?.(auth.matched)
+  // 外部会话作用域用密钥条目的稳定 id（不是密钥明文）
+  const keyScopeId = deps.getApiKeyScopeId?.(auth.matched ?? '') ?? 'unknown'
 
   if (path === '/v1/models') {
     if (method !== 'GET') return errorResult(405, '只接受 GET')
@@ -558,6 +608,32 @@ async function routeRequest(req: LocalApiRequest, deps: LocalApiDeps): Promise<L
   if (path === '/v1/chat/completions') {
     if (method !== 'POST') return errorResult(405, '只接受 POST')
     return chatCompletions(req, deps)
+  }
+
+  // v7.5.0：服务端 agent 模式（外部应用只发一句话，端点自己调工具并返回最终答复）
+  if (path === '/v1/agent') {
+    if (method !== 'POST') return errorResult(405, '只接受 POST')
+    return agentCompletions(req, deps, keyScopeId)
+  }
+
+  // v7.5.0：标准 MCP（JSON-RPC 2.0 over HTTP，无状态 Streamable HTTP 子集）
+  if (path === '/mcp' || path === '/v1/mcp') {
+    if (method !== 'POST') return mcpMethodNotAllowed(method)
+    return handleMcpRequest(req, deps, `mcp:${keyScopeId}`)
+  }
+
+  // v7.5.0：对外工具说明书（Markdown，动态生成，不会和工具目录漂移）
+  if (path === '/v1/tools/prompt') {
+    if (method !== 'GET') return errorResult(405, '只接受 GET')
+    const catalog = deps.getExternalTools?.()
+    if (catalog === undefined) {
+      return errorResult(501, '这个版本的本地端点还没接对外工具能力', 'unsupported_error')
+    }
+    return {
+      status: 200,
+      headers: { 'Content-Type': 'text/markdown; charset=utf-8' },
+      body: buildToolPromptMarkdown(catalog, { baseUrl: deps.getBaseUrl?.() }),
+    }
   }
 
   if (path === '/v1/images/generations') {

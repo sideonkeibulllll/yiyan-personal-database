@@ -154,6 +154,7 @@ export function LocalApiPanel({ markDirty }: LocalApiPanelProps) {
   };
 
   const address = `http://127.0.0.1:${status.running ? status.port : config.port}/v1`;
+  const origin = address.replace(/\/v1$/, '');
 
   return (
     <div className="settings-panel-content">
@@ -341,6 +342,24 @@ export function LocalApiPanel({ markDirty }: LocalApiPanelProps) {
         <span className="form-hint">
           探活用 `GET /v1`，返回里 `capabilities` 会告诉你这台机器现在能不能画图、`keys` 是当前启用中的密钥数量。
           插件里请用 `response_format: b64_json` 拿图 —— 本机 http 图片在 https 页面里会被混合内容拦掉。
+        </span>
+      </div>
+      <div className="settings-subsection-title">给其他应用 / AI 用（v7.5.0）</div>
+      <div className="form-group">
+        <span className="form-hint">
+          除原样转发外，端点还提供两块对外能力，鉴权仍用上面任意一把启用中的密钥（请求头 Bearer 或 x-api-key）：
+        </span>
+        <span className="form-hint">
+          ① 一句话让端点自己办：`POST {address}/agent`。外部应用只发 messages（不用带 tools），
+          端点自己注入工具、执行回环，返回最终答复（标准 OpenAI 响应 / SSE）。
+        </span>
+        <span className="form-hint">
+          ② 标准 MCP：`POST {origin}/mcp`（或 `{address}/mcp`），JSON-RPC 2.0：initialize → tools/list → tools/call。
+          另有 `GET {address}/tools/prompt` 返回 Markdown 工具说明书，可直接给别的 AI 读。
+        </span>
+        <span className="form-hint">
+          ⚠️ 删除类工具（delete_*）不对开放给外部调用，update_soul 也不支持废除事实；
+          其余工具（含写入 / 改写）会直接生效、不再弹确认卡片。
         </span>
       </div>
     </div>
