@@ -66,7 +66,11 @@ class ShizukuKwmPlugin : Plugin() {
 
         /** 波点音乐下载目录（写死，不接受 JS 传入路径） */
         const val BODIAN_MUSIC_DIR = "/storage/emulated/0/Android/data/cn.wenyu.bodian/files/BodianMusic/music"
-        const val SHIZUKU_PACKAGE = "moe.shizuku.manager"
+        /**
+         * Shizuku 正式包的 applicationId 是 moe.shizuku.privileged.api
+         * （不是 API 权限里的 moe.shizuku.manager；13.5 实测确认）。
+         */
+        const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
         const val REQUEST_CODE = 4207
         const val CACHE_SUBDIR = "kwm-import"
         const val MAX_CHUNK = 3 * 1024 * 1024
