@@ -44,6 +44,18 @@ import {
   saveConvertedAudio,
   shareConvertedAudio,
 } from '@/services/kwmFile';
+import {
+  BODIAN_MUSIC_DIR,
+  deleteBodianSourceFile,
+  getShizukuStatus,
+  importBodianKwmFile,
+  isShizukuPlatform,
+  listBodianKwmFiles,
+  requestShizukuPermission,
+  shizukuErrorMessage,
+  type BodianKwmFile,
+  type ShizukuStatus,
+} from '@/services/shizukuKwm';
 import './KwmPage.css';
 
 // ==================== 偏好 ====================
@@ -53,10 +65,18 @@ interface KwmPrefs {
   bitrate: KwmMp3Bitrate;
   autoSave: boolean;
   autoShare: boolean;
+  /** 保存成功后删除波点目录里的源 .kwm（仅 Shizuku 导入的文件） */
+  deleteSource: boolean;
 }
 
 const PREFS_KEY = 'yiyan_kwm_prefs_v1';
-const DEFAULT_PREFS: KwmPrefs = { format: 'flac', bitrate: 192, autoSave: true, autoShare: true };
+const DEFAULT_PREFS: KwmPrefs = {
+  format: 'flac',
+  bitrate: 192,
+  autoSave: true,
+  autoShare: true,
+  deleteSource: true,
+};
 
 function loadPrefs(): KwmPrefs {
   try {
@@ -68,6 +88,7 @@ function loadPrefs(): KwmPrefs {
       bitrate: parsed.bitrate === 128 || parsed.bitrate === 192 || parsed.bitrate === 320 ? parsed.bitrate : 192,
       autoSave: parsed.autoSave !== false,
       autoShare: parsed.autoShare !== false,
+      deleteSource: parsed.deleteSource !== false,
     };
   } catch {
     return DEFAULT_PREFS;
@@ -99,6 +120,10 @@ interface Job {
   /** 历史写入失败时的内存兜底（正常情况下不用，只保手动保存/分享仍可用） */
   fallbackBlob?: Blob;
   saved?: boolean;
+  /** 来源：bodian = 经 Shizuku 从波点目录导入（保存成功后可删源 .kwm） */
+  source?: 'bodian';
+  /** 源 .kwm 是否已删除 */
+  sourceDeleted?: boolean;
 }
 
 /** 把异常翻译成用户能看懂的一句话 */
@@ -150,6 +175,25 @@ export function KwmPage() {
   const toastTimer = useRef<number | null>(null);
   const mountedRef = useRef(true);
 
+  // ===== Shizuku（v7.6.0）：从波点目录导入 =====
+  const [shStatus, setShStatus] = useState<ShizukuStatus>({
+    supported: false,
+    installed: false,
+    running: false,
+    authorized: false,
+  });
+  const [shChecking, setShChecking] = useState(true);
+  const [shRequesting, setShRequesting] = useState(false);
+
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerLoading, setPickerLoading] = useState(false);
+  const [pickerFiles, setPickerFiles] = useState<BodianKwmFile[]>([]);
+  const [pickerError, setPickerError] = useState('');
+  const [selectedNames, setSelectedNames] = useState<Set<string>>(() => new Set());
+  const [importing, setImporting] = useState(false);
+  const [importDone, setImportDone] = useState(0);
+  const [importTotal, setImportTotal] = useState(0);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
@@ -192,9 +236,37 @@ export function KwmPage() {
     };
   }, [refreshHistory]);
 
+  // Shizuku 状态：进页查一次，从 Shizuku / 设置返回本页时再查一次
+  const refreshShizukuStatus = useCallback(async () => {
+    if (!isShizukuPlatform()) {
+      if (mountedRef.current) setShChecking(false);
+      return;
+    }
+    try {
+      const st = await getShizukuStatus();
+      if (mountedRef.current) setShStatus(st);
+    } finally {
+      if (mountedRef.current) setShChecking(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isShizukuPlatform()) {
+      setShChecking(false);
+      return;
+    }
+    void refreshShizukuStatus();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void refreshShizukuStatus();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [refreshShizukuStatus]);
+
   // ==================== 选择文件 ====================
 
-  const addFiles = useCallback(async (files: File[]) => {
+  /** 把一批 File 加进队列；source='bodian' 表示来自 Shizuku 波点目录 */
+  const addFiles = useCallback(async (files: File[], source?: Job['source']) => {
     if (files.length === 0) return;
     const fresh: Job[] = [];
     const known = new Set(jobsRef.current.map(j => `${j.name}|${j.size}|${j.file.lastModified}`));
@@ -211,6 +283,7 @@ export function KwmPage() {
         size: file.size,
         status: 'pending',
         progress: 0,
+        source,
       };
 
       // 入场先验头部：当场告诉用户「不是 KWM / 已经是普通音频 / 文件太小」，不等到点了转换才报错
@@ -249,7 +322,144 @@ export function KwmPage() {
     await addFiles(files);
   }, [addFiles]);
 
+  // ==================== 从波点目录导入（Shizuku） ====================
+
+  const loadPickerFiles = useCallback(async () => {
+    if (mountedRef.current) {
+      setPickerLoading(true);
+      setPickerError('');
+    }
+    try {
+      const files = await listBodianKwmFiles();
+      if (!mountedRef.current) return;
+      setPickerFiles(files);
+      // 列表刷新后只保留还存在的选中项
+      setSelectedNames(prev => {
+        const names = new Set(files.map(f => f.name));
+        const next = new Set<string>();
+        prev.forEach(n => { if (names.has(n)) next.add(n); });
+        return next;
+      });
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setPickerFiles([]);
+      setSelectedNames(new Set());
+      setPickerError(shizukuErrorMessage(err));
+    } finally {
+      if (mountedRef.current) setPickerLoading(false);
+    }
+  }, []);
+
+  const openPicker = useCallback(async () => {
+    if (mountedRef.current) {
+      setPickerOpen(true);
+      setPickerFiles([]);
+      setSelectedNames(new Set());
+      setPickerError('');
+    }
+    await loadPickerFiles();
+  }, [loadPickerFiles]);
+
+  const handleShizukuClick = useCallback(async () => {
+    if (shChecking || shRequesting) return;
+    // 点之前先查一次：Shizuku 可能刚被启动 / 刚被授权
+    const latest = await getShizukuStatus();
+    if (!mountedRef.current) return;
+    setShStatus(latest);
+    if (!latest.supported || !latest.installed || !latest.running) {
+      showToast(
+        !latest.supported
+          ? '当前系统不支持 Shizuku（需要 Android 7.0+）'
+          : !latest.installed
+            ? '未安装 Shizuku'
+            : 'Shizuku 服务未运行，请先启动 Shizuku',
+      );
+      return;
+    }
+    if (!latest.authorized) {
+      setShRequesting(true);
+      try {
+        const granted = await requestShizukuPermission();
+        if (!mountedRef.current) return;
+        if (!granted) {
+          showToast('未获得 Shizuku 授权');
+          void refreshShizukuStatus();
+          return;
+        }
+        const after = await getShizukuStatus();
+        if (!mountedRef.current) return;
+        setShStatus(after);
+        if (!after.authorized) {
+          showToast('授权尚未生效，请再试一次');
+          return;
+        }
+      } catch (err) {
+        if (mountedRef.current) showToast(shizukuErrorMessage(err));
+        void refreshShizukuStatus();
+        return;
+      } finally {
+        if (mountedRef.current) setShRequesting(false);
+      }
+    }
+    await openPicker();
+  }, [openPicker, refreshShizukuStatus, shChecking, shRequesting, showToast]);
+
+  const toggleSelected = useCallback((name: string, checked: boolean) => {
+    setSelectedNames(prev => {
+      const next = new Set(prev);
+      if (checked) next.add(name);
+      else next.delete(name);
+      return next;
+    });
+  }, []);
+
+  const confirmImport = useCallback(async () => {
+    if (importing) return;
+    const picked = pickerFiles.filter(f => selectedNames.has(f.name));
+    if (picked.length === 0) {
+      showToast('先勾选要导入的 .kwm 文件');
+      return;
+    }
+    setImporting(true);
+    setImportTotal(picked.length);
+    setImportDone(0);
+    const files: File[] = [];
+    let firstError = '';
+    for (let i = 0; i < picked.length; i += 1) {
+      try {
+        const file = await importBodianKwmFile(picked[i]);
+        files.push(file);
+      } catch (err) {
+        if (!firstError) firstError = shizukuErrorMessage(err);
+      }
+      if (mountedRef.current) setImportDone(i + 1);
+    }
+    if (files.length > 0) await addFiles(files, 'bodian');
+    if (!mountedRef.current) return;
+    setImporting(false);
+    setImportDone(0);
+    setImportTotal(0);
+    if (files.length > 0) {
+      setPickerOpen(false);
+      const failed = picked.length - files.length;
+      showToast(failed > 0 ? `已导入 ${files.length} 个，${failed} 个失败：${firstError}` : `已导入 ${files.length} 个，加入转换队列`);
+    } else {
+      showToast(`导入失败：${firstError || '未知错误'}`);
+    }
+  }, [addFiles, importing, pickerFiles, selectedNames, showToast]);
+
   // ==================== 单个任务处理 ====================
+
+  /** 删除波点目录里的源 .kwm（只允许固定目录内的纯文件名，由原生校验） */
+  const tryDeleteSource = useCallback(async (job: Job): Promise<{ deleted: boolean; error?: string }> => {
+    if (job.source !== 'bodian' || job.sourceDeleted) return { deleted: false };
+    try {
+      await deleteBodianSourceFile(job.name);
+      return { deleted: true };
+    } catch (err) {
+      return { deleted: false, error: shizukuErrorMessage(err) };
+    }
+  }, []);
 
   const processJob = useCallback(async (jobId: string, pref: KwmPrefs, singleFile: boolean) => {
     const job = jobsRef.current.find(j => j.id === jobId);
@@ -326,16 +536,28 @@ export function KwmPage() {
       }, outBlob);
       if (historyOk) void refreshHistory();
 
-      // ④ 自动保存
+      // ④ 自动保存（保存成功后才删除波点目录的源 .kwm：结果没落盘前绝不动源文件）
       let savedOk = false;
       let detail = note;
+      let sourceDeleted = job.sourceDeleted === true;
       if (pref.autoSave) {
         patchJob(jobId, { status: 'saving', progress: 100, detail: '正在保存…' });
         const saved = await saveConvertedAudio(outBlob, outName);
         savedOk = saved.ok;
-        detail = saved.ok
-          ? `已保存到 ${saved.where}`
-          : `已转换，但保存失败：${saved.where}`;
+        if (saved.ok) {
+          detail = `已保存到 ${saved.where}`;
+          if (job.source === 'bodian' && pref.deleteSource && !sourceDeleted) {
+            const del = await tryDeleteSource(job);
+            if (del.deleted) {
+              sourceDeleted = true;
+              detail = `${detail} · 已删除源 .kwm`;
+            } else if (del.error) {
+              detail = `${detail} · 源文件删除失败：${del.error}`;
+            }
+          }
+        } else {
+          detail = `已转换，但保存失败：${saved.where}`;
+        }
       }
 
       // ⑤ 单个文件完成 → 自动唤起分享（安卓原生才有系统分享面板）
@@ -356,12 +578,13 @@ export function KwmPage() {
         historyId: historyOk ? historyId : undefined,
         fallbackBlob: historyOk ? undefined : outBlob,
         saved: savedOk,
+        sourceDeleted,
         detail,
       });
     } catch (err) {
       patchJob(jobId, { status: 'error', error: humanizeError(err), detail: undefined });
     }
-  }, [patchJob, refreshHistory]);
+  }, [patchJob, refreshHistory, tryDeleteSource]);
 
   const runQueue = useCallback(async () => {
     if (runningRef.current) return;
@@ -416,15 +639,26 @@ export function KwmPage() {
       }
       const res = await saveConvertedAudio(blob, job.outName);
       if (res.ok) {
-        patchJob(job.id, { saved: true, detail: `已保存到 ${res.where}` });
-        showToast(`已保存到 ${res.where}`);
+        let detail = `已保存到 ${res.where}`;
+        let sourceDeleted = job.sourceDeleted === true;
+        if (job.source === 'bodian' && prefs.deleteSource && !sourceDeleted) {
+          const del = await tryDeleteSource(job);
+          if (del.deleted) {
+            sourceDeleted = true;
+            detail = `${detail} · 已删除源 .kwm`;
+          } else if (del.error) {
+            detail = `${detail} · 源文件删除失败：${del.error}`;
+          }
+        }
+        patchJob(job.id, { saved: true, detail, sourceDeleted });
+        showToast(detail);
       } else {
         showToast(`保存失败：${res.where}`);
       }
     } catch (err) {
       showToast(`保存失败：${err instanceof Error ? err.message : '未知错误'}`);
     }
-  }, [patchJob, resolveBlob, showToast]);
+  }, [patchJob, prefs.deleteSource, resolveBlob, showToast, tryDeleteSource]);
 
   const shareJob = useCallback(async (job: Job) => {
     const blob = await resolveBlob(job);
@@ -483,6 +717,31 @@ export function KwmPage() {
   const pendingCount = jobs.filter(j => j.status === 'pending').length;
   const busyCount = jobs.filter(j => j.status === 'decrypting' || j.status === 'encoding' || j.status === 'saving').length;
   const finishedCount = jobs.filter(j => j.status === 'done' || j.status === 'error').length;
+
+  // Shizuku 入口状态：未安装 / 服务未运行 → 按钮置灰（原文件选择器始终保留兜底）
+  const shUsable = shStatus.supported && shStatus.installed && shStatus.running;
+  const shButtonDisabled = shChecking || shRequesting || !shUsable;
+  let shButtonLabel = '从波点目录导入';
+  let shHint = '';
+  if (shChecking) {
+    shHint = '正在检查 Shizuku 环境…';
+  } else if (!shStatus.supported) {
+    shHint = '当前环境不支持 Shizuku（需要 Android 7.0+）；可继续用上方「点击选择 .kwm 文件」';
+  } else if (!shStatus.installed) {
+    shHint = '未安装 Shizuku，按钮已置灰；可继续用上方「点击选择 .kwm 文件」';
+  } else if (!shStatus.running) {
+    shHint = 'Shizuku 服务未运行，启动 Shizuku 后回到本页即可使用；仍可点上方选择文件';
+  } else if (!shStatus.authorized) {
+    shButtonLabel = '授权 Shizuku 并导入';
+    shHint = '首次使用需要在 Shizuku 弹窗中允许本应用，授权后才能在 Shizuku 里单独开关';
+  } else if (shRequesting) {
+    shButtonLabel = '等待授权…';
+    shHint = '请在 Shizuku 弹窗中允许本应用';
+  } else {
+    shHint = '直接读取波点音乐下载目录里的 .kwm，无需先手动移出';
+  }
+
+  const allPickerSelected = pickerFiles.length > 0 && pickerFiles.every(f => selectedNames.has(f.name));
 
   const statusText = (job: Job): string => {
     switch (job.status) {
@@ -565,6 +824,16 @@ export function KwmPage() {
                 <span>只转单个文件时，完成后直接唤起系统分享</span>
               </label>
             )}
+            {isAndroidNative() && (
+              <label className="kwm-check">
+                <input
+                  type="checkbox"
+                  checked={prefs.deleteSource}
+                  onChange={e => setPrefs(p => ({ ...p, deleteSource: e.target.checked }))}
+                />
+                <span>保存成功后删除波点目录里的源 .kwm（仅「从波点目录导入」有效，删除后不可恢复）</span>
+              </label>
+            )}
           </div>
         </section>
 
@@ -586,6 +855,21 @@ export function KwmPage() {
           <span className="kwm-drop-title">点击选择 .kwm 文件</span>
           <span className="kwm-drop-hint">支持一次多选 · 电脑上也可以直接拖进来</span>
         </button>
+
+        {/* Shizuku 直读波点目录（仅安卓；不可用时置灰，原选择器兜底） */}
+        {isAndroidNative() && (
+          <div className="kwm-shizuku">
+            <button
+              type="button"
+              className="kwm-shizuku-btn"
+              disabled={shButtonDisabled}
+              onClick={() => { void handleShizukuClick(); }}
+            >
+              {shButtonLabel}
+            </button>
+            <span className="kwm-shizuku-hint">{shHint}</span>
+          </div>
+        )}
 
         {/* 队列 */}
         {jobs.length > 0 && (
@@ -715,6 +999,116 @@ export function KwmPage() {
           历史保留最近 20 条、总量不超过 400MB，超出会从最旧的开始自动清理。原始 .kwm 文件不会被改动。
         </p>
       </div>
+
+      {/* 波点目录选择弹层（Shizuku） */}
+      {pickerOpen && (
+        <div className="kwm-modal-mask" role="dialog" aria-modal="true" aria-label="从波点音乐目录导入">
+          <div className="kwm-modal">
+            <div className="kwm-modal-head">
+              <div className="kwm-modal-headtext">
+                <div className="kwm-modal-title">波点音乐下载目录</div>
+                <div className="kwm-modal-path" title={BODIAN_MUSIC_DIR}>{BODIAN_MUSIC_DIR}</div>
+              </div>
+              <button
+                type="button"
+                className="kwm-icon-btn"
+                aria-label="关闭"
+                disabled={importing}
+                onClick={() => setPickerOpen(false)}
+              >
+                <IconClose size={18} />
+              </button>
+            </div>
+
+            <div className="kwm-modal-tools">
+              <span className="kwm-count">
+                {pickerLoading
+                  ? '读取中…'
+                  : pickerFiles.length > 0
+                    ? `共 ${pickerFiles.length} 个 .kwm · 已选 ${selectedNames.size}`
+                    : ''}
+              </span>
+              {pickerFiles.length > 0 && !pickerLoading && (
+                <div className="kwm-card-actions">
+                  <button
+                    type="button"
+                    className="kwm-text-btn"
+                    disabled={importing}
+                    onClick={() => setSelectedNames(allPickerSelected ? new Set() : new Set(pickerFiles.map(f => f.name)))}
+                  >
+                    {allPickerSelected ? '清空' : '全选'}
+                  </button>
+                  <button
+                    type="button"
+                    className="kwm-text-btn"
+                    disabled={importing}
+                    onClick={() => { void loadPickerFiles(); }}
+                  >
+                    刷新
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="kwm-modal-body">
+              {pickerLoading ? (
+                <div className="kwm-empty">正在读取波点音乐目录…</div>
+              ) : pickerError ? (
+                <div className="kwm-modal-error">
+                  <div className="kwm-modal-error-text">{pickerError}</div>
+                  <button type="button" className="kwm-btn ghost" onClick={() => { void loadPickerFiles(); }}>
+                    重试
+                  </button>
+                </div>
+              ) : pickerFiles.length === 0 ? (
+                <div className="kwm-empty">目录里没有 .kwm 文件。先在波点音乐里下载歌曲，再回来点刷新。</div>
+              ) : (
+                <ul className="kwm-pick-list">
+                  {pickerFiles.map(f => (
+                    <li key={f.name}>
+                      <label className="kwm-pick-item">
+                        <input
+                          type="checkbox"
+                          checked={selectedNames.has(f.name)}
+                          disabled={importing}
+                          onChange={e => toggleSelected(f.name, e.target.checked)}
+                        />
+                        <span className="kwm-pick-main">
+                          <span className="kwm-pick-name" title={f.name}>{f.name}</span>
+                          <span className="kwm-pick-meta">
+                            {formatBytes(f.size)} · {timeText(f.mtime * 1000)}
+                          </span>
+                        </span>
+                      </label>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div className="kwm-modal-foot">
+              <button
+                type="button"
+                className="kwm-btn ghost"
+                disabled={importing}
+                onClick={() => setPickerOpen(false)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="kwm-btn primary"
+                disabled={importing || pickerLoading || selectedNames.size === 0}
+                onClick={() => { void confirmImport(); }}
+              >
+                {importing
+                  ? `读取中 ${importDone}/${importTotal}…`
+                  : `导入${selectedNames.size > 0 ? ` ${selectedNames.size} 个` : ''}`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {toast && <div className="kwm-toast" role="status">{toast}</div>}
     </div>

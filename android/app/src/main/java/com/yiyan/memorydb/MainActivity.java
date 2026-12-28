@@ -61,6 +61,11 @@ public class MainActivity extends BridgeActivity {
         // 文件分享（v7.2.0）：KWM 转换器结果唤起系统分享面板。
         registerPlugin(com.yiyan.memorydb.fileshare.FileSharePlugin.class);
 
+        // Shizuku 读取波点目录（v7.6.0）：Shizuku API 要求 API 24+，低版本不注册、前端按钮置灰。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            registerPlugin(com.yiyan.memorydb.shizuku.ShizukuKwmPlugin.class);
+        }
+
         super.onCreate(savedInstanceState);
 
         installWebViewClients();

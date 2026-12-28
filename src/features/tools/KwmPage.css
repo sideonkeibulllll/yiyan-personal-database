@@ -170,6 +170,52 @@
   color: var(--color-text-tertiary);
 }
 
+/* ── Shizuku 直读波点目录（v7.6.0） ── */
+
+.kwm-shizuku {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.kwm-shizuku-btn {
+  width: 100%;
+  padding: 12px var(--space-4);
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-secondary);
+  color: var(--color-text-primary);
+  font-size: var(--text-base);
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    border-color var(--duration-fast) var(--ease-out),
+    background var(--duration-fast) var(--ease-out),
+    opacity var(--duration-fast) var(--ease-out),
+    transform var(--duration-fast) var(--ease-spring);
+}
+
+.kwm-shizuku-btn:hover:not(:disabled) {
+  border-color: var(--color-accent-primary);
+  background: var(--color-accent-subtle);
+}
+
+.kwm-shizuku-btn:active:not(:disabled) {
+  transform: scale(0.995);
+}
+
+.kwm-shizuku-btn:disabled {
+  opacity: 0.45;
+  color: var(--color-text-tertiary);
+  cursor: default;
+}
+
+.kwm-shizuku-hint {
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  color: var(--color-text-tertiary);
+}
+
 /* ── 卡片头 ── */
 
 .kwm-card-head {
@@ -239,6 +285,16 @@
 
 .kwm-btn.ghost:hover {
   background: var(--color-bg-tertiary);
+}
+
+.kwm-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.kwm-text-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 /* ── 队列 / 历史列表 ── */
@@ -410,6 +466,155 @@
   font-size: var(--text-xs);
   line-height: 1.7;
   color: var(--color-text-tertiary);
+}
+
+/* ── 波点目录选择弹层（Shizuku） ── */
+
+.kwm-modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: var(--space-3);
+  background: rgba(0, 0, 0, 0.58);
+  animation: fadeIn var(--duration-fast) var(--ease-out) both;
+}
+
+.kwm-modal {
+  width: 100%;
+  max-width: 560px;
+  max-height: min(78dvh, 660px);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  padding-bottom: calc(var(--space-4) + var(--safe-bottom));
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-secondary);
+  box-shadow: var(--edge-top-strong);
+}
+
+@media (min-width: 640px) {
+  .kwm-modal-mask {
+    align-items: center;
+  }
+}
+
+.kwm-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.kwm-modal-headtext {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.kwm-modal-title {
+  font-size: var(--text-base);
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.kwm-modal-path {
+  font-size: var(--text-2xs);
+  line-height: 1.5;
+  color: var(--color-text-tertiary);
+  word-break: break-all;
+}
+
+.kwm-modal-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 28px;
+}
+
+.kwm-modal-body {
+  flex: 1;
+  min-height: 120px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  border-top: 1px solid var(--color-border-secondary);
+  border-bottom: 1px solid var(--color-border-secondary);
+}
+
+.kwm-modal-error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-4) 0;
+}
+
+.kwm-modal-error-text {
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  color: var(--color-error);
+  word-break: break-word;
+}
+
+.kwm-pick-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.kwm-pick-list li + li {
+  border-top: 1px solid var(--color-border-secondary);
+}
+
+.kwm-pick-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+  cursor: pointer;
+}
+
+.kwm-pick-item input {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  accent-color: var(--color-accent-primary);
+}
+
+.kwm-pick-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.kwm-pick-name {
+  font-size: var(--text-sm);
+  font-weight: 550;
+  color: var(--color-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kwm-pick-meta {
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.kwm-modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
 }
 
 .kwm-toast {

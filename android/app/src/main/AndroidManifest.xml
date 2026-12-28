@@ -2,6 +2,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!--
+      Shizuku API 的 AAR 声明 minSdk 24/23，而本项目 minSdk 22。
+      Shizuku 功能本身在原生侧按 Android 7.0+ 守卫（低版本不注册插件，按钮置灰），
+      所以这里只解除合并检查，不抬高整体 minSdk。
+    -->
+    <uses-sdk tools:overrideLibrary="rikka.shizuku.api,rikka.shizuku.provider,rikka.shizuku.shared,rikka.shizuku.aidl" />
+
     <application
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
@@ -198,6 +205,19 @@
             android:name=".trae.LocalApiService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!--
+          Shizuku（v7.6.0）：Shizuku 服务通过这个 Provider 把 binder 交给本应用，
+          之后才能请求 Shizuku 授权（用户会在 Shizuku 里看到「记忆库」的开关）。
+          写法照官方：authorities = ${applicationId}.shizuku，导出并用系统签名权限保护。
+        -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:multiprocess="false"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
     </application>
 
     <!-- Permissions -->
@@ -221,4 +241,6 @@
     <uses-permission
         android:name="android.permission.PACKAGE_USAGE_STATS"
         tools:ignore="ProtectedPermissions" />
+    <!-- Shizuku（v7.6.0）：向 Shizuku 服务申请授权（用户在 Shizuku 中允许后生效） -->
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
 </manifest>

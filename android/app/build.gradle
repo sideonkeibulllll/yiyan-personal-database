@@ -9,8 +9,8 @@ android {
         applicationId "com.yiyan.memorydb"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 131
-        versionName "7.5.0"
+        versionCode 132
+        versionName "7.6.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -58,6 +58,12 @@ dependencies {
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation project(':capacitor-android')
+    // Shizuku（v7.6.0）：KWM 转换器直接从波点音乐的 Android/data 目录导入 .kwm
+    // 需要用户在 Shizuku 中授权本应用；aidl 提供 IShizukuService / IRemoteProcess
+    implementation "dev.rikka.shizuku:api:13.1.5"
+    implementation "dev.rikka.shizuku:provider:13.1.5"
+    implementation "dev.rikka.shizuku:aidl:13.1.5"
+    implementation "dev.rikka.shizuku:shared:13.1.5"
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
