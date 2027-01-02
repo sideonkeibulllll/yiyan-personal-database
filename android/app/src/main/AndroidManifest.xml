@@ -15,7 +15,8 @@
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/AppTheme">
+        android:theme="@style/AppTheme"
+        android:usesCleartextTraffic="true">
 
         <activity
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"
@@ -203,6 +204,15 @@
         -->
         <service
             android:name=".trae.LocalApiService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!--
+          设备互通服务端（v7.7.0）：同一局域网的其他设备可连接本机同步数据。
+          同样只做进程保活，ServerSocket 在 sync/SyncHttpServerCore 里（绑 0.0.0.0）。
+        -->
+        <service
+            android:name=".sync.SyncServerService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 

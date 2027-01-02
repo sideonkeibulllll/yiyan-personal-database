@@ -8,8 +8,8 @@ const config: CapacitorConfig = {
     androidScheme: 'https',
   },
   plugins: {
-    // 启用原生 HTTP（绕过 WebView 混合内容拦截 + 自签证书问题）
-    // 用于数据互通：手机作为发送方时 fetch http://192.168.x.x
+    // 原生 HTTP（patch WebView fetch）保留给其他需要绕过混合内容的请求；
+    // 设备互通（v7.7.0 起）不走这里：客户端由 SyncServer 插件原生发出，服务端为原生自研 HTTP。
     CapacitorHttp: {
       enabled: true,
     },

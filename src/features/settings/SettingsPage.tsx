@@ -23,22 +23,6 @@ import type {
   BackupManifest,
   RestoreResult,
 } from '@/services/backupTypes';
-import {
-  getTrustedDevices,
-  removeTrustedDevice,
-  discoverDevices,
-  createDeviceByIp,
-  handshakeAndCreateDevice,
-  prepareZipForSend,
-  sendZipToDevice,
-  getLocalIp,
-  startLocalServer,
-  stopLocalServer,
-  setReceiveHandler,
-  pullMissingOriginals,
-  getMissingOriginals,
-} from '@/services/syncService';
-import { restoreFromBase64Zip, saveReceivedZip } from '@/services/backupService';
 // 云端备份模块改为动态 import（v2.1.2）：
 // - 避免进入设置页面就加载 R2Client/cloudBackupService（即使已移除 AWS SDK，仍可减少初始 chunk）
 // - 用户点击"加载云端备份模块"按钮后才加载，最大化启动速度
@@ -49,14 +33,6 @@ import type {
 
 /** 云端备份模块类型（动态 import 后获得） */
 type CloudModule = typeof import('@/services/cloudBackupService');
-import { isHttpServerSupported } from '@/services/capacitorHttpServer';
-import type {
-  DiscoveredDevice,
-  TrustedDevice,
-  TransferProgress,
-  SendRequest,
-  DeviceHandshake,
-} from '@/services/backupTypes';
 import { AiPanel } from './panels/AiPanel';
 import { LocalApiPanel } from './panels/LocalApiPanel';
 import { TodoPanel } from './panels/TodoPanel';
@@ -375,39 +351,6 @@ export function SettingsPage() {
   // 云端配置编辑表单
   // editConfig 已移除（硬编码配置不需要表单）
 
-  // 同步状态
-  const [trustedDevices, setTrustedDevices] = useState<TrustedDevice[]>([]);
-  const [discoveredDevices, setDiscoveredDevices] = useState<DiscoveredDevice[]>([]);
-  const [discovering, setDiscovering] = useState(false);
-  const [manualIp, setManualIp] = useState('');
-  const [manualPort, setManualPort] = useState('8443');
-  const [manualAdding, setManualAdding] = useState(false);
-  const [syncBusy, setSyncBusy] = useState(false);
-  const [transferProgress, setTransferProgress] = useState<TransferProgress | null>(null);
-  const [syncMessage, setSyncMessage] = useState('');
-  const [localIp, setLocalIp] = useState('');
-  const [localIpLoading, setLocalIpLoading] = useState(false);
-  const [localIpCopied, setLocalIpCopied] = useState(false);
-
-  // 接收服务状态（Android 原生可用）
-  const [serverRunning, setServerRunning] = useState(false);
-  const [serverPort, setServerPort] = useState<number | null>(null);
-  const [serverBusy, setServerBusy] = useState(false);
-  const [nativeServerSupported, setNativeServerSupported] = useState(false);
-
-  // 检测原生平台是否支持本地服务器
-  useEffect(() => {
-    isHttpServerSupported().then(setNativeServerSupported);
-  }, []);
-
-  // 接收到数据时的弹窗
-  const [receiveDialog, setReceiveDialog] = useState<{
-    request: SendRequest;
-    fromName: string;
-    filename: string;
-    dataSize: number;
-  } | null>(null);
-
   // ====== 保存处理 ======
   const handleSave = () => {
     // settings store 是响应式的，所有修改已经实时写入 store
@@ -566,135 +509,6 @@ export function SettingsPage() {
     }
   };
 
-  // ===== 同步处理 =====
-
-  const refreshTrustedDevices = () => {
-    setTrustedDevices(getTrustedDevices());
-  };
-
-  const refreshLocalIp = async () => {
-    setLocalIpLoading(true);
-    try {
-      const ip = await getLocalIp();
-      setLocalIp(ip);
-    } catch {
-      setLocalIp('');
-    } finally {
-      setLocalIpLoading(false);
-    }
-  };
-
-  const handleCopyLocalIp = async () => {
-    if (!localIp) return;
-    try {
-      await navigator.clipboard.writeText(localIp);
-      setLocalIpCopied(true);
-      setTimeout(() => setLocalIpCopied(false), 1500);
-    } catch {
-      // ignore
-    }
-  };
-
-  const handleDiscover = async () => {
-    setDiscovering(true);
-    setSyncMessage('正在搜索附近设备...');
-    try {
-      const devices = await discoverDevices(5000);
-      setDiscoveredDevices(devices);
-      if (devices.length === 0) {
-        setSyncMessage('未发现设备，可手动输入 IP 连接');
-      } else {
-        setSyncMessage(`发现 ${devices.length} 个设备`);
-      }
-    } catch (err) {
-      setSyncMessage(`搜索失败: ${err instanceof Error ? err.message : '未知错误'}`);
-    } finally {
-      setDiscovering(false);
-    }
-  };
-
-  const handleManualAdd = async () => {
-    if (!manualIp) return;
-    const port = parseInt(manualPort) || 8443;
-    setManualAdding(true);
-    setSyncMessage(`正在握手 ${manualIp}:${port}...`);
-    try {
-      const result = await handshakeAndCreateDevice(manualIp, port);
-      if (!result) {
-        setSyncMessage(
-          `❌ 无法连接到 ${manualIp}:${port}\n` +
-          `请确认：\n` +
-          `1. 对方已开启"接收服务"\n` +
-          `2. 双方在同一局域网\n` +
-          `3. IP 和端口正确\n` +
-          `4. 防火墙未拦截 ${port} 端口`
-        );
-        return;
-      }
-      const { device, handshake } = result;
-      setDiscoveredDevices(prev => {
-        if (prev.find(d => d.id === device.id)) return prev;
-        return [...prev, device];
-      });
-      setSyncMessage(
-        `✅ 已连接: ${handshake.name} ` +
-        `(${handshake.type === 'phone' ? '手机' : '电脑'}) ` +
-        `· v${handshake.appVersion}`
-      );
-    } catch (err) {
-      setSyncMessage(`握手失败: ${err instanceof Error ? err.message : '未知错误'}`);
-    } finally {
-      setManualAdding(false);
-    }
-  };
-
-  const handleSendToDevice = async (device: DiscoveredDevice, requestImport: boolean) => {
-    setSyncBusy(true);
-    setTransferProgress(null);
-    setSyncMessage(`正在准备数据发送到 ${device.name}（含增量原图）...`);
-    try {
-      const { base64, filename, size } = await prepareZipForSend(device);
-      setSyncMessage(`正在发送 ${filename} 到 ${device.name}...`);
-      const resp = await sendZipToDevice(
-        device, base64, filename, requestImport,
-        (p) => setTransferProgress(p),
-      );
-      if (resp.action === 'import') {
-        setSyncMessage(`${device.name} 已导入数据`);
-      } else if (resp.action === 'save_only') {
-        setSyncMessage(`${device.name} 已保存到副本目录`);
-      } else {
-        setSyncMessage(`${device.name} 拒绝了接收`);
-      }
-
-      if (resp.action !== 'reject') {
-        const pending = getMissingOriginals();
-        if (pending.length > 0) {
-          setSyncMessage(prev => `${prev}\n正在从 ${device.name} 拉取 ${pending.length} 张缺失原图...`);
-          try {
-            const { pulled, remaining } = await pullMissingOriginals(device);
-            setSyncMessage(prev =>
-              `${prev}\n原图拉取完成：成功 ${pulled} 张` +
-              (remaining > 0 ? `，队列剩余 ${remaining} 张（等下次连接其他设备）` : '，队列已清空')
-            );
-          } catch (err) {
-            setSyncMessage(prev => `${prev}\n原图拉取失败: ${err instanceof Error ? err.message : '未知错误'}`);
-          }
-        }
-      }
-    } catch (err) {
-      setSyncMessage(`发送失败: ${err instanceof Error ? err.message : '未知错误'}`);
-    } finally {
-      setSyncBusy(false);
-    }
-  };
-
-  const handleRemoveTrusted = (deviceId: string) => {
-    if (!confirm('确定移除该信任设备?')) return;
-    removeTrustedDevice(deviceId);
-    refreshTrustedDevices();
-  };
-
   // ===== 云端备份 =====
 
   // v2.2.0: 加载云端备份模块（动态 import）
@@ -807,111 +621,11 @@ export function SettingsPage() {
     }
   };
 
-  // ====== 接收服务 ======
-
-  const handleStartServer = async () => {
-    setServerBusy(true);
-    setSyncMessage('正在启动接收服务...');
-    try {
-      const actualPort = await startLocalServer(8443);
-      setServerPort(actualPort);
-      setServerRunning(true);
-      setSyncMessage(`✅ 接收服务已启动 (端口 ${actualPort})\n对方可发送数据到 ${localIp || '本机IP'}:${actualPort}`);
-    } catch (err) {
-      setSyncMessage(`启动失败: ${err instanceof Error ? err.message : '未知错误'}`);
-    } finally {
-      setServerBusy(false);
-    }
-  };
-
-  const handleStopServer = async () => {
-    setServerBusy(true);
-    setSyncMessage('正在停止接收服务...');
-    try {
-      await stopLocalServer();
-      setServerRunning(false);
-      setServerPort(null);
-      setSyncMessage('接收服务已停止');
-    } catch (err) {
-      setSyncMessage(`停止失败: ${err instanceof Error ? err.message : '未知错误'}`);
-    } finally {
-      setServerBusy(false);
-    }
-  };
-
-  useEffect(() => {
-    setReceiveHandler(async (request: SendRequest, data: string) => {
-      const fromName = request.from?.name || '未知设备';
-      const fromType = request.from?.type === 'phone' ? '手机' : '电脑';
-      const dataSizeKB = Math.round((data.length * 0.75) / 1024);
-
-      return await new Promise<'import' | 'save_only' | 'reject'>((resolve) => {
-        setReceiveDialog({
-          request,
-          fromName: `${fromName} (${fromType})`,
-          filename: request.filename,
-          dataSize: dataSizeKB,
-        });
-
-        (window as any).__pendingReceiveResolve = (action: 'import' | 'save_only' | 'reject') => {
-          (window as any).__pendingReceiveResolve = null;
-          setReceiveDialog(null);
-          resolve(action);
-        };
-      });
-    });
-
-    return () => {
-      setReceiveHandler(null);
-      if ((window as any).__pendingReceiveResolve) {
-        (window as any).__pendingReceiveResolve('reject');
-      }
-    };
-  }, []);
-
-  const handleReceiveAction = async (action: 'import' | 'save_only' | 'reject') => {
-    const resolve = (window as any).__pendingReceiveResolve;
-    if (!resolve) return;
-
-    if (action === 'reject') {
-      resolve('reject');
-      return;
-    }
-
-    if (receiveDialog?.request) {
-      try {
-        const path = await saveReceivedZip(
-          (receiveDialog.request as any).data,
-          receiveDialog.filename,
-        );
-        setSyncMessage(`已保存到: ${path}`);
-
-        if (action === 'import') {
-          setSyncMessage('正在导入数据...');
-          const result = await restoreFromBase64Zip(
-            (receiveDialog.request as any).data,
-          );
-          setSyncMessage(
-            `✅ 导入完成: 条目 +${result.entriesImported}/${result.entriesSkipped} 跳过, ` +
-            `待办 +${result.todosImported}/${result.todosSkipped} 跳过`
-          );
-        }
-      } catch (err) {
-        setSyncMessage(`处理失败: ${err instanceof Error ? err.message : '未知错误'}`);
-      }
-    }
-    resolve(action);
-  };
-
   // ====== 面板初始化副作用 ======
   useEffect(() => {
     if (activeTab === 'backup') refreshBackups();
     // v2.1.2: 云端备份模块需用户点击按钮加载后才刷新
     if (activeTab === 'cloud' && cloudModule) refreshCloudState();
-    if (activeTab === 'sync') {
-      refreshTrustedDevices();
-      refreshLocalIp();
-    }
   }, [activeTab, cloudModule]);
 
   // ====== 渲染右侧面板 ======
@@ -1020,38 +734,7 @@ export function SettingsPage() {
         );
 
       case 'sync':
-        return (
-          <SyncPanel
-            nativeServerSupported={nativeServerSupported}
-            serverRunning={serverRunning}
-            serverPort={serverPort}
-            serverBusy={serverBusy}
-            localIp={localIp}
-            localIpLoading={localIpLoading}
-            localIpCopied={localIpCopied}
-            manualIp={manualIp}
-            manualPort={manualPort}
-            manualAdding={manualAdding}
-            discovering={discovering}
-            syncBusy={syncBusy}
-            discoveredDevices={discoveredDevices}
-            trustedDevices={trustedDevices}
-            transferProgress={transferProgress}
-            syncMessage={syncMessage}
-            receiveDialog={receiveDialog}
-            onStartServer={handleStartServer}
-            onStopServer={handleStopServer}
-            onDiscover={handleDiscover}
-            onCopyLocalIp={handleCopyLocalIp}
-            onRefreshLocalIp={refreshLocalIp}
-            onManualIpChange={setManualIp}
-            onManualPortChange={setManualPort}
-            onManualAdd={handleManualAdd}
-            onSendToDevice={handleSendToDevice}
-            onRemoveTrusted={handleRemoveTrusted}
-            onReceiveAction={handleReceiveAction}
-          />
-        );
+        return <SyncPanel markDirty={markDirty} />;
 
       case 'prompts':
         return <PromptsPanel markDirty={markDirty} />;

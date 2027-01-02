@@ -58,6 +58,10 @@ public class MainActivity extends BridgeActivity {
         // 传输层在 trae/LocalHttpServerCore.kt，业务在 src/services/localApiServer.ts。
         registerPlugin(LocalHttpServerPlugin.class);
 
+        // 设备互通（v7.7.0）：局域网「服务端-客户端」同步。
+        // 传输层在 sync/SyncHttpServerCore.kt（绑 0.0.0.0），业务在 src/services/syncProtocol.ts。
+        registerPlugin(com.yiyan.memorydb.sync.SyncHttpServerPlugin.class);
+
         // 文件分享（v7.2.0）：KWM 转换器结果唤起系统分享面板。
         registerPlugin(com.yiyan.memorydb.fileshare.FileSharePlugin.class);
 

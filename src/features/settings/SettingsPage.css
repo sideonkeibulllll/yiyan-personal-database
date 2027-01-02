@@ -2136,3 +2136,77 @@ select.form-input option {
     justify-content: flex-start;
   }
 }
+
+/* 设备互通（v7.7.0）：客户端列表选中态 + 同步内容勾选 */
+.sync-device-item.is-active {
+  border-color: var(--color-accent-primary, var(--color-accent));
+  background: var(--color-accent-subtle, rgba(247, 103, 7, 0.08));
+}
+
+.sync-parts-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: var(--space-2) 0;
+}
+
+.sync-part-item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-bg-secondary, rgba(255, 255, 255, 0.03));
+  cursor: pointer;
+  transition: border-color var(--duration-fast) var(--ease-out);
+}
+
+.sync-part-item.is-checked {
+  border-color: rgba(var(--accent-rgb), 0.45);
+}
+
+.sync-part-item input[type='checkbox'] {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.sync-part-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sync-part-label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  font-size: var(--text-sm);
+  color: var(--color-text-primary);
+  font-weight: 500;
+}
+
+.sync-part-count {
+  font-size: var(--text-xs, 11px);
+  font-weight: 400;
+  color: var(--color-accent-primary, var(--color-accent));
+}
+
+.sync-part-desc {
+  font-size: var(--text-xs, 11px);
+  color: var(--color-text-tertiary);
+  line-height: 1.5;
+}
+
+.sync-transfer-actions {
+  flex-wrap: wrap;
+  margin-top: var(--space-2);
+}
+
+.sync-message {
+  word-break: break-word;
+  white-space: pre-wrap;
+  line-height: 1.6;
+}

@@ -403,6 +403,8 @@ export interface Settings {
   cloud?: CloudConfig;
   /** 在线状态（v6.1.0：对外展示「我在干什么」） */
   presence: PresenceSettings;
+  /** 设备互通（v7.7.0：服务端 / 客户端，局域网同步） */
+  sync: SyncConfig;
 }
 
 /**
@@ -647,6 +649,65 @@ export function generateLocalApiKey(): string {
   }
   const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
   return `sk_yiyan_${hex}`;
+}
+
+/* ============ 设备互通（v7.7.0，服务器-客户端模型） ============ */
+
+/** 设备互通服务端的一条访问密钥（客户端请求时必须带上，否则 401） */
+export interface SyncKeyEntry {
+  /** 内部唯一 id（`ks_` 开头），只用于列表操作，不参与鉴权 */
+  id: string;
+  /** 备注用途，如「我的平板」；空则界面显示「未命名密钥」 */
+  name: string;
+  /** 密钥明文本体（`sk_sync_…`）；⚠️ 不写进备份，见 syncKeys 的脱敏 */
+  key: string;
+  /** 停用后立即 401，但配置保留 */
+  enabled: boolean;
+  createdAt: number;
+  /** 最后一次通过鉴权的时间（服务端回写，30 秒节流） */
+  lastUsedAt?: number;
+}
+
+/** 客户端保存的一台对端设备（服务端地址 + 密钥） */
+export interface SyncServerEntry {
+  id: string;
+  /** 备注名（握手时默认取对方设备名） */
+  name: string;
+  /** 对方局域网地址（IP 或主机名） */
+  host: string;
+  /** 对方监听端口 */
+  port: number;
+  /** 对方服务端的一把访问密钥（⚠️ 不进备份） */
+  key: string;
+  addedAt: number;
+  /** 最近一次成功握手的时间 */
+  lastSeenAt?: number;
+}
+
+export interface SyncConfig {
+  /** 是否随应用启动本机服务端（允许其他设备连接） */
+  enabled: boolean;
+  /** 服务端监听端口；被占用时系统另分配，实际端口以运行状态为准 */
+  port: number;
+  /** 服务端访问密钥列表（任意一把 enabled 即可通过鉴权） */
+  keys?: SyncKeyEntry[];
+  /** 客户端保存的对端设备列表 */
+  servers?: SyncServerEntry[];
+}
+
+/** 设备互通默认端口（挨着本地 AI 端点的 4127，但互不共用） */
+export const SYNC_DEFAULT_PORT = 4128;
+
+/** 生成一把设备互通访问密钥（`sk_sync_` + 48 位 hex） */
+export function generateSyncKey(): string {
+  const bytes = new Uint8Array(24);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+  return `sk_sync_${hex}`;
 }
 
 /** 联网搜索可用的引擎 ID（v3.6.7 只留两家，都用 Key 换质量）。 */
@@ -1250,6 +1311,11 @@ export const DEFAULT_SETTINGS: Settings = {
     watchOthers: false,
     deviceName: '记忆库',
     secret: '',
+  },
+  // 设备互通（v7.7.0）：默认关闭，端口 4128（挨着本地 AI 端点但独立）
+  sync: {
+    enabled: false,
+    port: SYNC_DEFAULT_PORT,
   },
 };
 

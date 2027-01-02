@@ -22,7 +22,7 @@ import { TagSelector } from '@/components/TagSelector';
 import { EntryFilterPanel } from '@/components/EntryFilterPanel/EntryFilterPanel';
 import { ImageViewer } from '@/components/ImageViewer';
 import { readThumbAsSrc, readImageAsSrc } from '@/services/attachmentService';
-import { hasLocalOriginal, addMissingOriginal } from '@/services/syncService';
+import { hasLocalOriginal, addMissingOriginal } from '@/services/missingOriginals';
 import type { Entry } from '@/types';
 import './RandomPage.css';
 

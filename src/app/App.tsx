@@ -15,6 +15,8 @@ import { cleanupChatUploads } from '@/services/chatUploads';
 import { initStatusReporter } from '@/services/statusReporter';
 import { hasNativeLocalApi, startLocalApiServer } from '@/services/localServerNative';
 import { ensureLocalApiKey } from '@/utils/localApiKeys';
+import { hasNativeSyncServer, startSyncServer } from '@/services/syncServerNative';
+import { ensureSyncKey } from '@/utils/syncKeys';
 
 /** Triangle alert icon */
 const TriangleAlertSvg = () => (
@@ -47,6 +49,27 @@ async function autoStartLocalApi(): Promise<void> {
     await startLocalApiServer(config.port);
   } catch (e) {
     console.warn('[localApi] 随应用启动失败:', e);
+  }
+}
+
+/**
+ * 设置里开了「设备互通服务端」就随应用拉起来（v7.7.0）。
+ * 与 localApi 同一套约定：开关关着就什么都不做；失败只打日志，状态由设置页展示。
+ */
+async function autoStartSyncServer(): Promise<void> {
+  if (!hasNativeSyncServer()) return;
+  const store = useSettingsStore.getState();
+  const config = store.settings.sync;
+  if (!config?.enabled) return;
+  // 一条密钥都没有就补一把（全部停用 = 主动自锁，不自动补）
+  const ensured = ensureSyncKey(config);
+  if (ensured.added !== null) {
+    store.updateSyncConfig({ keys: ensured.config.keys });
+  }
+  try {
+    await startSyncServer(config.port);
+  } catch (e) {
+    console.warn('[sync] 设备互通服务端随应用启动失败:', e);
   }
 }
 
@@ -326,6 +349,8 @@ export function App() {
 
         // v7.0.3：设置里开了「本地 AI 端点」就顺手拉起来（失败只打日志，不挡界面）
         void autoStartLocalApi();
+        // v7.7.0：设备互通服务端同理
+        void autoStartSyncServer();
 
         // 重量数据与维护任务全部移出关键路径
         // v2.4.3：entries 走「渐进式加载」——先拿最近 50 条让页面立刻有内容，

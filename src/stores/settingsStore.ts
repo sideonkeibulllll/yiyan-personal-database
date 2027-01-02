@@ -18,6 +18,7 @@ import { DEFAULT_SETTINGS, migrateAIConfig, sanitizeSoulFacts } from '@/types';
 import { getDatabase } from '@/services/database';
 import { sanitizeEntryFilter } from '@/utils/entryFilterState';
 import { sanitizeLocalApiConfig } from '@/utils/localApiKeys';
+import { sanitizeSyncConfig } from '@/utils/syncKeys';
 import { setTransferConfig } from '@/config/cloudflare';
 import { applyTheme, DEFAULT_THEME_ID, normalizeStrength, THEME_PRESETS } from '@/services/themeService';
 
@@ -53,6 +54,8 @@ interface SettingsStore {
   updateCloudConfig: (config: Partial<CloudConfig>) => void;
   /** 在线状态（v6.1.0：往自建状态页推「我在干什么」） */
   updatePresenceConfig: (config: Partial<PresenceSettings>) => void;
+  /** 设备互通（v7.7.0：服务端 / 客户端） */
+  updateSyncConfig: (config: Partial<Settings['sync']>) => void;
   resetSettings: () => void;
 }
 
@@ -214,6 +217,8 @@ function normalizeSettings(raw: Partial<Settings>): Settings {
     theme: sanitizeTheme(raw.theme),
     // 在线状态：老配置没有 presence → 默认全关（升级后不会偷偷开始上报）
     presence: sanitizePresence(raw.presence),
+    // 设备互通：老配置没有 sync → 默认关闭、端口 4128
+    sync: sanitizeSyncConfig(raw.sync),
   };
   merged.ai = migrateAIConfig(merged.ai);
   // v3.4.0: Soul 事实库清洗（只过滤无效项；绝不因缺省清空——坏数据逐项剔除）
@@ -406,6 +411,17 @@ export const useSettingsStore = create<SettingsStore>((set, get) => ({
       ...get().settings,
       // 走 sanitize：防止 UI 传入超长设备名 / 空白密钥 / 非法地址
       presence: sanitizePresence({ ...get().settings.presence, ...config }),
+    };
+    saveToLocalStorage(settings);
+    saveToDatabase(settings);
+    set({ settings });
+  },
+
+  updateSyncConfig: (config) => {
+    const settings = {
+      ...get().settings,
+      // 走 sanitize：密钥 / 地址 / 端口都按同一口径清洗，坏值不会流进配置
+      sync: sanitizeSyncConfig({ ...get().settings.sync, ...config }),
     };
     saveToLocalStorage(settings);
     saveToDatabase(settings);

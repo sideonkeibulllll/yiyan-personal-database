@@ -22,6 +22,7 @@ import { getTodoDatabase } from './todoDatabase';
 import { loadChatSessions } from './chatSessionService';
 import { invalidateAllWorksCache } from './workLibrary';
 import { redactLocalApiKeysForBackup, restoreLocalApiKeys } from '@/utils/localApiKeys';
+import { redactSyncKeysForBackup, restoreSyncKeys } from '@/utils/syncKeys';
 import { contentHash } from '@/features/datamanager/types';
 import {
   LOCAL_DATA_KEYS,
@@ -32,12 +33,14 @@ import {
   blobToBase64,
   listDirRecursive,
   listMemoImages,
+  readAllMemoImages,
   sha256Hex,
   sha256OfBase64,
   utf8ToBase64,
   writeAllMemoImages,
 } from './backupAssets';
 import type { BlobArea } from './backupAssets';
+import type { SyncPartId } from './syncParts';
 import type { Entry, Tag, Group, Link, Settings, Attachment, Todo, TodoTag, TodoTemplate, TodoTemplateItem } from '@/types';
 import type {
   BackupManifest,
@@ -673,7 +676,9 @@ export async function createBackup(type: BackupType = 'manual'): Promise<BackupM
    * 只抹 key 值，保留「有哪些客户端、开没开、叫什么」，恢复时由 restoreLocalApiKeys
    * 把本机的真密钥塞回去。
    */
-  const settingsChunk = settings ? await writeDataChunk(redactLocalApiKeysForBackup(settings)) : null;
+  const settingsChunk = settings
+    ? await writeDataChunk(redactSyncKeysForBackup(redactLocalApiKeysForBackup(settings)))
+    : null;
   const todoChunks: string[] = [];
   for (const todo of allTodos) {
     const { tags: _dropTags, attachments: _dropAtts, ...rest } = todo;
@@ -1097,6 +1102,7 @@ async function restoreFromIndexed(filename: string): Promise<RestoreResult> {
       // v7.1.0：备份里的密钥是脱敏的，本机现有的密钥必须保留（否则恢复完客户端全 401）
       const current = await db.getSettings().catch(() => null);
       restoreLocalApiKeys(settings as Settings, current?.ai?.localApi?.keys);
+      restoreSyncKeys(settings as Settings, current?.sync);
       await db.saveSettings(settings as Settings);
     } catch (err) {
       result.errors.push(`设置导入失败: ${String(err)}`);
@@ -1343,7 +1349,11 @@ export async function buildBackupZip(
   zip.file('tags.json', JSON.stringify(tags, null, 2));
   zip.file('groups.json', JSON.stringify(groups, null, 2));
   zip.file('links.json', JSON.stringify(links, null, 2));
-  zip.file('settings.json', JSON.stringify(settings, null, 2));
+  // 导出 zip 同样不带密钥明文（本地端点 / 设备互通的 key 都抹掉）
+  zip.file(
+    'settings.json',
+    JSON.stringify(settings ? redactSyncKeysForBackup(redactLocalApiKeysForBackup(settings)) : settings, null, 2)
+  );
   zip.file('todos.json', JSON.stringify(allTodos, null, 2));
   zip.file('todoTags.json', JSON.stringify(allTodoTags, null, 2));
   zip.file('templates.json', JSON.stringify(templatesWithItems, null, 2));
@@ -1418,6 +1428,211 @@ export async function buildBackupZip(
   }
 
   return { zip, manifest, filename: `${formatTimestamp(ts)}.zip` };
+}
+
+/**
+ * 设备互通 · 按勾选内容打包 zip（v7.7.0）
+ *
+ * 与 {@link buildBackupZip} 的区别：
+ *  - 只打勾选的那几类内容（见 syncParts.ts 的 SyncPartId），其他一律不塞
+ *  - **不带 settings.json**：同步不该把本机设置（含模型 / 密钥配置）推给对方
+ *  - 附件原图全量按需带（选了 attachments 才带）
+ *  - 额外支持 works（作品文件）与 localData（备忘录等）+ 备忘录图片
+ *
+ * 返回 base64 方便宿主直接写缓存文件交给原生发送。
+ */
+export async function buildSyncZipParts(parts: SyncPartId[]): Promise<{
+  base64: string;
+  filename: string;
+  bytes: number;
+  manifest: BackupManifest;
+}> {
+  const selected = new Set<SyncPartId>(parts);
+  if (selected.size === 0) throw new Error('未选择任何同步内容');
+
+  const ts = Date.now();
+  const {
+    entries, tags, groups, links,
+    allTodos, allTodoTags, templatesWithItems,
+    allAttachments, chatSessions,
+  } = await collectBackupData();
+
+  const manifest: BackupManifest = {
+    version: '1.0',
+    timestamp: ts,
+    type: 'manual',
+    deviceId: getDeviceId(),
+    deviceName: getDeviceName(),
+    appVersion: APP_VERSION,
+    entryCount: selected.has('entries') ? entries.length : 0,
+    todoCount: selected.has('todos') ? allTodos.length : 0,
+    tagCount: selected.has('entries') ? tags.length : 0,
+    groupCount: selected.has('entries') ? groups.length : 0,
+    chatSessionCount: selected.has('chat') ? chatSessions.length : 0,
+    workCount: 0,
+  };
+
+  const zip = new JSZip();
+  const writeManifest = (extra?: Partial<BackupManifest>) => {
+    zip.file('manifest.json', JSON.stringify({ ...manifest, ...extra, syncParts: Array.from(selected) }, null, 2));
+  };
+
+  // === 条目与标签 ===
+  if (selected.has('entries')) {
+    zip.file('entries.json', JSON.stringify(
+      entries.map(e => { const { attachments, ...rest } = e; return rest; }),
+      null,
+      2
+    ));
+    zip.file('tags.json', JSON.stringify(tags, null, 2));
+    zip.file('groups.json', JSON.stringify(groups, null, 2));
+    zip.file('links.json', JSON.stringify(links, null, 2));
+  }
+
+  // === 待办 ===
+  if (selected.has('todos')) {
+    zip.file('todos.json', JSON.stringify(allTodos, null, 2));
+    zip.file('todoTags.json', JSON.stringify(allTodoTags, null, 2));
+    zip.file('templates.json', JSON.stringify(templatesWithItems, null, 2));
+  }
+
+  // === 聊天记录（含聊天图片文件）===
+  if (selected.has('chat')) {
+    zip.file('chatSessions.json', JSON.stringify(chatSessions, null, 2));
+    const chatImagePaths = new Set<string>();
+    for (const cs of chatSessions) {
+      for (const m of (cs.messages || [])) {
+        const imgs = (m as { images?: { path?: string; thumbPath?: string }[] }).images;
+        if (!Array.isArray(imgs)) continue;
+        for (const img of imgs) {
+          if (img?.path) chatImagePaths.add(img.path);
+          if (img?.thumbPath) chatImagePaths.add(img.thumbPath);
+        }
+      }
+    }
+    if (chatImagePaths.size > 0) {
+      const chatImgResults = await runBatch(Array.from(chatImagePaths), 4, async path => {
+        try {
+          const res = await Filesystem.readFile({ path, directory: Directory.Data });
+          return { path, data: res.data as string };
+        } catch {
+          return null;
+        }
+      });
+      let restored = 0;
+      for (const item of chatImgResults) {
+        if (!item) continue;
+        // 路径安全：只接受 chat-images/ 下的文件，防止畸形数据写到别处
+        if (!item.path.startsWith('chat-images/') || item.path.includes('..')) continue;
+        zip.file(item.path, item.data, { base64: true });
+        restored++;
+      }
+      manifest.chatImageCount = restored;
+    }
+  }
+
+  // === 图片附件（元数据 + 缩略图 + 原图）===
+  if (selected.has('attachments')) {
+    zip.file('attachments.json', JSON.stringify(allAttachments, null, 2));
+    const thumbResults = await runBatch(allAttachments, 4, async att => {
+      try {
+        const thumbRes = await Filesystem.readFile({ path: att.thumbPath, directory: Directory.Data });
+        return { att, data: thumbRes.data as string };
+      } catch {
+        return null;
+      }
+    });
+    for (const item of thumbResults) {
+      if (item) zip.file(`attachments/${item.att.id}_thumb.jpg`, item.data, { base64: true });
+    }
+    // 原图：全量带给对方（对方已有的会按 id 跳过；缺原图的会补齐）
+    const origResults = await runBatch(allAttachments, 4, async att => {
+      if (!att.filePath) return null;
+      try {
+        const origRes = await Filesystem.readFile({ path: att.filePath, directory: Directory.Data });
+        return { att, data: origRes.data as string };
+      } catch {
+        return null;
+      }
+    });
+    let origCount = 0;
+    for (const item of origResults) {
+      if (!item) continue;
+      zip.file(`attachments/${item.att.id}_orig.jpg`, item.data, { base64: true });
+      origCount++;
+    }
+    manifest.fileCount = origCount;
+  }
+
+  // === 文件与作品（works/**，与本地备份同样的 5MB 单文件上限）===
+  if (selected.has('works')) {
+    const workFiles = await listDirRecursive('works');
+    const workNames = new Set<string>();
+    for (const wf of workFiles) {
+      const top = wf.rel.split('/')[0];
+      if (top) workNames.add(top);
+    }
+    manifest.workCount = workNames.size;
+
+    const results = await runBatch(workFiles, 4, async wf => {
+      if (wf.size > WORK_MEDIA_MAX_BYTES) return { rel: wf.rel, skipped: true as const };
+      try {
+        const res = await Filesystem.readFile({ path: `works/${wf.rel}`, directory: Directory.Data });
+        const data = res.data as string;
+        return { rel: wf.rel, data, bytes: base64ByteLength(data), skipped: false as const };
+      } catch {
+        return null;
+      }
+    });
+    let skipped = 0;
+    for (const item of results) {
+      if (!item) continue;
+      if (item.skipped || item.bytes > WORK_MEDIA_MAX_BYTES) {
+        skipped++;
+        continue;
+      }
+      // 防止畸形相对路径越界写到 Data 其他目录
+      if (item.rel.includes('..')) continue;
+      zip.file(`works/${item.rel}`, item.data, { base64: true });
+    }
+    if (skipped > 0) manifest.skippedFileCount = skipped;
+  }
+
+  // === 备忘录等本地数据（localStorage 业务键 + 备忘录图片）===
+  if (selected.has('localData')) {
+    const snapshot: Record<string, string> = {};
+    for (const k of LOCAL_DATA_KEYS) {
+      try {
+        const v = localStorage.getItem(k);
+        if (v !== null) snapshot[k] = v;
+      } catch {
+        /* 读不到就跳过 */
+      }
+    }
+    if (Object.keys(snapshot).length > 0) {
+      zip.file('localData.json', JSON.stringify(snapshot, null, 2));
+    }
+    const memoRows = await readAllMemoImages();
+    let memoCount = 0;
+    for (const row of memoRows) {
+      // id 直接当 zip 内文件名用，限制字符集防止路径穿越
+      if (!/^[A-Za-z0-9_-]+$/.test(row.id)) continue;
+      zip.file(`memo-images/${row.id}`, row.base64, { base64: true });
+      memoCount++;
+    }
+    manifest.memoImageCount = memoCount;
+    manifest.localDataKeys = Object.keys(snapshot).length;
+  }
+
+  writeManifest();
+
+  const base64 = await zip.generateAsync({ type: 'base64', compression: 'DEFLATE' });
+  return {
+    base64,
+    filename: `sync_${formatTimestamp(ts)}.zip`,
+    bytes: base64ByteLength(base64),
+    manifest,
+  };
 }
 
 /**
@@ -1616,6 +1831,7 @@ async function restoreFromZip(zip: JSZip, overwrite: boolean): Promise<RestoreRe
     // v7.1.0：备份里的密钥是脱敏的（key 为空），保留本机现有的密钥值
     const current = await db.getSettings().catch(() => null);
     restoreLocalApiKeys(settings, current?.ai?.localApi?.keys);
+    restoreSyncKeys(settings, current?.sync);
     await db.saveSettings(settings);
   }
 
@@ -1714,6 +1930,11 @@ async function restoreFromZip(zip: JSZip, overwrite: boolean): Promise<RestoreRe
     const existingAttMap = new Map(existingAtts.map(a => [a.id, a] as const));
 
     for (const att of attachmentsJson) {
+      // 跨设备来的 id 会拼进文件路径，挡掉带路径分隔符的畸形 / 恶意值
+      if (typeof att?.id !== 'string' || att.id.length === 0 || att.id.includes('/') || att.id.includes('..')) {
+        result.errors.push('附件 id 非法，已跳过');
+        continue;
+      }
       // 尝试从 zip 读取原图（本地备份 zip 不含原图，同步 zip 才有）
       const origFile = zip.file(`attachments/${att.id}_orig.jpg`);
 
@@ -1788,7 +2009,7 @@ async function restoreFromZip(zip: JSZip, overwrite: boolean): Promise<RestoreRe
         const localAtt = existingAttMap.get(att.id);
         if (!localAtt) continue;
 
-        // 检查本地是否已有原图（内联检查，避免依赖 syncService 造成循环引用）
+        // 检查本地是否已有原图（内联检查，避免反向依赖调用方）
         let hasOrig = true;
         try {
           await Filesystem.readFile({
@@ -1848,7 +2069,7 @@ async function restoreFromZip(zip: JSZip, overwrite: boolean): Promise<RestoreRe
    * 不需要 id 映射；已存在的同名文件覆盖也无害（内容一致）。
    */
   const chatImageKeys = Object.keys(zip.files).filter(
-    p => p.startsWith('chat-images/') && !zip.files[p].dir
+    p => p.startsWith('chat-images/') && !zip.files[p].dir && !p.includes('..')
   );
   for (const relPath of chatImageKeys) {
     try {
@@ -1865,12 +2086,82 @@ async function restoreFromZip(zip: JSZip, overwrite: boolean): Promise<RestoreRe
     }
   }
 
+  /* === 恢复作品文件（v7.7.0 同步 zip 扩展）===
+   * zip 内路径即 Data 相对路径（works/<作品名>/...），按原路径写回；
+   * 单个文件缺失/写失败只记错误，不阻断其它内容。
+   */
+  const workKeys = Object.keys(zip.files).filter(
+    p => p.startsWith('works/') && !zip.files[p].dir && !p.includes('..') && !p.startsWith('/')
+  );
+  if (workKeys.length > 0) {
+    let restoredWorks = 0;
+    for (const relPath of workKeys) {
+      try {
+        const data = await zip.files[relPath].async('base64');
+        await Filesystem.writeFile({
+          path: relPath,
+          data,
+          directory: Directory.Data,
+          recursive: true,
+        });
+        restoredWorks++;
+      } catch (err) {
+        result.errors.push(`作品文件写入失败 ${relPath}: ${String(err)}`);
+      }
+    }
+    result.filesRestored = (result.filesRestored ?? 0) + restoredWorks;
+  }
+
+  /* === 恢复本地数据（v7.7.0 同步 zip 扩展）：备忘录 / 转盘 / 怕了么 / AI 记忆 === */
+  const localData = await readJson<Record<string, string>>('localData.json');
+  if (localData && typeof localData === 'object') {
+    let n = 0;
+    for (const [k, v] of Object.entries(localData)) {
+      if (typeof v !== 'string') continue;
+      // 只接受本地业务键，防止手改 zip 往 localStorage 塞任意键
+      if (!(LOCAL_DATA_KEYS as readonly string[]).includes(k)) continue;
+      try {
+        localStorage.setItem(k, v);
+        n++;
+      } catch {
+        result.errors.push(`本地数据写入失败: ${k}`);
+      }
+    }
+    result.localDataRestored = n;
+  }
+
+  /* === 恢复备忘录图片（v7.7.0 同步 zip 扩展）：zip 内 memo-images/<id> === */
+  const memoImageKeys = Object.keys(zip.files).filter(
+    p => p.startsWith('memo-images/') && !zip.files[p].dir
+  );
+  if (memoImageKeys.length > 0) {
+    const rows: { id: string; base64: string }[] = [];
+    for (const relPath of memoImageKeys) {
+      const id = relPath.slice('memo-images/'.length);
+      if (!id || id.includes('/')) continue;
+      try {
+        rows.push({ id, base64: await zip.files[relPath].async('base64') });
+      } catch {
+        /* 单张读不出就跳过 */
+      }
+    }
+    if (rows.length > 0) {
+      result.memoImagesRestored = await writeAllMemoImages(rows);
+    }
+  }
+
+  // 恢复后失效作品 / 文件缓存，避免界面显示恢复前的幽灵快照
+  for (const k of POST_RESTORE_CACHE_KEYS) {
+    try {
+      localStorage.removeItem(k);
+    } catch {
+      /* 忽略 */
+    }
+  }
+  if (workKeys.length > 0) invalidateAllWorksCache();
+
   return result;
 }
-
-/** ============================================================
- *  Zip 文件读取工具
- *  ============================================================ */
 
 /**
  * 读取 zip 文件并解析 manifest（用于选择文件时预览）
