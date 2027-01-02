@@ -1,17 +1,26 @@
 package com.yiyan.memorydb.trae
 
+import android.util.Base64
 import android.util.Log
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.SecureRandom
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.zip.CRC32
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 /**
  * TRAE 流式通道 · JS 桥（v7.0.3）
@@ -53,6 +62,8 @@ class TraeStreamPlugin : Plugin() {
         const val FLUSH_CHARS = 512
         /** 最长多久推一次（慢速输出时保证有节奏） */
         const val FLUSH_MS = 16L
+        /** 官方客户端密钥（随客户端分发，非用户凭据）—— 与 src/services/aiProviders/traeAgentTask.ts 对齐 */
+        const val BASE_KEY_HEX = "6195f24ca4d430f8a4833de7db8dac37d148a084e7464a351ffa68585c16b955"
     }
 
     /** 正在跑的请求（requestId → 连接），用于 cancel */
@@ -168,6 +179,218 @@ class TraeStreamPlugin : Plugin() {
     private fun emitChunk(requestId: String, text: String) {
         if (text.isEmpty()) return
         notifyOnUi("chunk", JSObject().put("requestId", requestId).put("text", text))
+    }
+
+    // ── 任务通道辅助能力（2027-01-02 第 8 次 4011 修复） ──
+
+    /**
+     * 请求体加封（AES-256-GCM）。
+     *
+     * 正常走 JS 的 WebCrypto；只有极老 WebView 没有 crypto.subtle 时才回落到这里。
+     * 算法必须与 traeAgentTask.sealAgentTaskBody 完全一致：
+     * 密钥 = BASE_KEY 前 8 字节与随机盐 XOR；nonce 12 字节；AAD = unix 秒；
+     * body = base64(nonce ‖ 密文 ‖ tag)，盐 hex 作 pin。
+     */
+    @PluginMethod
+    fun seal(call: PluginCall) {
+        val plain = call.getString("plain")
+        if (plain == null) {
+            call.reject("plain is required")
+            return
+        }
+        try {
+            val key = hexToBytes(BASE_KEY_HEX)
+            val salt = ByteArray(8).also { SecureRandom().nextBytes(it) }
+            val nonce = ByteArray(12).also { SecureRandom().nextBytes(it) }
+            for (i in 0 until 8) key[i] = (key[i].toInt() xor salt[i].toInt()).toByte()
+            val at = (System.currentTimeMillis() / 1000).toString()
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
+            cipher.updateAAD(at.toByteArray(Charsets.UTF_8))
+            val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+            val body = Base64.encodeToString(nonce + ct, Base64.NO_WRAP)
+            call.resolve(JSObject().put("body", body).put("pin", bytesToHex(salt)).put("at", at))
+        } catch (e: Exception) {
+            Log.w(TAG, "seal failed: ${e.message}")
+            call.reject(e.message ?: "seal failed")
+        }
+    }
+
+    /**
+     * 图片上传三步（任务通道的发图必须先传成资源 id，不能内联 base64）：
+     * 1. POST get_resource_upload_url 要上传地址；2. PUT 图片字节到对象存储；
+     * 3. POST commit_resource_upload_result 确认（失败不致命，用 store_uri 当 id）。
+     *
+     * 为什么必须原生：PUT 到对象存储域会吃 WebView CORS（预检/自定义头都被拦）。
+     */
+    @PluginMethod
+    fun uploadImage(call: PluginCall) {
+        val baseUrl = call.getString("baseUrl")
+        val dataBase64 = call.getString("dataBase64")
+        if (baseUrl.isNullOrBlank() || dataBase64.isNullOrBlank()) {
+            call.reject("baseUrl and dataBase64 are required")
+            return
+        }
+        val headers = call.getObject("headers") ?: JSObject()
+        val mime = call.getString("mime") ?: "image/png"
+
+        pool.execute {
+            try {
+                val bytes = Base64.decode(dataBase64, Base64.DEFAULT)
+                val ext = when (mime) {
+                    "image/jpeg" -> "jpg"
+                    "image/webp" -> "webp"
+                    "image/gif" -> "gif"
+                    else -> "png"
+                }
+                val target = "${UUID.randomUUID()}.$ext"
+                val to = postJson(
+                    "$baseUrl/api/ide/v1/get_resource_upload_url",
+                    headers,
+                    JSONObject().put("targets", JSONArray().put(target)).put("biz_type", "image"),
+                )
+                val merged = unwrapRecord(to)
+                val store = merged.optJSONArray("store_infos")?.optJSONObject(0)
+                val storeUri = store?.optString("store_uri", "") ?: ""
+                val host = firstString(merged.opt("upload_hosts"))
+                if (storeUri.isEmpty() || host.isEmpty()) throw IllegalStateException("上传地址接口没返回可用的存储位置")
+                val auth = store?.optString("auth", "") ?: ""
+                val putUrl = (if (host.startsWith("http")) host else "https://$host") + "/" + storeUri
+                val crc = CRC32().apply { update(bytes) }.value
+                val putHeaders = JSONObject()
+                    .put("Authorization", auth)
+                    .put("Content-CRC32", String.format("%08x", crc))
+                    .put("Content-Type", mime)
+                putBytes(putUrl, putHeaders, bytes)
+
+                var done: JSONObject? = null
+                try {
+                    val commit = JSONObject()
+                        .put("oids", JSONArray().put(storeUri))
+                        .put("success_oids", JSONArray().put(storeUri))
+                        .put("biz_type", "image")
+                    if (merged.has("session_key") && !merged.isNull("session_key")) {
+                        commit.put("session_key", merged.opt("session_key"))
+                    }
+                    done = postJson("$baseUrl/api/ide/v1/commit_resource_upload_result", headers, commit)
+                } catch (e: Exception) {
+                    Log.w(TAG, "commit upload skipped: ${e.message}")
+                }
+                val id = renamedResourceId(done) ?: renamedResourceId(to) ?: storeUri
+                call.resolve(JSObject().put("id", id))
+            } catch (e: Exception) {
+                Log.w(TAG, "uploadImage failed: ${e.message}")
+                call.reject(e.message ?: "image upload failed")
+            }
+        }
+    }
+
+    private fun postJson(url: String, headers: JSONObject, body: JSONObject): JSONObject {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            doInput = true
+            connectTimeout = 20_000
+            readTimeout = 30_000
+        }
+        val names = headers.keys()
+        while (names.hasNext()) {
+            val name = names.next()
+            val value = headers.optString(name, "")
+            if (value.isNotEmpty()) conn.setRequestProperty(name, value)
+        }
+        val payload = body.toString().toByteArray(Charsets.UTF_8)
+        conn.setFixedLengthStreamingMode(payload.size)
+        conn.outputStream.use { it.write(payload) }
+        val status = conn.responseCode
+        val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+        val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+        conn.disconnect()
+        if (status !in 200..299) throw IllegalStateException("HTTP $status ${text.take(160)}")
+        return JSONObject(text)
+    }
+
+    private fun putBytes(url: String, headers: JSONObject, bytes: ByteArray) {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "PUT"
+            doOutput = true
+            doInput = true
+            connectTimeout = 20_000
+            readTimeout = 60_000
+            setFixedLengthStreamingMode(bytes.size)
+        }
+        val names = headers.keys()
+        while (names.hasNext()) {
+            val name = names.next()
+            val value = headers.optString(name, "")
+            if (value.isNotEmpty()) conn.setRequestProperty(name, value)
+        }
+        conn.outputStream.use { it.write(bytes) }
+        val status = conn.responseCode
+        if (status !in 200..299) {
+            val text = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+            conn.disconnect()
+            throw IllegalStateException("PUT $status ${text.take(160)}")
+        }
+        conn.inputStream?.use { it.readBytes() }
+        conn.disconnect()
+    }
+
+    /** 合并 Result/result/data 包装字段（与被测的 JS 实现一致） */
+    private fun unwrapRecord(raw: JSONObject): JSONObject {
+        val out = JSONObject(raw.toString())
+        for (key in listOf("Result", "result", "data")) {
+            val nested = raw.optJSONObject(key) ?: continue
+            val it = nested.keys()
+            while (it.hasNext()) {
+                val k = it.next()
+                if (!out.has(k)) out.put(k, nested.opt(k))
+            }
+        }
+        return out
+    }
+
+    private fun firstString(value: Any?): String = when (value) {
+        null -> ""
+        is JSONArray -> if (value.length() > 0) value.optString(0, "") else ""
+        is String -> value
+        else -> value.toString()
+    }
+
+    /** 递归找 override_resource_id（上传确认后 Trae 给图片的新 id） */
+    private fun renamedResourceId(value: Any?): String? {
+        when (value) {
+            is JSONObject -> {
+                val direct = value.optString("override_resource_id", "")
+                if (direct.isNotEmpty()) return direct
+                val it = value.keys()
+                while (it.hasNext()) {
+                    val id = renamedResourceId(value.opt(it.next()))
+                    if (!id.isNullOrEmpty()) return id
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until value.length()) {
+                    val id = renamedResourceId(value.opt(i))
+                    if (!id.isNullOrEmpty()) return id
+                }
+            }
+        }
+        return null
+    }
+
+    private fun hexToBytes(hex: String): ByteArray {
+        val out = ByteArray(hex.length / 2)
+        for (i in out.indices) {
+            out[i] = ((Character.digit(hex[i * 2], 16) shl 4) or Character.digit(hex[i * 2 + 1], 16)).toByte()
+        }
+        return out
+    }
+
+    private fun bytesToHex(bytes: ByteArray): String {
+        val sb = StringBuilder(bytes.size * 2)
+        for (b in bytes) sb.append(String.format("%02x", b.toInt() and 0xff))
+        return sb.toString()
     }
 
     private fun emitDone(requestId: String) {

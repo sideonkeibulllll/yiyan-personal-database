@@ -214,8 +214,8 @@ async function runAgentLoop(ctx: AgentContext): Promise<AgentOutcome> {
       model,
       signal,
       onCredentialRotated,
-      // 每轮都重新构建 tools：transformToSOLO 会原地改写 function.parameters，
-      // 复用同一批对象会被二次序列化（变成带引号的字符串）。
+      // 每轮都重新构建 tools：保持工具定义每次都是全新对象，防止任何上游改写 parameters 后
+      // 被复用造成二次序列化。
       body: { ...roundBodyBase, messages: loopMessages, tools: buildExternalOpenAiTools(catalog) },
       callbacks: {
         onReasoning: (text) => {

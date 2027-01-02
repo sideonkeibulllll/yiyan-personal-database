@@ -48,9 +48,32 @@ interface TraeStreamStartOptions {
   readTimeout?: number
 }
 
+/** 原生加密结果（与 traeAgentTask.sealAgentTaskBody 对齐） */
+interface TraeSealResult {
+  body: string
+  pin: string
+  at: string
+}
+
+/** 原生图片上传参数 */
+export interface TraeUploadImageOptions {
+  baseUrl: string
+  headers: Record<string, string>
+  mime: string
+  dataBase64: string
+}
+
+interface TraeUploadImageResult {
+  id: string
+}
+
 interface TraeStreamPlugin {
   stream(options: TraeStreamStartOptions): Promise<TraeStreamStartResult>
   cancel(options: { requestId: string }): Promise<void>
+  /** 极老 WebView 没有 WebCrypto 时的加密兜底（AES-256-GCM 同算法） */
+  seal(options: { plain: string }): Promise<TraeSealResult>
+  /** 图片上传三步（要上传地址 → PUT 字节 → 确认）：PUT 到对象存储只能原生走 */
+  uploadImage(options: TraeUploadImageOptions): Promise<TraeUploadImageResult>
   addListener(eventName: string, listener: (data: unknown) => void): Promise<{ remove: () => Promise<void> }>
 }
 
@@ -64,6 +87,33 @@ const READ_TIMEOUT_MS = 300_000
 /** 原生流式通道是否可用（仅安卓/iOS 有插件） */
 export function hasNativeTraeStream(): boolean {
   return Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('TraeStream')
+}
+
+/**
+ * 调原生加密（WebCrypto 不可用时的兜底）。不可用/未实现返回 null。
+ * 注意：插件方法是异步桥调用，方法不存在时会 reject —— 这里吞掉交给调用方抛可读错误。
+ */
+export async function nativeSealAgentTaskBody(plain: string): Promise<TraeSealResult | null> {
+  if (!hasNativeTraeStream()) return null
+  try {
+    const result = await TraeStream.seal({ plain })
+    if (typeof result?.body !== 'string' || typeof result?.pin !== 'string' || typeof result?.at !== 'string') return null
+    return result
+  } catch {
+    return null
+  }
+}
+
+/** 调原生图片上传，返回资源 id；插件不可用/失败返回 null（交给 JS fetch 兜底） */
+export async function nativeUploadTraeImage(options: TraeUploadImageOptions): Promise<string | null> {
+  if (!hasNativeTraeStream()) return null
+  try {
+    const result = await TraeStream.uploadImage(options)
+    const id = typeof result?.id === 'string' ? result.id : ''
+    return id.length > 0 ? id : null
+  } catch {
+    return null
+  }
 }
 
 /** 拼一个不重复的请求 id（取消、事件分流都靠它） */

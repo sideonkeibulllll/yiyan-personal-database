@@ -116,8 +116,8 @@ export interface OpenAiFunctionTool {
 /**
  * 转成 OpenAI `tools` 数组。
  *
- * 每次都返回**新对象**：`transformToSOLO` 会原地把 `function.parameters`
- * 改成 JSON 字符串，复用同一批对象会导致第二次调用被二次序列化。
+ * 每次都返回**新对象**：保持工具定义每次都是全新对象，防止任何上游改写 parameters
+ * 造成二次序列化（比如把对象变成带引号的字符串）。
  */
 export function buildExternalOpenAiTools(catalog: BridgeTool[]): OpenAiFunctionTool[] {
   return catalog.map((tool) => ({

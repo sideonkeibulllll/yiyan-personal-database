@@ -7,7 +7,7 @@
  *
  *   DSH Go ──OpenAI /v1──> 记忆库本地服务 ──SOLO──> TRAE
  *
- * 上行（OpenAI → SOLO）已经有 `transformToSOLO`，下行（SOLO → OpenAI）是这里。
+ * 上行（OpenAI → TRAE）在 `traeAgentTask.ts`（agent 任务通道），下行（TRAE → OpenAI）是这里。
  *
  * ## SOLO 的真实形态（2026-12-12 实测，别凭想象改）
  *

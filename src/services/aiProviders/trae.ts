@@ -1,23 +1,24 @@
 /**
  * TRAE（字节跳动）提供商 —— 手机内直连适配
  *
- * ## 为什么能在手机上直连
+ * ## 当前协议（2027-01-02 第 8 次 4011 修复）
  *
- * TRAE 官方客户端有手机版，对话端点对浏览器开放 CORS
- * （实测 `Access-Control-Allow-Origin: *`，允许的头里含 X-Jwt-Token /
- * X-App-Id / X-Tt-Logid），因此 WebView 里可以真流式调用，不需要任何
- * 中转服务。这也意味着退出 IP 就是手机本身的网络出口，与官方客户端
- * 同源，不会出现"机房 IP 异地登录"这类异常信号。
+ * 对话统一走官方客户端同款的 **agent 任务通道** `POST /api/agent/v3/create_agent_task`，
+ * 请求体 AES-256-GCM 加密封装，实现在 `traeAgentTask.ts`（协议细节、事件映射、工具槽位
+ * 都在那边的注释里）。
  *
- * ## 协议要点（全部来自对官方客户端的实测）
+ * ⚠️ 历史教训（勿回退）：
+ * - `llm_utils_chat`（旧 SOLO 辅助通道）→ 403 `4011 access_rejected [U002]`，别再用；
+ * - `/api/ide/v2/llm_raw_chat`（第 7 次修复用的 raw 通道）→ 2026-12 下旬起 HTTP 200
+ *   但流内立刻回 `4011 rate limit`（伪限流，补准入头/升版本号/换设备号都无效）。
  *
- * - **认证**：`Authorization: Cloud-IDE-JWT <access_token>`，同时
- *   `X-Cloudide-Token` 与 `X-Ide-Token` 也要带同一个值，缺任一个都会被拒。
- * - **机器指纹**：`machine_id`（32 位 hex）与 `device_id` 每次对话必带，
- *   且不可重新生成——换机器需要重新登录。
- * - **请求体**：OpenAI 格式必须转成 SOLO 格式，详见 {@link transformToSOLO}。
- * - **响应**：非标准 SSE，事件名为 `output` / `token_usage` / `done` / `error`，
- *   正文在 `output.response`，思维链在 `output.reasoning_content`。
+ * ## 其余要点
+ *
+ * - **认证**：`Authorization: Cloud-IDE-JWT <access_token>`，请求头另带
+ *   `X-Cloudide-Token` / `X-Ide-Token` / `X-Uid`。
+ * - **机器指纹**：`machine_id`（32 位 hex）与 `device_id` 每次必带，不可重新生成。
+ * - **响应**：非标准 SSE；本通道正文在 `thought` 事件的 `thought` 字段，
+ *   思维链在 `reasoning_content`，工具调用走 `tool_call`（`run_mcp` 包装）。
  * - **续期**：`refresh_token` 每次 ExchangeToken 都会轮换，刷完必须回写，
  *   否则下次启动就是一把废钥匙。
  *
@@ -27,11 +28,21 @@
 // ── 端点与客户端常量 ──
 
 import { nativeStreamFetch } from '@/services/aiProviders/traeStream'
+import {
+  TRAE_TASK_URL,
+  buildAgentTaskBody,
+  buildTaskHeaders,
+  consumeAgentTaskStream,
+  flattenMessages,
+  offeredTools,
+  randomHex,
+  randomUuid,
+  sealAgentTaskBody,
+  uploadTaskImage,
+  type FlatImage,
+} from '@/services/aiProviders/traeAgentTask'
 
-const TRAE_AGENT_HOST = 'https://trae-api-cn.mchost.guru'
 const TRAE_OAUTH_HOST = 'https://api.trae.com.cn'
-// 旧对话路径 `/api/agent/v3/llm_utils_chat` 已废弃（2026-12 起消费账号被网关
-// 直接 403 access_rejected），现统一走 TRAE_RAW_CHAT_PATH，见下方常量说明。
 const TRAE_EXCHANGE_PATH = '/cloudide/api/v3/trae/oauth/ExchangeToken'
 
 /** OAuth 客户端 ID（随官方客户端分发，非用户凭据）。 */
@@ -43,32 +54,6 @@ const TRAE_IDE_VERSION = '0.1.52'
 const TRAE_IDE_VERSION_CODE = '20260811'
 const TRAE_OS_VERSION = 'macOS 15.7.4'
 const TRAE_DEVICE_BRAND = 'Apple'
-
-/**
- * raw 对话通道（2026-12-24 第 7 次 4011 修复后唯一对话入口）。
- *
- * ⚠️ **历史教训（勿回退）**：旧 `/api/agent/v3/llm_utils_chat` 是官方客户端的
- * 「辅助」通道（标题生成 / input 优化 / fast-apply），消费账号从 2026-12 下旬起
- * 打它会被网关直接拒绝——HTTP 403
- * `{"code":4011,"message":"access_rejected [U002]"}`（偶尔仍是流内伪 4011
- * `rate limit`）。同一凭据、同一请求头、同一 body，改走官方 IDE 用的
- * `/api/ide/v2/llm_raw_chat` 立刻 HTTP 200 + 正常流，**再次证明 4011 不是限流**。
- *
- * raw 通道要求（2026-12-24 逐项实测）：
- * - 请求体：`model_name = <config_name>__dev`（Max 档是 `__max`）+ `config_source: 1`
- * - `function` 必须是目录里列出该模型的通道。用 `batch_get_detail_param`
- *   （版本码 20261124）核对过：本项目 UI 里的模型**全部都在 `solo_agent` 名册中**，
- *   所以统一走 `solo_agent`；发错通道会回流内 `4001 param is invalid`。
- * - 请求头：`X-Plugin-Channel: desktop`、`X-App-Function` / `X-Ide-Function`
- *   与 `function` 一致，`X-Ide-Version: 3.4.28` / `X-Ide-Version-Code: 20261130`。
- * - `X-Device-Id` 必须是 15 位纯数字（旧 32hex / 16 位值会被拒），
- *   `X-Machine-Id` 用 64 位 hex；均由 uid 确定性派生（见 deriveChat*）。
- */
-const TRAE_RAW_CHAT_PATH = '/api/ide/v2/llm_raw_chat'
-const TRAE_RAW_CHANNEL = 'solo_agent'
-/** raw 通道实测可用的 IDE 协议版本（与模型目录版本 20261124 是两回事） */
-const TRAE_RAW_IDE_VERSION = '3.4.28'
-const TRAE_RAW_IDE_VERSION_CODE = '20261130'
 
 /**
  * 思考强度映射（v5.6.0）。
@@ -99,7 +84,20 @@ function toProviderEffort(configName: string, effort: string): string {
  * 这里没列出的模型保持原样透传（部分是 TraeCode 通道模型，SOLO 本就不服务）。
  */
 const TRAE_MODEL_IDS: Record<string, string> = {
-  'DeepSeek-V4.1-Flash': 'deepseek-v4.1-flash',
+  // 2027-01-02：TRAE 把 DeepSeek-V4.1-Flash 迭代到 1214（官方 12-14 发布，CN 12-15 上线）。
+  // 注意它是**独立新配置** `deepseek-v4.1-flash-1214`，旧配置 `deepseek-v4.1-flash`
+  // 并没被覆盖（还是 1017）。这里默认切到 1214；要回退把下面这行改回旧 id 即可。
+  'DeepSeek-V4.1-Flash': 'deepseek-v4.1-flash-1214',
+  // 2027-01-02 新实测可用（旧列表没有的）：目录显示名 → config_name 大小写/连字符都敏感。
+  // 同为「新模型」但被 plan 限制（流内 1005 extra={"plan":5}）的没加：GLM-5.4 / Qwen4-Max /
+  // MiniMax-M4-Highspeed / Kimi-K3.1-Pro(-Highspeed)。
+  'DeepSeek-V4-Pro': 'DeepSeek-V4-Pro-Official',
+  'Kimi-K3.2-Flash': 'kimi-k3.2-flash',
+  'MiniMax-M3.1-Flash': 'minimax-m3.1-flash',
+  'MiniMax-M4': 'minimax-m4',
+  'Seed-2.2-Turbo': 'doubao-seed-2.2-turbo',
+  'Coze-2.2-Turbo': 'Kuka-T',
+  'Seed-Code': 'Doubao-Seed-Code',
   'GLM-5.3': 'glm-5.3',
   'GLM-5.3-Flash': 'glm-5.3-flash',
   'GLM-5.3-FlashX': 'glm-5.3-flashx',
@@ -404,379 +402,51 @@ export async function refreshCredential(
   }
 }
 
-// ── 请求头 ──
-
-/** FNV-1a 32 位有符号安全散列（零依赖、同步，用于派生稳定设备标识）。 */
-function fnv1a32(text: string): number {
-  let hash = 0x811c9dc5
-  for (let i = 0; i < text.length; i += 1) {
-    hash ^= text.charCodeAt(i)
-    hash = Math.imul(hash, 0x01000193) >>> 0
-  }
-  return hash >>> 0
-}
+// ── 对话（agent 任务通道） ──
 
 /**
- * 对话用 `X-Device-Id`：必须是 **15 位纯数字**。
+ * 判断是否值得「刷新 token 后重发」。
  *
- * 2026-12-24 实测：凭据里登录生成的 `device_id`（16/32 位）直传会被对话端点拒；
- * 上游只接受 15 位纯数字形态。这里按 uid 确定性派生，每个账号稳定一个值
- * （官方做法是设备注册号；实测派生值同样通过）。
+ * 401 一律算；403 只有正文明确是 token 失效才算。403/4011 是网关拒绝，不是登录态
+ * 过期，**不要刷新** —— refresh_token 会轮换，多刷还可能把凭据搞乱。
  */
-function deriveChatDeviceId(credential: TraeCredential): string {
-  if (/^\d{15}$/.test(credential.device_id)) return credential.device_id
-  const seed = credential.uid.trim().length > 0
-    ? credential.uid.trim()
-    : `${credential.machine_id}|${credential.device_id}`
-  let out = ''
-  let round = 0
-  while (out.length < 15) {
-    out += String(fnv1a32(`trae-devid:${seed}:${round}`)).padStart(10, '0')
-    round += 1
-  }
-  return out.slice(0, 15)
+function isAuthFailure(status: number, message: string): boolean {
+  if (status === 401) return true
+  if (status === 403) return /1001|token|expired|unauthor|jwt/i.test(message)
+  return false
 }
 
-/** 对话用 `X-Machine-Id`：64 位 hex（按 uid 派生，稳定）。 */
-function deriveChatMachineId(credential: TraeCredential): string {
-  const seed = credential.uid.trim().length > 0
-    ? credential.uid.trim()
-    : `${credential.machine_id}|${credential.device_id}`
-  let out = ''
-  for (let i = 0; i < 8; i += 1) {
-    out += fnv1a32(`trae-machine:${seed}:${i}`).toString(16).padStart(8, '0')
-  }
-  return out
+/** 统一的可读 HTTP 错误文案（4011 不再暗示「等时间」） */
+function describeHttpFailure(status: number, text: string): string {
+  const refused = status === 403 && /access_rejected|\b4011\b/.test(text)
+  const hint = refused
+    ? '（TRAE 网关拒绝了任务通道请求。403+4011 是请求准入/风控拒绝，不是限流：本客户端已按当前协议补齐工具槽位与请求头，若仍出现，多半是该账号被平台限制，稍后再试或换个账号）'
+    : ''
+  return `TRAE 请求失败（${status}）${hint}：${text.slice(0, 300)}`
 }
 
-function randomHex(bytes: number): string {
-  let out = ''
-  for (let i = 0; i < bytes; i += 1) {
-    out += Math.floor(Math.random() * 256).toString(16).padStart(2, '0')
-  }
-  return out
+/** 本地补的工具调用 id（任务通道没给 id 时用） */
+function nextCallId(): string {
+  return `call_${randomHex(8)}`
 }
 
-/** RFC 4122 v4 UUID（没有 crypto.randomUUID 的老 WebView 也能用）。 */
-function requestUuid(): string {
-  const hex = randomHex(16).split('')
-  hex[12] = '4'
-  hex[16] = ((parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16)
-  const s = hex.join('')
-  return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20, 32)}`
-}
-
-/**
- * 构造 TRAE raw 对话请求头（2026-12-24 第 7 次 4011 定稿）。
- *
- * ## 这轮到底改了什么（对照 v7.0.3）
- *
- * v7.0.3 的结论「UA + X-Device-Id 同时存在即可」只对**旧 SOLO 辅助通道**
- * （`llm_utils_chat`）成立；12 月下旬起该通道对消费账号开始直接回
- * HTTP 403 `{"code":4011,"message":"access_rejected [U002]"}`——补齐全套官方头、
- * 升版本码、换 15 位设备号、换 IP 都无济于事。真正的解法是改走官方 IDE 的
- * raw 对话通道（`/api/ide/v2/llm_raw_chat`，见文件顶部常量注释）。
- *
- * 下面这套头是 raw 通道实测通过的组合：
- * - 必带 `User-Agent`、`Authorization: Cloud-IDE-JWT`、`X-Ide-Token`（同 token）
- * - **不发送** `X-Cloudide-Token` / `X-Uid`（官方 harness 头表里没有）
- * - `X-Device-Id` 15 位数字、`X-Machine-Id` 64 hex、`X-Device-*` 全套设备指纹
- * - `X-App-Function` / `X-Ide-Function` 必须与请求体 `function` 一致
- */
-export function buildHeaders(
-  credential: TraeCredential,
-  stream: boolean,
-  channel: string = TRAE_RAW_CHANNEL,
-): Record<string, string> {
-  const trace = randomHex(16)
-  return {
-    'Content-Type': 'application/json',
-    Accept: stream ? 'text/event-stream' : 'application/json',
-    'User-Agent': TRAE_USER_AGENT,
-    Authorization: `Cloud-IDE-JWT ${credential.access_token}`,
-    'X-Ide-Token': credential.access_token,
-    'X-App-Id': TRAE_APP_ID,
-    'X-App-Version': 'default',
-    'X-Ide-Version': TRAE_RAW_IDE_VERSION,
-    'X-Ide-Version-Code': TRAE_RAW_IDE_VERSION_CODE,
-    'X-App-Version-Code': TRAE_RAW_IDE_VERSION_CODE,
-    'X-Ide-Version-Type': 'stable',
-    'X-Device-Cpu': 'Apple',
-    'X-Device-Type': 'macos',
-    'X-OS-Version': TRAE_OS_VERSION,
-    'X-Device-Brand': TRAE_DEVICE_BRAND,
-    'Request-Traffic-Type': 'prod',
-    'X-Plugin-Channel': 'desktop',
-    'X-User-Region': 'CN',
-    'X-App-Function': channel,
-    'X-Ide-Function': channel,
-    'X-Request-Id': requestUuid(),
-    'X-Request-ID': requestUuid(),
-    'X-Custom-Trace-Id': trace,
-    'X-Flow-Traceparent': `04-${trace}-${randomHex(8)}-01`,
-    'X-Machine-Id': deriveChatMachineId(credential),
-    'X-Device-Id': deriveChatDeviceId(credential),
-  }
-}
-
-// ── 请求体转换 ──
-
-/** 单条消息转换：content 字符串 → `[{type:'text',text}]`，tool_calls → function_call。 */
-function transformMessage(message: Record<string, unknown>): Record<string, unknown> {
-  const result: Record<string, unknown> = { ...message }
-
-  if (result.role === 'assistant' && Array.isArray(result.tool_calls)) {
-    const kept: unknown[] = []
-    for (const raw of result.tool_calls) {
-      if (typeof raw !== 'object' || raw === null) continue
-      const call = { ...(raw as Record<string, unknown>) }
-      if (typeof call.function === 'object' && call.function !== null) {
-        call.function_call = call.function
-        delete call.function
-      }
-      const fn = call.function_call as Record<string, unknown> | undefined
-      if (fn === undefined || typeof fn.name !== 'string' || fn.name.trim().length === 0) continue
-      kept.push(call)
-    }
-    if (kept.length > 0) {
-      result.tool_calls = kept
-    } else {
-      delete result.tool_calls
-    }
-  }
-
-  const content = result.content
-  if (typeof content === 'string') {
-    result.content = [{ type: 'text', text: content }]
-  }
-  // v3.7.1：不再降级图片。4001 的真因是模型 id 大小写（见 TRAE_MODEL_IDS），
-  // 标准 image_url 块可正常识别图片，原样透传即可。
-
-  return result
-}
-
-/** tool_choice 归一化：none 删 tools；对象形式转字符串；function 形式取 name。 */
-function normalizeToolChoice(body: Record<string, unknown>): void {
-  const choice = body.tool_choice
-  if (choice === undefined) return
-
-  if (choice === 'none') {
-    delete body.tool_choice
-    delete body.tools
-    return
-  }
-  if (typeof choice === 'string') return
-  if (typeof choice !== 'object' || choice === null) {
-    delete body.tool_choice
-    return
-  }
-
-  const obj = choice as Record<string, unknown>
-  const type = typeof obj.type === 'string' ? obj.type : ''
-
-  if (type === 'none') {
-    delete body.tool_choice
-    delete body.tools
-    return
-  }
-  if (type === 'auto' || type === 'required') {
-    body.tool_choice = type
-    return
-  }
-  if (type === 'function') {
-    const fn = obj.function as Record<string, unknown> | undefined
-    const name = fn !== undefined && typeof fn.name === 'string' ? fn.name : ''
-    if (name.length > 0) {
-      body.tool_choice = name
-      return
-    }
-  }
-  delete body.tool_choice
-}
-
-/** tools[].function.parameters 从对象序列化成字符串（SOLO 要求）。 */
-function normalizeTools(body: Record<string, unknown>): void {
-  const tools = body.tools
-  if (!Array.isArray(tools)) return
-
-  for (const raw of tools) {
-    if (typeof raw !== 'object' || raw === null) continue
-    const tool = raw as Record<string, unknown>
-    const fn = tool.function as Record<string, unknown> | undefined
-    if (fn === undefined) continue
-    const parameters = fn.parameters
-    if (typeof parameters === 'object' && parameters !== null) {
-      fn.parameters = JSON.stringify(parameters)
-    }
-  }
-}
-
-/**
- * OpenAI 请求体 → raw 对话请求体（2026-12-24 第 7 次 4011 修复）。
- *
- * 改写规则（对 raw 通道 `/api/ide/v2/llm_raw_chat` 的实测）：
- * 1. `stream` 强制为 `true`，非流式由调用方自己聚合
- * 2. `model` 归一成服务端 config_name（大小写敏感，见 {@link toTraeModelId}）
- * 3. `config_name` / `model` 写 config_name；`model_name` 写 `<config_name>__dev`
- *    （raw 通道按明细模型名选档位）；`config_source: 1`（TRAE 官方档）
- * 4. `function` 固定为 raw 通道名（默认 `solo_agent`；发错通道会流内 4001）
- * 5. messages 逐条转换（content → [{type:'text',text}]，tool_calls → function_call）
- * 6. `reasoning_effort` 按模型族翻成合法枚举（见 {@link toProviderEffort}）
- * 7. `tool_choice` 归一化、`tools[].function.parameters` 序列化成字符串
- *
- * ⚠️ 不再写 `app_version_code`：那是旧 SOLO 辅助通道的参数绑定校验字段，
- * raw 通道实测不带它即可正常流（带了反而可能有未知字段风险）。
- */
-export function transformToSOLO(
-  openaiBody: Record<string, unknown>,
-  channel?: string,
-): Record<string, unknown> {
-  const body: Record<string, unknown> = {
-    ...openaiBody,
-    stream: true,
-  }
-  // 旧调用方若带过来，raw 通道不需要它
-  delete body.app_version_code
-
-  const model = typeof body.model === 'string' ? body.model : ''
-  const baseModel = model.includes('__') ? model.split('__')[0]! : model
-  // v3.7.1：驼峰 UI 名要先映射成服务端真实 id（大小写敏感，错了会 4001）
-  const configName = baseModel.length > 0 ? toTraeModelId(baseModel) : 'glm-5.2'
-  body.config_name = configName
-  body.model = configName
-  body.model_name = `${configName}__dev`
-  body.config_source = 1
-  body.function = channel !== undefined && channel.length > 0 ? channel : TRAE_RAW_CHANNEL
-
-  if (typeof body.reasoning_effort === 'string') {
-    body.reasoning_effort = toProviderEffort(configName, body.reasoning_effort)
-  }
-
-  if (Array.isArray(body.messages)) {
-    body.messages = (body.messages as unknown[]).map((message) =>
-      typeof message === 'object' && message !== null
-        ? transformMessage(message as Record<string, unknown>)
-        : message,
-    )
-  }
-
-  normalizeToolChoice(body)
-  normalizeTools(body)
-
-  return body
-}
-
-// ── SSE 解析 ──
-
-/** 单次请求的 token 用量（v5.6.0：从 `token_usage` 事件解析，用于额度面板） */
+/** 单次请求的 token 用量（额度面板用） */
 export interface TraeUsage {
   input?: number
   output?: number
   total?: number
-  /** 命中 prompt 缓存的输入 token（实测字段：cache_read_input_tokens） */
+  /** 命中 prompt 缓存的输入 token（网关不填，恒 0；别信这个字段） */
   cacheHit?: number
   /** 思考消耗的 token */
   reasoning?: number
 }
 
-/** 解析后的单条 SOLO 事件。 */
-interface TraeEvent {
-  event: string
-  response?: string
-  reasoning?: string
-  toolCalls?: unknown[]
-  finishReason?: string
-  errorCode?: number
-  errorMessage?: string
-  usage?: TraeUsage
-}
-
-/** SOLO tool_calls 归一化：function_call → function，去掉 SOLO 专有字段。 */
-function normalizeToolCalls(calls: unknown[]): unknown[] {
-  return calls.map((raw) => {
-    if (typeof raw !== 'object' || raw === null) return raw
-    const call = { ...(raw as Record<string, unknown>) }
-    if (typeof call.function_call === 'object' && call.function_call !== null) {
-      call.function = { ...(call.function_call as Record<string, unknown>) }
-      delete call.function_call
-    }
-    const fn = call.function
-    if (typeof fn === 'object' && fn !== null) {
-      const target = fn as Record<string, unknown>
-      delete target.namespace
-      delete target.partial_arguments
-    }
-    return call
-  })
-}
-
-/** 解析一条 `event:` + `data:` 组合。 */
-function parseEvent(eventName: string, dataLine: string): TraeEvent | undefined {
-  const event = eventName.trim()
-  if (event.length === 0) return undefined
-  if (dataLine.length === 0) return { event }
-
-  let raw: Record<string, unknown>
-  try {
-    raw = JSON.parse(dataLine) as Record<string, unknown>
-  } catch {
-    return { event }
-  }
-
-  const result: TraeEvent = { event }
-
-  switch (event) {
-    case 'output': {
-      if (typeof raw.response === 'string') result.response = raw.response
-      if (typeof raw.reasoning_content === 'string') result.reasoning = raw.reasoning_content
-      if (Array.isArray(raw.tool_calls)) result.toolCalls = normalizeToolCalls(raw.tool_calls)
-      break
-    }
-    case 'done': {
-      if (typeof raw.finish_reason === 'string') result.finishReason = raw.finish_reason
-      break
-    }
-    case 'token_usage': {
-      // 形状不固定：可能平铺、也可能包在 data / usage 里
-      const src = (
-        (typeof raw.data === 'object' && raw.data !== null ? raw.data : null)
-        ?? (typeof raw.usage === 'object' && raw.usage !== null ? raw.usage : null)
-        ?? raw
-      ) as Record<string, unknown>
-      const num = (key: string): number | undefined =>
-        typeof src[key] === 'number' ? (src[key] as number) : undefined
-      result.usage = {
-        input: num('input_tokens') ?? num('prompt_tokens'),
-        output: num('output_tokens') ?? num('completion_tokens'),
-        total: num('total_tokens'),
-        // 实测（2026-12-05）字段名是 cache_read_input_tokens
-        cacheHit: num('cache_read_input_tokens')
-          ?? num('cache_hit_tokens')
-          ?? num('cached_tokens')
-          ?? num('cache_hits'),
-        reasoning: num('reasoning_tokens'),
-      }
-      break
-    }
-    case 'error': {
-      if (typeof raw.code === 'number') result.errorCode = raw.code
-      if (typeof raw.message === 'string') result.errorMessage = raw.message
-      break
-    }
-    default:
-      break
-  }
-
-  return result
-}
-
-// ── 调用入口 ──
-
+/** 流式回调 */
 export interface TraeStreamCallbacks {
   onReasoning: (chunk: string) => void
   onContent: (chunk: string) => void
   onToolCall?: (deltas: unknown[]) => void
-  /** v5.6.0：token_usage 事件（额度面板用） */
+  /** token_usage 事件（额度面板用） */
   onUsage?: (usage: TraeUsage) => void
 }
 
@@ -789,61 +459,39 @@ export interface TraeChatOptions {
   /**
    * 自定义 fetch。**默认就是原生流式**（{@link nativeStreamFetch}），
    * 只有测试或特殊场景才需要传 —— 千万别传 `window.CapacitorWebFetch`，
-   * 那是 WebView 的原始 fetch，受 CORS 约束且发不出 UA / X-Device-Id。
+   * 那是 WebView 的原始 fetch，受 CORS 约束且发不出 UA 等请求头。
    */
   fetchFn?: typeof fetch
   /** 凭据被刷新时的回写回调（refresh_token 会轮换，不回写就废）。 */
   onCredentialRotated?: (credential: TraeCredential) => void
 }
 
-/**
- * 判断是否值得「刷新 token 后重发」。
- *
- * 401 一律算；403 只有正文明确是 token 失效才算。⚠️ 2026-12-24 教训：
- * 旧逻辑把 403 无条件当鉴权失败，于是网关回
- * `403 {"code":4011,"message":"access_rejected [U002]"}` 时会白刷一次
- * refresh_token（refresh_token 会轮换，多刷还可能把凭据搞乱）。
- * 403/4011 是网关拒绝，不是登录态过期，**不要刷新**。
- */
-function isAuthFailure(status: number, message: string): boolean {
-  if (status === 401) return true
-  if (status === 403) return /1001|token|expired|unauthor|jwt/i.test(message)
-  return false
-}
-
-/** 统一的可读 HTTP 错误文案（403 access_rejected 单独给提示）。 */
-function describeHttpFailure(status: number, text: string): string {
-  const accessRejected = status === 403 && /access_rejected|"code"\s*:\s*4011|\b4011\b/.test(text)
-  const hint = accessRejected
-    ? '（请求被 TRAE 网关以 4011/access_rejected 拒绝。这不是限流，也不要等时间：先确认 App 是最新版——旧版走已废弃的 llm_utils_chat 通道必被拒；新版走 raw 通道。若新版仍报，多半是该账号被平台标记异常或模型被风控）'
-    : ''
-  return `TRAE 请求失败（${status}）${hint}：${text.slice(0, 300)}`
+/** 模型名归一：UI 展示名 → 服务端 config_name（去掉任何前缀，如 `trae/`） */
+function resolveTaskModelName(model: string): string {
+  const base = model.includes('__') ? model.split('__')[0]! : model
+  const mapped = toTraeModelId(base)
+  const slash = mapped.lastIndexOf('/')
+  return slash >= 0 ? mapped.slice(slash + 1) : mapped
 }
 
 /**
  * 一次完整的 TRAE 对话（流式推进回调）。
  *
- * 内部会自动处理 token 过期：命中 401（或正文表明 token 失效的 403）时刷新一次
- * 并重试，结果通过 `onCredentialRotated` 交给调用方持久化。
+ * 走 create_agent_task 任务通道（协议细节见 traeAgentTask.ts 顶部注释）：
+ * 1. 把 OpenAI 风格多轮消息摊平成一段 prompt（当前轮图片先上传成资源 id）；
+ * 2. 构造任务体并 AES-256-GCM 加封；
+ * 3. 原生流式插件读 SSE，`consumeAgentTaskStream` 解析成正文/思考/工具调用/用量。
  *
- * ## 2026-12-24（第 7 次 4011）：改走 raw 通道
- *
- * - 对话端点从旧辅助通道 `/api/agent/v3/llm_utils_chat` 换成官方 IDE 的
- *   `/api/ide/v2/llm_raw_chat`（见文件顶部常量注释）。
- * - 请求体带 `model_name=<config>__dev` + `config_source: 1`。
- * - 通道固定 `solo_agent`（目录实测：本项目所有模型都在该名册里）。
- * - 仅保留「4001 + 一个字都没吐 + 主通道不是 solo_agent_lite」时换
- *   `solo_agent_lite` 的一次兜底，应对服务端名册漂移；不再按 4011 盲试。
+ * 内部自动处理 token 过期：命中 401（或正文表明 token 失效的 403）时刷新一次并重试。
+ * token 既在请求头里也在任务体 `extra.auth_token` 里，**重试必须重新构造并重新加封**。
  */
 export async function streamTraeChat(options: TraeChatOptions): Promise<{ finishReason: string | null }> {
   const { model, body, callbacks, signal } = options
-  // 默认走原生流式：WebView fetch 发不出 UA / X-Device-Id（见 buildHeaders 注释）
+  // 默认走原生流式：WebView fetch 发不出 User-Agent 等请求头（见 traeStream.ts 注释）
   const fetchFn = options.fetchFn ?? nativeStreamFetch
 
   let credential = options.credential
   let rotated = false
-  /** 本轮是否已经向 UI 吐过内容（吐过就不能换通道重试，否则会重复） */
-  let emitted = false
 
   // 过期就先刷，省一次失败的往返
   if (isCredentialExpiring(credential)) {
@@ -852,162 +500,75 @@ export async function streamTraeChat(options: TraeChatOptions): Promise<{ finish
     rotated = true
   }
 
-  // raw 对话通道：旧 llm_utils_chat 已被网关拒绝（403 access_rejected / 伪 4011）
-  const url = `${TRAE_AGENT_HOST}${TRAE_RAW_CHAT_PATH}`
-  const baseModel = model.includes('__') ? model.split('__')[0]! : model
-  const primaryChannel: string = TRAE_RAW_CHANNEL
+  const messages = Array.isArray(body.messages) ? body.messages : []
+  if (messages.length === 0) throw new Error('TRAE 请求缺少 messages')
 
-  /** 用指定通道跑一次完整请求（含 401 刷新重试 + SSE 解析） */
-  const runWithChannel = async (channel: string): Promise<{ finishReason: string | null }> => {
-    const payload = transformToSOLO({ ...body, model }, channel)
+  const flat = flattenMessages(messages)
+  if (flat === null) {
+    // 当前轮带了拿不到内联数据的图片（远程 URL / 非 png-jpeg-webp-gif）→ 交给前端媒体降级
+    throw new Error('TRAE 任务通道无法发送这张图片（400 image）：仅支持内联的 png / jpeg / webp / gif')
+  }
 
-    const send = async (): Promise<Response> =>
-      fetchFn(url, {
-        method: 'POST',
-        headers: buildHeaders(credential, true, channel),
-        body: JSON.stringify(payload),
-        signal,
-      })
-
-    let response = await send()
-
-    if (!response.ok && (response.status === 401 || response.status === 403) && !rotated) {
-      const probe = await response.text().catch(() => '')
-      if (isAuthFailure(response.status, probe)) {
-        credential = await refreshCredential(credential)
-        options.onCredentialRotated?.(credential)
-        rotated = true
-        response = await send()
-      } else {
-        throw new Error(describeHttpFailure(response.status, probe))
-      }
-    }
-
-    if (!response.ok) {
-      const text = await response.text().catch(() => '')
-      throw new Error(describeHttpFailure(response.status, text))
-    }
-
-    const reader = response.body?.getReader()
-    if (!reader) throw new Error('无法读取 TRAE 响应流')
-
-    const decoder = new TextDecoder()
-    let buffer = ''
-    let eventName = ''
-    let dataLine = ''
-    let finishReason: string | null = null
-    let sawAnyContent = false
-
-    const flush = (): void => {
-      if (eventName.length === 0 && dataLine.length === 0) return
-      const parsed = parseEvent(eventName, dataLine)
-      eventName = ''
-      dataLine = ''
-      if (parsed === undefined) return
-
-      if (parsed.event === 'error') {
-        const code = parsed.errorCode ?? 0
-        const message = parsed.errorMessage ?? '未知错误'
-        /* 每种码给一句人话（2026-12-24 按第 7 次 4011 的定论重写）：
-         * - 4011 在 raw 通道上出现，通常是账号被平台标记异常 / 模型不在当前通道名册
-         *   （旧通道 llm_utils_chat 的 4011 是伪限流，现在该通道已被网关直接 403 拒）
-         * - 4001 是参数/配置表被拒，基本等于「这个模型 id 服务不了或通道选错」
-         * - 3003 是上游模型服务不可用（内层 message 才是真因，常见是不支持图片）
-         */
-        let hint = ''
-        if (code === 4001) {
-          hint = '（模型 id 或通道不被服务端接受：多半是它已下线，或不在当前通道名册里）'
-        } else if (code === 4011) {
-          hint = '（raw 通道仍回 4011：通常是账号被平台标记异常，或该模型不在 solo_agent 名册；不是网络限流，别等时间）'
-        } else if (code === 401 || code === 403) {
-          hint = '（登录态失效：去「设置 → AI 配置」重新登录 TRAE）'
-        } else if (code === 3003) {
-          hint = '（上游模型服务不可用。若本轮带了图片，多半是这个模型不支持图片输入）'
-        }
-        throw new Error(`TRAE 流内错误（${code}）：${message}${hint}`)
-      }
-      if (parsed.reasoning !== undefined && parsed.reasoning.length > 0) {
-        emitted = true
-        callbacks.onReasoning(parsed.reasoning)
-      }
-      if (parsed.response !== undefined && parsed.response.length > 0) {
-        emitted = true
-        sawAnyContent = true
-        callbacks.onContent(parsed.response)
-      }
-      if (parsed.toolCalls !== undefined && parsed.toolCalls.length > 0) {
-        emitted = true
-        callbacks.onToolCall?.(parsed.toolCalls)
-      }
-      if (parsed.usage !== undefined) {
-        callbacks.onUsage?.(parsed.usage)
-      }
-      if (parsed.finishReason !== undefined) {
-        finishReason = parsed.finishReason
-      }
-    }
-
+  // 当前轮图片先上传成资源 id（任务通道不能内联 image_url）
+  let imageIds: string[] = []
+  if (flat.images.length > 0) {
     try {
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-
-        buffer += decoder.decode(value, { stream: true })
-        const lines = buffer.split('\n')
-        buffer = lines.pop() ?? ''
-
-        for (const rawLine of lines) {
-          const line = rawLine.replace(/\r$/, '')
-          if (line.length === 0) {
-            flush()
-            continue
-          }
-          if (line.startsWith('event:')) {
-            const next = line.slice(6).trim()
-            if (next.length > 0) {
-              if (eventName.length > 0) flush()
-              eventName = next
-            }
-            continue
-          }
-          if (line.startsWith('data:')) {
-            dataLine += line.slice(5).trim()
-            continue
-          }
-          // 其余字段（id: / retry: 等）忽略
-        }
-      }
-      flush()
-    } finally {
-      /* 正常读完 / 中途抛错 / 被 abort，都必须放手：
-       * 抛错时 cancel 会让原生立刻断连，不然服务端还在生成，白白烧额度。 */
-      void reader.cancel().catch(() => undefined)
+      imageIds = await Promise.all(flat.images.map((image) => uploadTaskImage(image, credential)))
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      // 文案带 \b400\b 与 image → 前端的媒体降级阶梯会去掉图片重发纯文字并记住结论
+      throw new Error(`TRAE 图片上传失败（400 image upload）：${msg}`)
     }
-
-    // v7.3.0：没收到 done 帧却结束了 —— 不能伪装成正常 'stop'（会把截断/异常断流
-    // 藏起来）；标成 'interrupted' 交给上层按「恶性打断」续写。
-    if (finishReason === null && sawAnyContent) finishReason = 'interrupted'
-    if (finishReason === null && !sawAnyContent) {
-      throw new Error('TRAE 返回了空结果（可能是当日额度已用完）')
-    }
-    return { finishReason }
   }
 
-  try {
-    return await runWithChannel(primaryChannel)
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    const isAbort = (error as Error)?.name === 'AbortError'
-    /* 唯一兜底：4001 + 一个字都没吐 + 主通道不是 solo_agent_lite。
-     * 服务端名册若把某个模型从 solo_agent 挪走，换 solo_agent_lite 还能救一次；
-     * 4011 / 403 access_rejected 不做任何重试（不是限流，重试只会白烧）。 */
-    if (isAbort || emitted || !message.includes('4001') || primaryChannel === 'solo_agent_lite') {
-      throw error
-    }
-    console.warn('[trae] raw 通道 4001，改用 solo_agent_lite 重试一次：', baseModel)
-    return await runWithChannel('solo_agent_lite')
+  const configName = resolveTaskModelName(model)
+  const declaredNames = offeredTools(body).map((fn) => fn.name)
+
+  const send = async (): Promise<Response> => {
+    const task = buildAgentTaskBody({ credential, model: configName, body, flat, imageIds })
+    const sealed = await sealAgentTaskBody(JSON.stringify(task))
+    return fetchFn(TRAE_TASK_URL, {
+      method: 'POST',
+      headers: buildTaskHeaders(credential, sealed),
+      body: sealed.body,
+      signal,
+    })
   }
+
+  let response = await send()
+
+  if (!response.ok && (response.status === 401 || response.status === 403) && !rotated) {
+    const probe = await response.text().catch(() => '')
+    if (isAuthFailure(response.status, probe)) {
+      credential = await refreshCredential(credential)
+      options.onCredentialRotated?.(credential)
+      rotated = true
+      response = await send()
+    } else {
+      throw new Error(describeHttpFailure(response.status, probe))
+    }
+  }
+
+  if (!response.ok) {
+    const text = await response.text().catch(() => '')
+    throw new Error(describeHttpFailure(response.status, text))
+  }
+
+  const result = await consumeAgentTaskStream(
+    response,
+    declaredNames.length > 0,
+    {
+      onReasoning: callbacks.onReasoning,
+      onContent: callbacks.onContent,
+      onToolCall: (deltas) => callbacks.onToolCall?.(deltas),
+      onUsage: callbacks.onUsage,
+    },
+    nextCallId,
+    declaredNames,
+  )
+  return { finishReason: result.finishReason }
 }
+
 
 export interface TraeCallOptions {
   credential: TraeCredential

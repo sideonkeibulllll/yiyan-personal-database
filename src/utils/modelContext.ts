@@ -31,14 +31,22 @@ const TRAE_AGENT_LITE: Record<string, ContextBudget> = {
   'GLM-5.3-Flash': { window: 1_000_000, promptMax: 936_000, outputMax: 64_000, estimated: false },
   'GLM-5.3-FlashX': { window: 1_000_000, promptMax: 936_000, outputMax: 64_000, estimated: false },
   'Kimi-K3': { window: 1_000_000, promptMax: 936_000, outputMax: 64_000, estimated: false },
+  'Kimi-K3.2-Flash': { window: 1_000_000, promptMax: 936_000, outputMax: 64_000, estimated: false },
   'Kimi-K3.1-Pro': { window: 1_000_000, promptMax: 936_000, outputMax: 64_000, estimated: false },
   'MiMo-V2.6-Flash': { window: 981_504, promptMax: 936_000, outputMax: 64_000, estimated: false },
   'MiMo-V2.6-Pro': { window: 981_504, promptMax: 936_000, outputMax: 64_000, estimated: false },
   'MiniMax-M3': { window: 1_000_000, promptMax: 936_000, outputMax: 64_000, estimated: false },
+  'MiniMax-M3.1-Flash': { window: 1_000_000, promptMax: 936_000, outputMax: 64_000, estimated: false },
+  'MiniMax-M4': { window: 1_000_000, promptMax: 936_000, outputMax: 64_000, estimated: false },
   'Qwen3.8-Max': { window: 1_000_000, promptMax: 936_000, outputMax: 64_000, estimated: false },
   // v6.3.0：Flash 与 Max 同组（配置表快照），额度按同档计；万一落到 work_lite，
   // 请求会 4001 自愈换通道，这里的百分比误差只影响展示，不影响功能。
   'Qwen3.8-Flash': { window: 1_000_000, promptMax: 936_000, outputMax: 64_000, estimated: false },
+  // 2027-01-02 新增：目录 context_window_tokens dev/max 均 1M（Seed-2.2-Turbo dev 256K / max 1M，
+  // 任务通道走 Max 档窗口，按 1M 计）；Seed-Code 目录只剩 256K，按 256K 记。
+  'Seed-2.2-Turbo': { window: 1_000_000, promptMax: 936_000, outputMax: 64_000, estimated: false },
+  'Coze-2.2-Turbo': { window: 1_000_000, promptMax: 936_000, outputMax: 64_000, estimated: false },
+  'Seed-Code': { window: 256_000, promptMax: 200_000, outputMax: 32_000, estimated: false },
 };
 
 /** 只能走 solo_work_lite 的模型（200K 档） */

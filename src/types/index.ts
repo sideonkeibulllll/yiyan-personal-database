@@ -827,19 +827,29 @@ export const PROVIDER_PRESETS: Record<AIProviderId, ProviderPreset> = {
     // 留下的每一个都单独发过请求验证（event:output 才算通过）。
     models: [
       'DeepSeek-V4.1-Flash',
+      'DeepSeek-V4-Pro',
       'GLM-5.3',
       'GLM-5.3-Flash',
       'GLM-5.3-FlashX',
       'GLM-5.2',
       'Kimi-K3',
+      // 2027-01-02：按 TRAE 目录逐个实测可用后补进（见 test/trea/README.md 第 9 节）。
+      // GLM-5.4 / Qwen4-Max / MiniMax-M4-Highspeed / Kimi-K3.1-Pro(-Highspeed) 要套餐
+      // （流内 1005 plan=5），没加。
+      'Kimi-K3.2-Flash',
       'Kimi-K2.8-Preview',
       'MiMo-V2.6-Flash',
       'MiMo-V2.6-Pro',
       'MiniMax-M3',
+      'MiniMax-M3.1-Flash',
+      'MiniMax-M4',
       'Qwen3.8-Flash',
       'Qwen3.8-Max',
       'Qwen3.7-Plus',
       'Step-5-Preview',
+      'Seed-2.2-Turbo',
+      'Coze-2.2-Turbo',
+      'Seed-Code',
     ],
     keyPlaceholder: '粘贴 TRAE 凭据 JSON（含 access_token / refresh_token / machine_id / device_id）',
   },

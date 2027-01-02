@@ -208,13 +208,13 @@ export async function streamChatCompletion(
  * 对外契约与上面的 OpenAI 版完全一致（同样的回调、同样的 finishReason），
  * 差别只在协议层：
  * - 凭据是一整包 JSON，不是单个 key
- * - 请求体要转成 SOLO 格式（由 trae.ts 内部完成）
- * - 响应是自定义 SSE 事件（output / done / error）
+ * - 请求体走 agent 任务通道（消息摊平成 prompt、工具进 MCP 槽位、AES-256-GCM 加封，
+ *   由 trae.ts / traeAgentTask.ts 内部完成）
+ * - 响应是任务通道 SSE 事件（thought / output / tool_call / token_usage / turn_completion）
  *
- * 流式走**原生插件**（`aiProviders/traeStream.ts`）：TRAE 服务端要求
- * `User-Agent` + `X-Device-Id` 同时存在，而这两个头在 WebView 的 fetch 里
- * 一个设不了（禁止请求头）、一个会被 CORS 预检挡下 → 只能让原生读流再推回来。
- * 详见 trae.ts 的 buildHeaders 注释。
+ * 流式走**原生插件**（`aiProviders/traeStream.ts`）：请求头里的 User-Agent 等在
+ * WebView 的 fetch 里发不出去（禁止请求头 / CORS 预检）→ 只能让原生读流再推回来。
+ * 详见 traeAgentTask.ts 顶部注释。
  */
 export async function streamTraeCompletion(
   apiKey: string,
