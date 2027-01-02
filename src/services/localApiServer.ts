@@ -652,6 +652,10 @@ async function chatCompletions(req: LocalApiRequest, deps: LocalApiDeps): Promis
   } catch {
     return errorResult(400, '请求体不是合法 JSON')
   }
+  // JSON.parse("null") / "123" / '"str"' 得非对象 → 直接读属性会抛未捕获 TypeError
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+    return errorResult(400, '请求体必须是 JSON 对象')
+  }
 
   const messages = payload.messages
   if (!Array.isArray(messages) || messages.length === 0) {
@@ -709,6 +713,10 @@ async function imageGenerations(req: LocalApiRequest, deps: LocalApiDeps): Promi
     payload = JSON.parse(req.body || '{}') as Record<string, unknown>
   } catch {
     return errorResult(400, '请求体不是合法 JSON')
+  }
+  // 同 chatCompletions：字面量 null / 数组体不允许
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+    return errorResult(400, '请求体必须是 JSON 对象')
   }
 
   const prompt = typeof payload.prompt === 'string' ? payload.prompt.trim() : ''

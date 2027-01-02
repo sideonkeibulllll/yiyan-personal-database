@@ -376,6 +376,10 @@ export async function agentCompletions(
   } catch {
     return errorResult(400, '请求体不是合法 JSON')
   }
+  // JSON.parse("null") / "123" / '"str"' 得非对象 → 直接读属性会抛未捕获 TypeError
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+    return errorResult(400, '请求体必须是 JSON 对象')
+  }
 
   const rawMessages = payload.messages
   if (!Array.isArray(rawMessages) || rawMessages.length === 0) {
