@@ -749,30 +749,6 @@ function messageRecord(data: unknown): Record<string, unknown> | null {
   return data as Record<string, unknown>
 }
 
-/** history 事件里第一步的 {role, 调用的工具名}（用于识别 Trae 自己的工具探测步骤） */
-function historyStep(d: Record<string, unknown>): { role: string | null; names: string[] } | null {
-  try {
-    let h = d.history_data
-    if (typeof h === 'string') h = JSON.parse(h)
-    if (typeof h !== 'object' || h === null) return null
-    let m = (h as Record<string, unknown>).messages
-    if (typeof m === 'string') m = JSON.parse(m)
-    if (typeof m !== 'object' || m === null) return null
-    const rawMessages = (m as Record<string, unknown>).raw_messages
-    if (!Array.isArray(rawMessages)) return null
-    const msg = rawMessages[0] as Record<string, unknown> | undefined
-    const calls = msg?.tool_calls ?? []
-    if (!Array.isArray(calls) || !calls.every((c) => typeof c === 'object' && c !== null)) return null
-    const names = calls.map((c) => {
-      const fc = (c as Record<string, unknown>).function_call
-      return typeof fc === 'object' && fc !== null ? String((fc as Record<string, unknown>).name ?? '') : ''
-    })
-    return { role: msg?.role != null ? String(msg.role) : null, names }
-  } catch {
-    return null
-  }
-}
-
 /** 工具参数分片合并（Trae 可能把同一 key 的字符串分片发） */
 export function mergeToolArgs(pieces: unknown[]): Record<string, unknown> {
   const keys = new Map<string, { s: string; raw: unknown; str: boolean }>()
@@ -882,12 +858,14 @@ function eventReasoning(d: Record<string, unknown>): string {
 /**
  * 消费 create_agent_task 的 SSE 响应流，按旧 TraeStreamCallbacks 的语义推给上层。
  *
- * 过滤规则（移植自参考实现的 visible）：
+ * 过滤规则：
  * - 子 agent 的事件（带 parent_agent_run_id）全部丢弃；
- * - 有工具时，Trae 自己的 ToolSearch 探测步骤的思考丢弃；DeferExecuteTool 步骤只保留
- *   thought 文本（当进度），不保留 reasoning；
- * - 用户/工具结果后的短前导思考先攒着，等下一个 history 步骤 judge 归属；长于阈值
- *   （thought ≥160 字或 reasoning ≥4096 字或等 2 秒）就立刻放行，保证流式体验。
+ * - `tool_call` 里 Trae 云端自己跑的工具（require_local_execution=false）丢弃；
+ * - ⚠️ 不做「前导思考暂存」：参考实现会把短于 160 字 / 2 秒的 thought 先攒着，
+ *   等下一个 history 步骤判断它是不是 Trae 自己的 ToolSearch 探测步骤。但那会让
+ *   带工具（聊天默认带 tools）时的整段正文被攒到 2 秒后或轮次结束才一次性放出，
+ *   表现就是**没有流式**（2027-01-02 真机反馈）。发现步骤的 reasoning 本来就是
+ *   模型真实的思考内容，照常流式展示即可，所以这里全部即时放行。
  */
 export async function consumeAgentTaskStream(
   response: Response,
@@ -903,13 +881,6 @@ export async function consumeAgentTaskStream(
   let buffer = ''
   let eventName = ''
   let dataLine = ''
-
-  // visible 的暂存状态
-  let pending: SseEvent[] = []
-  let hold = false
-  let chars = 0
-  let shown = 0
-  let started = 0
 
   // 本轮收集
   const collected = new Map<string, { id: string; name: string; pieces: unknown[] }>()
@@ -981,49 +952,12 @@ export async function consumeAgentTaskStream(
     // task_created / model_config / agent_status / history / metadata 等是任务账本，忽略
   }
 
-  /** 把暂存的 thought 事件依次处理（visible 的 flush） */
-  const flushPending = (): void => {
-    const queued = pending
-    pending = []
-    for (const ev of queued) processEvent(ev)
-  }
-
-  /** 按 visible 规则处理一条事件 */
-  const handleVisible = (ev: SseEvent): void => {
+  /** 事件入口：先做子 agent 过滤，再交给 processEvent（不做暂存，保证流式） */
+  const handleIncoming = (ev: SseEvent): void => {
     const event = ev.event
     const d = messageRecord(ev.data)
     if (hasTools && d !== null && d.parent_agent_run_id != null && ['history', 'thought', 'tool_call', 'message', 'output'].includes(event)) {
       return
-    }
-    if (hasTools && event === 'history') {
-      const step = historyStep(d ?? {}) ?? { role: null, names: [] }
-      if (step.role === 'assistant' && step.names.length > 0 && step.names.every((n) => n === 'ToolSearch')) {
-        pending = []
-      } else if (step.role === 'assistant' && step.names.includes('DeferExecuteTool')) {
-        // 保留 thought 文本当进度，丢掉它的 reasoning
-        pending = pending
-          .filter((p) => messageRecord(p.data)?.thought !== undefined)
-          .map((p) => ({ event: 'thought', data: { thought: messageRecord(p.data)?.thought } }))
-      }
-      flushPending()
-      hold = step.role === 'user' || step.role === 'tool'
-      chars = 0
-      shown = 0
-      return
-    }
-    if (hold && event === 'thought' && d !== null) {
-      if (pending.length === 0) started = Date.now()
-      pending.push(ev)
-      shown += String(d.thought ?? '').length
-      chars += String(d.reasoning_content ?? '').length
-      if (shown < 160 && chars < 4096 && pending.length < 1024 && Date.now() - started < 2000) return
-      hold = false
-      flushPending()
-      return
-    }
-    if (event === 'output' || event === 'message' || event === 'turn_completion' || event === 'done' || event === 'chat_done') {
-      hold = false
-      flushPending()
     }
     processEvent(ev)
   }
@@ -1035,7 +969,7 @@ export async function consumeAgentTaskStream(
     dataLine = ''
     if (ev.event.length === 0) return
     if (sawError !== null) return
-    handleVisible(ev)
+    handleIncoming(ev)
   }
 
   try {
